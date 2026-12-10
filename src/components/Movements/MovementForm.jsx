@@ -3,7 +3,7 @@ import { useInventory } from '../../context/InventoryContext';
 import { Save, X, Plus, Trash2, Zap, ThermometerSnowflake } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { EXTRA_SERVICE_PRESETS, calculateTemperatureService, formatTemperatureDisplay } from '../../utils/contractRates';
-import { DatePicker } from '../Common/DatePicker';
+import { DatePicker, getLocalDateStr } from '../Common/DatePicker';
 
 const MovementForm = ({ onCancel, initialData }) => {
   const { products, addMovement, updateMovement, documentTypes, currentUser } = useInventory();
@@ -41,7 +41,7 @@ const MovementForm = ({ onCancel, initialData }) => {
       seal: '',
       refType: documentTypes && documentTypes.length > 0 ? documentTypes[0] : 'Factura',
       refNumber: '',
-      date: new Date().toISOString().split('T')[0],
+      date: getLocalDateStr(),
       timeStart: '',
       timeEnd: '',
       auditUser: currentUser?.username || '',
@@ -57,9 +57,18 @@ const MovementForm = ({ onCancel, initialData }) => {
   };
 
   const handleItemChange = (index, field, value) => {
-    const newItems = [...formData.items];
-    newItems[index][field] = value;
-    setFormData({ ...formData, items: newItems });
+    setFormData(prev => ({
+      ...prev,
+      items: prev.items.map((item, i) => (i === index ? { ...item, [field]: value } : item))
+    }));
+    if (error) setError('');
+  };
+
+  const handleItemFieldsChange = (index, patch) => {
+    setFormData(prev => ({
+      ...prev,
+      items: prev.items.map((item, i) => (i === index ? { ...item, ...patch } : item))
+    }));
     if (error) setError('');
   };
 
@@ -71,9 +80,13 @@ const MovementForm = ({ onCancel, initialData }) => {
   };
 
   const removeItem = (index) => {
-    if (formData.items.length === 1) return;
-    const newItems = formData.items.filter((_, i) => i !== index);
-    setFormData({ ...formData, items: newItems });
+    setFormData(prev => {
+      if (prev.items.length === 1) return prev;
+      return {
+        ...prev,
+        items: prev.items.filter((_, i) => i !== index)
+      };
+    });
   };
 
   const addService = () => {
@@ -102,8 +115,13 @@ const MovementForm = ({ onCancel, initialData }) => {
     toast.success(`Servicio "${preset.label}" añadido`);
   };
 
-  // Calcular cobro automático por temperatura promedio de todos los productos (> -14°C)
+  // Calcular cobro automático por temperatura promedio de todos los productos (> -14°C), SOLO en Entradas (recepción)
   const handleAutoCalculateTemperaturePenalty = () => {
+    if (formData.type !== 'in') {
+      toast.error('La penalización por temperatura aplica únicamente a movimientos de Entrada (recepción).');
+      return;
+    }
+
     const itemsWithTemp = formData.items.filter(it => 
       it.temperature !== '' && it.temperature !== null && !isNaN(Number(it.temperature))
     );
@@ -164,16 +182,19 @@ const MovementForm = ({ onCancel, initialData }) => {
   };
 
   const handleServiceChange = (index, field, value) => {
-    const newServices = [...formData.services];
-    newServices[index][field] = value;
-
-    if (field === 'quantity' || field === 'unitPrice') {
-      const q = Number(field === 'quantity' ? value : newServices[index].quantity || 1);
-      const p = Number(field === 'unitPrice' ? value : newServices[index].unitPrice || 0);
-      newServices[index].value = Number((q * p).toFixed(2));
-    }
-
-    setFormData({ ...formData, services: newServices });
+    setFormData(prev => ({
+      ...prev,
+      services: prev.services.map((service, i) => {
+        if (i !== index) return service;
+        const updated = { ...service, [field]: value };
+        if (field === 'quantity' || field === 'unitPrice') {
+          const q = Number(field === 'quantity' ? value : updated.quantity || 1);
+          const p = Number(field === 'unitPrice' ? value : updated.unitPrice || 0);
+          updated.value = Number((q * p).toFixed(2));
+        }
+        return updated;
+      })
+    }));
   };
 
   const handleSubmit = async (e) => {
@@ -244,12 +265,12 @@ const MovementForm = ({ onCancel, initialData }) => {
       </div>
 
       {error && (
-        <div style={{ backgroundColor: 'var(--color-danger)', color: 'white', padding: '1rem', borderRadius: 'var(--radius)', marginBottom: '1.5rem' }}>
+        <div style={{ backgroundColor: 'var(--color-danger)', color: 'var(--color-on-danger, #ffffff)', padding: '1rem', borderRadius: 'var(--radius)', marginBottom: '1.5rem' }}>
           {error}
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="card" style={{ padding: '2rem' }}>
+      <form onSubmit={handleSubmit} className="card">
         
         {/* Section 1: General & Documento */}
         <div style={{ marginBottom: '2.5rem' }}>
@@ -356,7 +377,7 @@ const MovementForm = ({ onCancel, initialData }) => {
                   </button>
                 )}
                 
-                <div className="product-item-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.85rem', marginBottom: '0.5rem', paddingRight: '2rem' }}>
+                <div className="product-item-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '0.85rem', marginBottom: '0.5rem', paddingRight: formData.items.length > 1 ? '2rem' : 0 }}>
                     <div className="form-group" style={{ position: 'relative', marginBottom: 0 }} onClick={e => e.stopPropagation()}>
                       <label className="form-label">Producto {index + 1}</label>
                       <input 
@@ -365,13 +386,17 @@ const MovementForm = ({ onCancel, initialData }) => {
                         placeholder="Escribe código o nombre para buscar..." 
                         value={item.searchQuery}
                         onChange={(e) => {
-                          handleItemChange(index, 'searchQuery', e.target.value);
-                          handleItemChange(index, 'productId', '');
-                          handleItemChange(index, 'showDropdown', true);
+                          handleItemFieldsChange(index, {
+                            searchQuery: e.target.value,
+                            productId: '',
+                            showDropdown: true
+                          });
                         }}
                         onFocus={() => {
-                          const newItems = formData.items.map((it, i) => i === index ? { ...it, showDropdown: true } : { ...it, showDropdown: false });
-                          setFormData({ ...formData, items: newItems });
+                          setFormData(prev => ({
+                            ...prev,
+                            items: prev.items.map((it, i) => ({ ...it, showDropdown: i === index }))
+                          }));
                         }}
                       />
                       {item.showDropdown && (
@@ -381,12 +406,14 @@ const MovementForm = ({ onCancel, initialData }) => {
                               key={p.id} 
                               style={{ padding: '0.75rem', cursor: 'pointer', borderBottom: '1px solid var(--color-border)' }}
                               onClick={() => {
-                                handleItemChange(index, 'searchQuery', `${p.sku} - ${p.description}`);
-                                handleItemChange(index, 'productId', p.id);
-                                handleItemChange(index, 'showDropdown', false);
+                                handleItemFieldsChange(index, {
+                                  searchQuery: `${p.sku} - ${p.description}`,
+                                  productId: p.id,
+                                  showDropdown: false
+                                });
                               }}
-                              onMouseEnter={(e) => e.target.style.backgroundColor = 'var(--color-bg)'}
-                              onMouseLeave={(e) => e.target.style.backgroundColor = 'transparent'}
+                              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--color-bg)'; }}
+                              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
                             >
                               <strong>{p.sku}</strong> - {p.description} <span style={{ fontSize: '0.75rem', color: 'var(--color-text-light)', marginLeft: '0.5rem' }}>(Stock: {p.stockUnits})</span>
                             </div>
@@ -435,9 +462,19 @@ const MovementForm = ({ onCancel, initialData }) => {
               <button 
                 type="button" 
                 className="btn btn-outline" 
+                disabled={formData.type !== 'in'}
                 onClick={handleAutoCalculateTemperaturePenalty} 
-                style={{ fontSize: '0.8rem', padding: '0.35rem 0.65rem', borderColor: 'var(--color-primary)', color: 'var(--color-primary)' }}
-                title="Calcula automáticamente el cobro por producto recibido con temp > -14°C"
+                style={{
+                  fontSize: '0.8rem',
+                  padding: '0.35rem 0.65rem',
+                  borderColor: 'var(--color-primary)',
+                  color: 'var(--color-primary)',
+                  opacity: formData.type !== 'in' ? 0.5 : 1,
+                  cursor: formData.type !== 'in' ? 'not-allowed' : 'pointer'
+                }}
+                title={formData.type === 'in'
+                  ? 'Calcula automáticamente el cobro por producto recibido con temp > -14°C'
+                  : 'La penalización automática por temperatura aplica solo en movimientos de Entrada'}
               >
                 <ThermometerSnowflake size={15} /> Cobro Temp. Auto
               </button>
@@ -480,8 +517,8 @@ const MovementForm = ({ onCancel, initialData }) => {
           ) : (
             <div className="grid grid-cols-1" style={{ gap: '0.75rem' }}>
               {formData.services.map((service, sIndex) => (
-                <div key={sIndex} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '0.75rem', alignItems: 'end', backgroundColor: 'var(--color-bg)', padding: '0.85rem', borderRadius: 'var(--radius)', position: 'relative' }}>
-                  <div style={{ gridColumn: 'span 2' }}>
+                <div key={sIndex} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 140px), 1fr))', gap: '0.75rem', alignItems: 'end', backgroundColor: 'var(--color-bg)', padding: '0.85rem', borderRadius: 'var(--radius)', position: 'relative' }}>
+                  <div style={{ gridColumn: '1 / -1' }}>
                     <label className="form-label" style={{ fontSize: '0.75rem' }}>Descripción del Servicio</label>
                     <input 
                       type="text" 

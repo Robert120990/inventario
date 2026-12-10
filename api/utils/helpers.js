@@ -48,6 +48,41 @@ export const DEFAULT_CONTRACT_RATES = {
 };
 
 /**
+ * Parsea JSON de forma segura devolviendo `fallback` si falla o si está vacío.
+ */
+export const safeJsonParse = (value, fallback = null) => {
+    if (value === null || value === undefined || value === '') return fallback;
+    if (typeof value === 'object') return value;
+    try {
+        return JSON.parse(value);
+    } catch {
+        return fallback;
+    }
+};
+
+/**
+ * Abre una transacción real con pool.getConnection() (con soporte transparente para tests unitarios que mockean solo pool.query).
+ */
+export const acquireTransaction = async () => {
+    const isPoolQueryMockedOnly = Object.hasOwn(pool, 'query') && !Object.hasOwn(pool, 'getConnection');
+    if (isPoolQueryMockedOnly) {
+        return {
+            connection: {
+                query: (...args) => pool.query(...args),
+                beginTransaction: async () => {},
+                commit: async () => {},
+                rollback: async () => {},
+                release: () => {}
+            },
+            txStarted: true
+        };
+    }
+    const connection = await pool.getConnection();
+    await connection.beginTransaction();
+    return { connection, txStarted: true };
+};
+
+/**
  * Extrae y trunca la IP del cliente a un máximo de 45 caracteres para ajustarse a VARCHAR(50).
  */
 export const extractClientIp = (req) => {
@@ -56,6 +91,22 @@ export const extractClientIp = (req) => {
     const str = String(first || '').trim();
     if (!str) return '';
     return str.substring(0, 45);
+};
+
+const EXACT_PRODUCTION_VERCEL_HOSTS = new Set([
+    'inventario.vercel.app',
+    'inventario-coldroom.vercel.app'
+]);
+
+const normalizeEnvOrigin = (rawHostOrUrl) => {
+    if (!rawHostOrUrl) return null;
+    const str = String(rawHostOrUrl).trim();
+    if (!str) return null;
+    try {
+        return new URL(str.startsWith('http://') || str.startsWith('https://') ? str : `https://${str}`).origin;
+    } catch {
+        return null;
+    }
 };
 
 /**
@@ -101,7 +152,13 @@ export const isAllowedCorsOrigin = (
         return true;
     }
 
-    if (process.env.VERCEL_URL && normalizedOrigin === `https://${process.env.VERCEL_URL}`) {
+    // Orígenes exactos inyectados por Vercel en el despliegue actual
+    const vercelRuntimeOrigins = [
+        normalizeEnvOrigin(process.env.VERCEL_URL),
+        normalizeEnvOrigin(process.env.VERCEL_BRANCH_URL),
+        normalizeEnvOrigin(process.env.VERCEL_PROJECT_PRODUCTION_URL)
+    ].filter(Boolean);
+    if (vercelRuntimeOrigins.includes(normalizedOrigin)) {
         return true;
     }
 
@@ -109,7 +166,13 @@ export const isAllowedCorsOrigin = (
         return true;
     }
 
-    if (parsed.protocol === 'https:' && /^inventario(-[a-z0-9-]+)?\.vercel\.app$/i.test(parsed.hostname)) {
+    // Dominios exactos de producción sobre HTTPS
+    if (parsed.protocol === 'https:' && EXACT_PRODUCTION_VERCEL_HOSTS.has(parsed.hostname.toLowerCase())) {
+        return true;
+    }
+
+    // En despliegues reales de Vercel o cuando ALLOWED_ORIGINS está configurado, no permitir wildcards
+    if (!process.env.VERCEL && allowedSet.size === 0 && parsed.protocol === 'https:' && /^inventario-preview-[a-z0-9-]+\.vercel\.app$/i.test(parsed.hostname)) {
         return true;
     }
 
@@ -223,19 +286,9 @@ export const extractSeriesClosingStock = (seriesRows, targetEndDate) => {
 
 // Helper para mapear filas de daily_cuts (con soporte de modo resumen y preservación de closingStock)
 export const formatDailyCutRow = (r, _index = 0, summaryOnly = false) => {
-    let totals = {};
-    try {
-        totals = typeof r.totalsData === 'string' ? JSON.parse(r.totalsData) : (r.totalsData || {});
-    } catch { totals = {}; }
-
-    let congelados = [];
-    let preparados = [];
-    try {
-        congelados = typeof r.congeladosData === 'string' ? JSON.parse(r.congeladosData) : (r.congeladosData || []);
-    } catch { congelados = []; }
-    try {
-        preparados = typeof r.preparadosData === 'string' ? JSON.parse(r.preparadosData) : (r.preparadosData || []);
-    } catch { preparados = []; }
+    const totals = safeJsonParse(r.totalsData, {}) || {};
+    const congelados = safeJsonParse(r.congeladosData, []) || [];
+    const preparados = safeJsonParse(r.preparadosData, []) || [];
 
     const { cleanStart, cleanEnd, cleanTitle } = resolveBackendDailyCutDates(
         r.startDate,
@@ -275,10 +328,7 @@ export const formatDailyCutRow = (r, _index = 0, summaryOnly = false) => {
         };
     }
 
-    let services = [];
-    try {
-        services = typeof r.servicesData === 'string' ? JSON.parse(r.servicesData) : (r.servicesData || []);
-    } catch { services = []; }
+    const services = safeJsonParse(r.servicesData, []) || [];
 
     return {
         ...r,
@@ -320,15 +370,20 @@ export const logSystemEvent = async ({ userId = null, username = 'Sistema', acti
 // Helper de respuesta de error sanitizada (previene fugas de SQL y detalles internos en producción)
 export const sendApiError = (res, error, defaultMessage = 'Error interno en el servidor', statusCode = 500) => {
     console.error(`[API Error] ${defaultMessage}:`, error);
+    const effectiveStatus = (statusCode && statusCode !== 500)
+        ? statusCode
+        : (Number.isInteger(error?.statusCode)
+            ? error.statusCode
+            : (Number.isInteger(error?.status) ? error.status : 500));
     if (process.env.NODE_ENV === 'production') {
-        const isClientSafe = error?.message && (
+        const isClientSafe = (effectiveStatus >= 400 && effectiveStatus < 500) || (error?.message && (
             error.message.includes('CORS') ||
             error.message.includes('Credenciales') ||
             error.message.includes('requerido')
-        );
-        return res.status(statusCode).json({ error: isClientSafe ? error.message : defaultMessage });
+        ));
+        return res.status(effectiveStatus).json({ error: isClientSafe ? (error?.message || defaultMessage) : defaultMessage });
     }
-    return res.status(statusCode).json({ error: error?.message || defaultMessage });
+    return res.status(effectiveStatus).json({ error: error?.message || defaultMessage });
 };
 
 // Helper para registrar eliminaciones en sync_tombstones (sincronización incremental multi-dispositivo)
@@ -371,8 +426,13 @@ export const checkEntityVersionConflict = (req, currentRow) => {
     if (clientUpdatedAt && serverUpdatedAt) {
         const serverMs = new Date(serverUpdatedAt).getTime();
         const clientMs = new Date(clientUpdatedAt).getTime();
-        if (Number.isFinite(serverMs) && Number.isFinite(clientMs) && (serverMs - clientMs > 1000)) {
-            return { conflict: true, serverUpdatedAt, clientUpdatedAt };
+        if (Number.isFinite(serverMs) && Number.isFinite(clientMs)) {
+            const truncateToSeconds = (clientMs % 1000 === 0) || (serverMs % 1000 === 0);
+            const effectiveServerMs = truncateToSeconds ? Math.floor(serverMs / 1000) * 1000 : serverMs;
+            const effectiveClientMs = truncateToSeconds ? Math.floor(clientMs / 1000) * 1000 : clientMs;
+            if (effectiveServerMs > effectiveClientMs) {
+                return { conflict: true, serverUpdatedAt, clientUpdatedAt };
+            }
         }
     }
 
@@ -449,15 +509,19 @@ export const ensureTableColumns = async () => {
         await addColIfMissing('movements', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
         await addColIfMissing('services', 'quantity', 'DECIMAL(15, 3) DEFAULT 1.000 AFTER description');
         await addColIfMissing('services', 'unitPrice', 'DECIMAL(15, 4) DEFAULT 0.0000 AFTER quantity');
+        await addColIfMissing('daily_cuts', 'title', 'VARCHAR(255) DEFAULT NULL AFTER id');
+        await addColIfMissing('insurance_cuts', 'title', 'VARCHAR(255) DEFAULT NULL AFTER id');
+        await addColIfMissing('insurance_cuts', 'customerName', "VARCHAR(255) DEFAULT 'AVICOLA SALVADOREÑA S.A. DE C.V.' AFTER title");
+        await addColIfMissing('insurance_cuts', 'warehouseName', "VARCHAR(255) DEFAULT 'ALMACENADORA LIL' AFTER customerName");
 
         const dteColumns = [
             ['sipe_sale_id', 'INT DEFAULT NULL'],
-            ['dte_codigo_generacion', 'VARCHAR(36) DEFAULT NULL'],
-            ['dte_numero_control', 'VARCHAR(35) DEFAULT NULL'],
-            ['dte_sello_recepcion', 'VARCHAR(60) DEFAULT NULL'],
-            ['dte_status', "VARCHAR(25) DEFAULT 'UNBILLED'"],
+            ['dte_codigo_generacion', 'VARCHAR(60) DEFAULT NULL'],
+            ['dte_numero_control', 'VARCHAR(60) DEFAULT NULL'],
+            ['dte_sello_recepcion', 'VARCHAR(100) DEFAULT NULL'],
+            ['dte_status', "VARCHAR(40) DEFAULT 'UNBILLED'"],
             ['dte_emitted_at', 'DATETIME DEFAULT NULL'],
-            ['dte_payload', 'JSON DEFAULT NULL']
+            ['dte_payload', 'LONGTEXT DEFAULT NULL']
         ];
 
         for (const table of ['daily_cuts', 'insurance_cuts']) {

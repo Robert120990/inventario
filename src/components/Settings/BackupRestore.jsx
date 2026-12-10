@@ -39,6 +39,18 @@ export const BackupRestore = () => {
     loadStats();
   }, []);
 
+  useEffect(() => {
+    if (!confirmModalOpen) return undefined;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape' && !restoring) {
+        setConfirmModalOpen(false);
+        setConfirmText('');
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [confirmModalOpen, restoring]);
+
   const handleDownloadBackup = async () => {
     if (!isAdmin) {
       toast.error('Solo los administradores pueden descargar copias de seguridad.');
@@ -119,8 +131,8 @@ export const BackupRestore = () => {
   return (
     <div style={{ marginTop: '2rem' }}>
       {/* Sección Título */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem' }}>
-        <div>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.25rem' }}>
+        <div style={{ minWidth: 0, flex: '1 1 260px' }}>
           <h2 style={{ fontSize: '1.25rem', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0 }}>
             <Database size={22} /> Copia de Seguridad y Salud de Base de Datos
           </h2>
@@ -136,7 +148,7 @@ export const BackupRestore = () => {
           style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem' }}
           title="Actualizar métricas"
         >
-          <RefreshCw size={14} className={loadingStats ? 'spin-animation' : ''} />
+          <RefreshCw size={14} className={loadingStats ? 'spin' : ''} />
           <span>Actualizar Métricas</span>
         </button>
       </div>
@@ -286,7 +298,7 @@ export const BackupRestore = () => {
                 <div style={{ fontWeight: '600', color: 'var(--color-primary)', marginBottom: '0.35rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                   <FileJson size={15} /> Respaldo Válido Detectado
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.3rem', color: 'var(--color-text-light)', fontSize: '0.75rem' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '0.35rem', color: 'var(--color-text-light)', fontSize: '0.75rem' }}>
                   <div><strong>Fecha:</strong> {parsedBackup.meta?.exportDate ? formatDate(parsedBackup.meta.exportDate) : 'No especificada'}</div>
                   <div><strong>Exportado por:</strong> {parsedBackup.meta?.exportedBy || 'Admin'}</div>
                   <div><strong>Productos:</strong> {parsedBackup.meta?.tableCounts?.products ?? parsedBackup.data?.products?.length ?? 0}</div>
@@ -311,13 +323,28 @@ export const BackupRestore = () => {
 
       {/* Modal de Confirmación de Seguridad para Restauración */}
       {confirmModalOpen && (
-        <div className="modal-overlay" style={{ zIndex: 9999 }}>
-          <div className="modal-content" style={{ maxWidth: '520px', padding: '1.75rem' }}>
+        <div
+          className="modal-overlay"
+          style={{ zIndex: 1300 }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !restoring) {
+              setConfirmModalOpen(false);
+              setConfirmText('');
+            }
+          }}
+        >
+          <div
+            className="modal-content"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="backup-restore-confirm-title"
+            style={{ maxWidth: '520px', padding: '1.75rem' }}
+          >
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', color: 'var(--color-danger)', marginBottom: '1rem' }}>
               <div style={{ padding: '0.6rem', borderRadius: '50%', background: 'rgba(239, 68, 68, 0.15)' }}>
                 <ShieldAlert size={28} />
               </div>
-              <h3 style={{ margin: 0, fontSize: '1.25rem', color: 'var(--color-text)' }}>Confirmar Restauración de Base de Datos</h3>
+              <h3 id="backup-restore-confirm-title" style={{ margin: 0, fontSize: '1.25rem', color: 'var(--color-text)' }}>Confirmar Restauración de Base de Datos</h3>
             </div>
 
             <div style={{ 
@@ -367,7 +394,7 @@ export const BackupRestore = () => {
                 className="btn btn-danger"
                 style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}
               >
-                {restoring ? <RefreshCw size={16} className="spin-animation" /> : <Upload size={16} />}
+                {restoring ? <RefreshCw size={16} className="spin" /> : <Upload size={16} />}
                 <span>{restoring ? 'Restaurando...' : 'Confirmar y Restaurar'}</span>
               </button>
             </div>

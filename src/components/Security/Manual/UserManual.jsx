@@ -37,7 +37,7 @@ const SECTIONS = [
         <p style={{ lineHeight: 1.6, color: 'var(--color-text)', marginBottom: '1rem' }}>
           En este módulo puedes dar de alta, consultar, editar y supervisar el inventario de cada producto.
         </p>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '1rem', marginBottom: '1.5rem' }}>
           <div className="card" style={{ padding: '1rem' }}>
             <h4 style={{ color: 'var(--color-primary)', margin: '0 0 0.5rem 0' }}>Unidades (Piezas/Cajas)</h4>
             <p style={{ fontSize: '0.85rem', color: 'var(--color-text-light)', margin: 0 }}>
@@ -189,15 +189,32 @@ const SECTIONS = [
   }
 ];
 
+const extractTextFromNode = (node) => {
+  if (node === null || node === undefined || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(extractTextFromNode).join(' ');
+  if (React.isValidElement(node)) return extractTextFromNode(node.props?.children);
+  return '';
+};
+
+const SECTIONS_WITH_SEARCH_TEXT = SECTIONS.map((s) => ({
+  ...s,
+  searchText: `${s.title} ${extractTextFromNode(s.content)}`.toLowerCase()
+}));
+
 const UserManual = () => {
   const [activeSection, setActiveSection] = useState('intro');
   const [searchQuery, setSearchQuery] = useState('');
 
-  const currentSec = SECTIONS.find(s => s.id === activeSection) || SECTIONS[0];
-
-  const filteredSections = SECTIONS.filter(s =>
-    s.title.toLowerCase().includes(searchQuery.toLowerCase())
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredSections = SECTIONS_WITH_SEARCH_TEXT.filter((s) =>
+    !normalizedQuery || s.searchText.includes(normalizedQuery)
   );
+
+  const currentSec =
+    filteredSections.find((s) => s.id === activeSection) ||
+    filteredSections[0] ||
+    SECTIONS[0];
 
   return (
     <div>
@@ -240,21 +257,26 @@ const UserManual = () => {
                   padding: '0.65rem 0.75rem',
                   borderRadius: 'var(--radius)',
                   border: 'none',
-                  backgroundColor: activeSection === s.id ? 'var(--color-primary)' : 'transparent',
-                  color: activeSection === s.id ? 'white' : 'var(--color-text)',
+                  backgroundColor: currentSec.id === s.id ? 'var(--color-primary)' : 'transparent',
+                  color: currentSec.id === s.id ? 'var(--color-on-primary, #ffffff)' : 'var(--color-text)',
                   cursor: 'pointer',
                   textAlign: 'left',
                   fontSize: '0.85rem',
-                  fontWeight: activeSection === s.id ? '600' : 'normal',
+                  fontWeight: currentSec.id === s.id ? '600' : 'normal',
                   transition: 'var(--transition)'
                 }}
               >
                 <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                   {s.icon} {s.title}
                 </span>
-                <ChevronRight size={14} style={{ opacity: activeSection === s.id ? 1 : 0.4 }} />
+                <ChevronRight size={14} style={{ opacity: currentSec.id === s.id ? 1 : 0.4 }} />
               </button>
             ))}
+            {filteredSections.length === 0 && (
+              <p style={{ fontSize: '0.8rem', color: 'var(--color-text-light)', padding: '0.5rem', margin: 0 }}>
+                No se encontraron secciones que coincidan con "{searchQuery}".
+              </p>
+            )}
           </div>
         </div>
 

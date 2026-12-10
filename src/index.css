@@ -1,5 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600;700;800&display=swap');
-
 /* ==========================================================================
    WINDOWS 11 THEME SUITE: FLUENT / MICA DESIGN SYSTEM
    ========================================================================== */
@@ -22,12 +20,15 @@
   
   /* Windows Signature Blue Accents */
   --color-primary: #0067c0;               /* Windows 11 Royal Blue */
+  --color-primary-rgb: 0, 103, 192;
   --color-primary-hover: #005a9e;
   --color-primary-glow: #0078d4;
   --color-primary-fixed: #e0f2fe;
+  --color-on-primary: #ffffff;
   --color-on-primary-fixed: #003366;
   --color-secondary: #008272;             /* Sage / Teal */
   --color-secondary-hover: #006b5d;
+  --color-on-secondary: #ffffff;
   --color-secondary-container: #0284c7;
   --color-secondary-fixed: #e6fffa;
   
@@ -48,9 +49,11 @@
   
   /* Functional Colors */
   --color-danger: #c42b1c;                /* Windows Error Red */
+  --color-on-danger: #ffffff;
   --color-danger-bg: #fde8e8;
   --color-danger-text: #991b1b;
   --color-success: #0f7b0f;               /* Windows Success Green */
+  --color-on-success: #ffffff;
   --color-success-bg: #def7ec;
   --color-warning: #9d5d00;               /* Windows Warning Amber */
   --color-warning-bg: #fef08a;
@@ -84,12 +87,15 @@
   --color-table-hover: rgba(76, 194, 255, 0.06);
   
   --color-primary: #4cc2ff;               /* Windows 11 Electric Sky Blue */
+  --color-primary-rgb: 76, 194, 255;
   --color-primary-hover: #60cdff;
   --color-primary-glow: #0098ff;
   --color-primary-fixed: #003355;
+  --color-on-primary: #0b1220;
   --color-on-primary-fixed: #60cdff;
   --color-secondary: #00b7c3;
   --color-secondary-hover: #38d6df;
+  --color-on-secondary: #0b1220;
   --color-secondary-container: #008272;
   --color-secondary-fixed: #002b28;
   
@@ -106,9 +112,11 @@
   --color-outline: #777777;
   
   --color-danger: #ff99a4;
+  --color-on-danger: #0b1220;
   --color-danger-bg: rgba(196, 43, 28, 0.2);
   --color-danger-text: #ffccd2;
   --color-success: #6ccb5f;
+  --color-on-success: #0b1220;
   --color-success-bg: rgba(15, 123, 15, 0.2);
   --color-warning: #fce100;
   --color-warning-bg: rgba(157, 93, 0, 0.2);
@@ -135,12 +143,15 @@
   --color-table-hover: rgba(247, 99, 12, 0.08);
   
   --color-primary: #f7630c;               /* Windows 11 Coral Orange */
+  --color-primary-rgb: 247, 99, 12;
   --color-primary-hover: #ff8c00;
   --color-primary-glow: #ff7b2b;
   --color-primary-fixed: #451b04;
+  --color-on-primary: #0b1220;
   --color-on-primary-fixed: #ffcaa4;
   --color-secondary: #ff4343;             /* Warm Coral Red */
   --color-secondary-hover: #ff6e6e;
+  --color-on-secondary: #0b1220;
   --color-secondary-container: #d83b01;
   --color-secondary-fixed: #3b0c0c;
   
@@ -157,9 +168,11 @@
   --color-outline: #f7630c;
   
   --color-danger: #ff8585;
+  --color-on-danger: #0b1220;
   --color-danger-bg: rgba(232, 17, 35, 0.2);
   --color-danger-text: #ffd0d0;
   --color-success: #5cdbb5;
+  --color-on-success: #0b1220;
   --color-success-bg: rgba(16, 185, 129, 0.2);
   --color-warning: #ffb900;
   --color-warning-bg: rgba(255, 185, 0, 0.2);
@@ -186,12 +199,15 @@
   --color-table-hover: rgba(0, 130, 114, 0.05);
   
   --color-primary: #008272;               /* Windows 11 Sunrise Teal / Emerald */
+  --color-primary-rgb: 0, 130, 114;
   --color-primary-hover: #006b5d;
   --color-primary-glow: #00a896;
   --color-primary-fixed: #ccfbf1;
+  --color-on-primary: #ffffff;
   --color-on-primary-fixed: #042f2e;
   --color-secondary: #0078d4;             /* Windows Lake Blue */
   --color-secondary-hover: #005a9e;
+  --color-on-secondary: #ffffff;
   --color-secondary-container: #0284c7;
   --color-secondary-fixed: #e0f2fe;
   
@@ -208,9 +224,11 @@
   --color-outline: #008272;
   
   --color-danger: #c42b1c;
+  --color-on-danger: #ffffff;
   --color-danger-bg: #fee2e2;
   --color-danger-text: #991b1b;
   --color-success: #0f7b0f;
+  --color-on-success: #ffffff;
   --color-success-bg: #dcfce7;
   --color-warning: #9d5d00;
   --color-warning-bg: #fef9c3;
@@ -236,13 +254,16 @@
   --color-topbar-bg: rgba(29, 18, 41, 0.85);
   --color-table-hover: rgba(177, 70, 194, 0.08);
   
-  --color-primary: #b146c2;               /* Windows 11 Glow Magenta / Purple */
-  --color-primary-hover: #c562d4;
+  --color-primary: #c562d4;               /* Windows 11 Glow Magenta / Purple (WCAG AA) */
+  --color-primary-rgb: 197, 98, 212;
+  --color-primary-hover: #d47ee3;
   --color-primary-glow: #d870e8;
   --color-primary-fixed: #440c4d;
+  --color-on-primary: #0b1220;
   --color-on-primary-fixed: #f5d0fa;
-  --color-secondary: #8764b8;             /* Soft Violet */
-  --color-secondary-hover: #9f7cd4;
+  --color-secondary: #a98ae0;             /* Soft Violet (WCAG AA) */
+  --color-secondary-hover: #bca2eb;
+  --color-on-secondary: #0b1220;
   --color-secondary-container: #7738b5;
   --color-secondary-fixed: #271042;
   
@@ -256,12 +277,14 @@
   
   --color-border: rgba(177, 70, 194, 0.18);
   --color-border-subtle: rgba(255, 255, 255, 0.06);
-  --color-outline: #b146c2;
+  --color-outline: #c562d4;
   
   --color-danger: #ff8585;
+  --color-on-danger: #0b1220;
   --color-danger-bg: rgba(232, 17, 35, 0.2);
   --color-danger-text: #ffd0d0;
   --color-success: #5cdbb5;
+  --color-on-success: #0b1220;
   --color-success-bg: rgba(16, 185, 129, 0.2);
   --color-warning: #ffb900;
   --color-warning-bg: rgba(255, 185, 0, 0.2);
@@ -367,12 +390,12 @@ button, input, select, textarea {
 
 .hero-gradient {
   background: linear-gradient(135deg, var(--color-primary) 0%, var(--color-primary-glow) 100%);
-  color: #ffffff;
+  color: var(--color-on-primary, #ffffff);
 }
 
 .hero-gradient-secondary {
   background: linear-gradient(135deg, var(--color-secondary) 0%, #38bdf8 100%);
-  color: #ffffff;
+  color: var(--color-on-secondary, #ffffff);
 }
 
 .editorial-shadow {
@@ -469,7 +492,7 @@ button, input, select, textarea {
 
 .btn-primary {
   background-color: var(--color-primary);
-  color: #ffffff;
+  color: var(--color-on-primary, #ffffff);
   box-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.15);
 }
 
@@ -481,7 +504,7 @@ button, input, select, textarea {
 
 .btn-secondary {
   background-color: var(--color-secondary);
-  color: #ffffff;
+  color: var(--color-on-secondary, #ffffff);
   box-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.15);
 }
 
@@ -491,9 +514,21 @@ button, input, select, textarea {
   box-shadow: 0 6px 18px -2px rgba(0, 0, 0, 0.25);
 }
 
+.btn-success {
+  background-color: var(--color-success);
+  color: var(--color-on-success, #ffffff);
+  box-shadow: 0 4px 12px -2px rgba(0, 0, 0, 0.15);
+}
+
+.btn-success:hover {
+  opacity: 0.92;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px -2px rgba(0, 0, 0, 0.25);
+}
+
 .btn-danger {
   background-color: var(--color-danger);
-  color: #ffffff;
+  color: var(--color-on-danger, #ffffff);
 }
 
 .btn-danger:hover {
@@ -900,6 +935,12 @@ tr:hover td {
   border: 1px solid var(--color-border);
 }
 
+.badge-outline {
+  background-color: transparent;
+  color: var(--color-text-light);
+  border: 1px solid var(--color-border);
+}
+
 /* Stitch Status Chips */
 .status-pill {
   display: inline-flex;
@@ -1018,18 +1059,20 @@ tr:hover td {
 
 .perm-toggle-btn.active {
   background: var(--color-primary);
-  color: white;
+  color: var(--color-on-primary, #ffffff);
   border-color: var(--color-primary);
   box-shadow: 0 2px 8px rgba(0, 109, 50, 0.3);
 }
 
 .perm-toggle-btn.active.view-act {
   background: var(--color-success);
+  color: var(--color-on-success, #ffffff);
   border-color: var(--color-success);
 }
 
 .perm-toggle-btn.active.del-act {
   background: var(--color-danger);
+  color: var(--color-on-danger, #ffffff);
   border-color: var(--color-danger);
 }
 
@@ -1065,6 +1108,18 @@ tr:hover td {
   padding: 1.75rem;
   border: 1px solid var(--color-border);
   animation: modalPop 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.confirm-dialog-overlay {
+  z-index: 1500 !important;
+  padding: 1rem !important;
+  align-items: center !important;
+}
+
+.confirm-dialog-content {
+  padding: 0 !important;
+  max-width: 460px !important;
+  border-radius: var(--radius-xl) !important;
 }
 
 .modal-content.large {
@@ -1126,10 +1181,10 @@ input[type="date"] {
   font-family: inherit;
 }
 
-/* Ocultar icono nativo duplicado del navegador */
-input[type="date"]::-webkit-calendar-picker-indicator,
-input[type="date"]::-webkit-inner-spin-button,
-input[type="date"]::-webkit-clear-button {
+/* Ocultar icono nativo duplicado ÚNICAMENTE en el componente DatePicker personalizado */
+input.custom-date-input[type="date"]::-webkit-calendar-picker-indicator,
+input.custom-date-input[type="date"]::-webkit-inner-spin-button,
+input.custom-date-input[type="date"]::-webkit-clear-button {
   display: none !important;
   -webkit-appearance: none !important;
   appearance: none !important;
@@ -1472,6 +1527,12 @@ input[type="date"]::-webkit-clear-button {
     z-index: 1100 !important;
   }
 
+  .modal-overlay.confirm-dialog-overlay {
+    align-items: center !important;
+    padding: 1rem !important;
+    z-index: 1500 !important;
+  }
+
   .modal-content, .modal-content.large {
     max-width: 100% !important;
     width: 100% !important;
@@ -1482,6 +1543,34 @@ input[type="date"]::-webkit-clear-button {
     box-shadow: 0 -8px 32px rgba(0, 0, 0, 0.35) !important;
     border-bottom: none !important;
     padding-bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  .modal-content.confirm-dialog-content {
+    max-width: 460px !important;
+    width: 100% !important;
+    border-radius: var(--radius-xl) !important;
+    padding: 0 !important;
+    margin: auto !important;
+    border-bottom: 1px solid var(--color-border) !important;
+  }
+
+  .mov-icon-btn {
+    min-height: 40px !important;
+    min-width: 40px !important;
+  }
+
+  .perm-toggle-btn {
+    width: 42px !important;
+    height: 42px !important;
+  }
+
+  .calendar-day-btn {
+    min-height: 40px !important;
+  }
+
+  .calendar-nav-btn {
+    width: 38px !important;
+    height: 38px !important;
   }
 
   .modal-content.modal-shell-flex,
@@ -1772,7 +1861,7 @@ input[type="date"]::-webkit-clear-button {
 .mov-icon-btn.view-btn:hover {
   background-color: var(--color-primary);
   border-color: var(--color-primary);
-  color: #ffffff;
+  color: var(--color-on-primary, #ffffff);
   transform: translateY(-1px);
 }
 
@@ -1801,7 +1890,7 @@ input[type="date"]::-webkit-clear-button {
 .mov-icon-btn.note-out-btn.active {
   background-color: var(--color-primary);
   border-color: var(--color-primary);
-  color: #ffffff;
+  color: var(--color-on-primary, #ffffff);
   transform: translateY(-1px);
 }
 
@@ -1870,6 +1959,18 @@ input[type="date"]::-webkit-clear-button {
   .modal-overlay {
     align-items: flex-end !important;
     padding: 0 !important;
+  }
+
+  .modal-overlay.confirm-dialog-overlay {
+    align-items: center !important;
+    padding: 1rem !important;
+    z-index: 1500 !important;
+  }
+
+  .modal-content.confirm-dialog-content {
+    padding: 0 !important;
+    max-width: 460px !important;
+    border-radius: var(--radius-xl) !important;
   }
 
   .modal-content.modal-shell-flex,

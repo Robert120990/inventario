@@ -107,18 +107,26 @@ export const DatePicker = ({
     }
   }, [value]);
 
-  // Cerrar al hacer clic fuera
+  // Cerrar al hacer clic fuera o presionar Escape
   useEffect(() => {
+    if (!isOpen) return undefined;
     const handleClickOutside = (e) => {
       if (containerRef.current && !containerRef.current.contains(e.target)) {
         setIsOpen(false);
       }
     };
-    if (isOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-    }
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleKeyDown, true);
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [isOpen]);
 
@@ -140,6 +148,13 @@ export const DatePicker = ({
     } else {
       setViewMonth(prev => prev + 1);
     }
+  };
+
+  const isDateDisabled = (dateStr) => {
+    if (!dateStr) return false;
+    if (min && dateStr < min) return true;
+    if (max && dateStr > max) return true;
+    return false;
   };
 
   const handleSelectDay = (dayNum, isOtherMonth = false, isPrev = false) => {
@@ -168,6 +183,8 @@ export const DatePicker = ({
     const dStr = String(dayNum).padStart(2, '0');
     const dateStr = `${targetYear}-${mStr}-${dStr}`;
 
+    if (isDateDisabled(dateStr)) return;
+
     onChange(dateStr);
     setIsOpen(false);
   };
@@ -175,6 +192,7 @@ export const DatePicker = ({
   const handleSetToday = (e) => {
     e.stopPropagation();
     const todayStr = getLocalDateStr(new Date());
+    if (isDateDisabled(todayStr)) return;
     onChange(todayStr);
     setIsOpen(false);
   };
@@ -192,15 +210,23 @@ export const DatePicker = ({
   const daysInPrevMonth = new Date(viewYear, viewMonth, 0).getDate();
 
   const todayStr = getLocalDateStr(new Date());
+  const isTodayDisabled = isDateDisabled(todayStr);
 
   const daysGrid = [];
 
   // Días del mes anterior
+  const prevMonthYear = viewMonth === 0 ? viewYear - 1 : viewYear;
+  const prevMonthIndex = viewMonth === 0 ? 11 : viewMonth - 1;
+  const prevMonthStr = String(prevMonthIndex + 1).padStart(2, '0');
   for (let i = startingDayIndex - 1; i >= 0; i--) {
+    const d = daysInPrevMonth - i;
+    const fullDateStr = `${prevMonthYear}-${prevMonthStr}-${String(d).padStart(2, '0')}`;
     daysGrid.push({
-      day: daysInPrevMonth - i,
+      day: d,
       isOtherMonth: true,
-      isPrev: true
+      isPrev: true,
+      dateStr: fullDateStr,
+      isDisabled: isDateDisabled(fullDateStr)
     });
   }
 
@@ -214,17 +240,24 @@ export const DatePicker = ({
       isOtherMonth: false,
       dateStr: fullDateStr,
       isSelected: value === fullDateStr,
-      isToday: todayStr === fullDateStr
+      isToday: todayStr === fullDateStr,
+      isDisabled: isDateDisabled(fullDateStr)
     });
   }
 
   // Días del siguiente mes para completar filas
+  const nextMonthYear = viewMonth === 11 ? viewYear + 1 : viewYear;
+  const nextMonthIndex = viewMonth === 11 ? 0 : viewMonth + 1;
+  const nextMonthStr = String(nextMonthIndex + 1).padStart(2, '0');
   const remainingCells = (7 - (daysGrid.length % 7)) % 7;
   for (let i = 1; i <= remainingCells; i++) {
+    const fullDateStr = `${nextMonthYear}-${nextMonthStr}-${String(i).padStart(2, '0')}`;
     daysGrid.push({
       day: i,
       isOtherMonth: true,
-      isPrev: false
+      isPrev: false,
+      dateStr: fullDateStr,
+      isDisabled: isDateDisabled(fullDateStr)
     });
   }
 
@@ -269,6 +302,8 @@ export const DatePicker = ({
           disabled={disabled}
           className="date-picker-icon-btn"
           title="Abrir calendario visual"
+          aria-label="Abrir calendario visual"
+          aria-expanded={isOpen}
           style={{
             position: 'absolute',
             right: '8px',
@@ -329,6 +364,7 @@ export const DatePicker = ({
                 color: 'var(--color-text)'
               }}
               title="Mes anterior"
+              aria-label="Mes anterior"
             >
               <ChevronLeft size={16} />
             </button>
@@ -337,6 +373,7 @@ export const DatePicker = ({
               <select
                 value={viewMonth}
                 onChange={(e) => setViewMonth(Number(e.target.value))}
+                aria-label="Seleccionar mes"
                 style={{
                   background: 'var(--color-bg)',
                   color: 'var(--color-text)',
@@ -356,6 +393,7 @@ export const DatePicker = ({
               <select
                 value={viewYear}
                 onChange={(e) => setViewYear(Number(e.target.value))}
+                aria-label="Seleccionar año"
                 style={{
                   background: 'var(--color-bg)',
                   color: 'var(--color-text)',
@@ -390,6 +428,7 @@ export const DatePicker = ({
                 color: 'var(--color-text)'
               }}
               title="Mes siguiente"
+              aria-label="Mes siguiente"
             >
               <ChevronRight size={16} />
             </button>
@@ -412,16 +451,18 @@ export const DatePicker = ({
                   <button
                     key={idx}
                     type="button"
+                    disabled={item.isDisabled}
                     onClick={() => handleSelectDay(item.day, true, item.isPrev)}
+                    className="calendar-day-btn"
                     style={{
                       height: '30px',
                       background: 'transparent',
                       border: 'none',
                       color: 'var(--color-text-light)',
-                      opacity: 0.35,
+                      opacity: item.isDisabled ? 0.16 : 0.35,
                       fontSize: '0.75rem',
                       borderRadius: '6px',
-                      cursor: 'pointer'
+                      cursor: item.isDisabled ? 'not-allowed' : 'pointer'
                     }}
                   >
                     {item.day}
@@ -431,24 +472,27 @@ export const DatePicker = ({
 
               const isSelected = item.isSelected;
               const isToday = item.isToday;
+              const isOutOfRange = item.isDisabled;
 
               return (
                 <button
                   key={idx}
                   type="button"
+                  disabled={isOutOfRange}
                   onClick={() => handleSelectDay(item.day, false)}
                   style={{
                     height: '30px',
                     background: isSelected ? 'var(--color-primary)' : isToday ? 'rgba(59, 130, 246, 0.12)' : 'transparent',
-                    color: isSelected ? '#ffffff' : isToday ? 'var(--color-primary)' : 'var(--color-text)',
+                    color: isSelected ? 'var(--color-on-primary, #ffffff)' : isToday ? 'var(--color-primary)' : 'var(--color-text)',
                     fontWeight: isSelected || isToday ? '600' : 'normal',
                     border: isToday && !isSelected ? '1px solid var(--color-primary)' : '1px solid transparent',
                     fontSize: '0.8rem',
                     borderRadius: '6px',
-                    cursor: 'pointer',
+                    opacity: isOutOfRange ? 0.3 : 1,
+                    cursor: isOutOfRange ? 'not-allowed' : 'pointer',
                     transition: 'all 0.12s ease'
                   }}
-                  className="calendar-day-btn"
+                  className={`calendar-day-btn ${isSelected ? 'selected' : ''}`}
                 >
                   {item.day}
                 </button>
@@ -470,13 +514,15 @@ export const DatePicker = ({
           >
             <button
               type="button"
+              disabled={isTodayDisabled}
               onClick={handleSetToday}
               style={{
                 background: 'none',
                 border: 'none',
                 color: 'var(--color-primary)',
                 fontWeight: 600,
-                cursor: 'pointer',
+                cursor: isTodayDisabled ? 'not-allowed' : 'pointer',
+                opacity: isTodayDisabled ? 0.4 : 1,
                 display: 'flex',
                 alignItems: 'center',
                 gap: '0.25rem',
@@ -538,7 +584,7 @@ export const DateQuickPresets = ({ startDate, endDate, onSelectRange, activePres
               border: '1px solid',
               borderColor: isActive ? 'var(--color-primary)' : 'var(--color-border)',
               background: isActive ? 'var(--color-primary)' : 'var(--color-surface)',
-              color: isActive ? '#ffffff' : 'var(--color-text)',
+              color: isActive ? 'var(--color-on-primary, #ffffff)' : 'var(--color-text)',
               display: 'inline-flex',
               alignItems: 'center',
               gap: '0.25rem',
@@ -594,7 +640,7 @@ export const DateRangeSelector = ({
           onSelectRange={handleSelectRange}
         />
       )}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '0.75rem' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 160px), 1fr))', gap: '0.75rem' }}>
         <DatePicker
           label="Fecha Inicio"
           value={startDate}

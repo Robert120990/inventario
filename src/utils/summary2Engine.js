@@ -5,11 +5,14 @@
 /**
  * Garantiza integridad matemática en cascada:
  * Saldo Inicial (Día N) === Saldo Final (Día N-1), recalculando desde `startIndex`.
+ * Si `options.preserveStockFinalAtIndex` es true, conserva el `stockFinal` editado en `startIndex`,
+ * recalcula su `totalMonto` y propaga su saldo final como `stockInicial` del día siguiente.
  */
-export const ensureCascadingIntegrity = (rows, defaultRate = 0.001, startIndex = 0) => {
+export const ensureCascadingIntegrity = (rows, defaultRate = 0.001, startIndex = 0, options = {}) => {
   if (!Array.isArray(rows) || rows.length === 0) return [];
   const normalized = rows.map(r => ({ ...r }));
   const begin = Math.max(0, Number(startIndex) || 0);
+  const preserveStockFinalAtIndex = Boolean(options?.preserveStockFinalAtIndex);
 
   for (let i = begin; i < normalized.length; i++) {
     if (i > 0) {
@@ -18,8 +21,18 @@ export const ensureCascadingIntegrity = (rows, defaultRate = 0.001, startIndex =
     const init = Number(normalized[i].stockInicial) || 0;
     const ent = Number(normalized[i].entradas) || 0;
     const sal = Number(normalized[i].salidas) || 0;
-    normalized[i].stockFinal = init + ent - sal;
-    normalized[i].totalMonto = normalized[i].stockFinal * Number(normalized[i].precio || defaultRate);
+    if ((preserveStockFinalAtIndex && i === begin) || normalized[i]._manualStockFinal) {
+      normalized[i].stockFinal = Number(normalized[i].stockFinal) || 0;
+    } else {
+      normalized[i].stockFinal = init + ent - sal;
+    }
+    const rawPrecio = normalized[i].precio;
+    const parsedPrecio =
+      rawPrecio === '' || rawPrecio === null || rawPrecio === undefined
+        ? defaultRate
+        : Number(rawPrecio);
+    const effectivePrecio = Number.isNaN(parsedPrecio) ? defaultRate : parsedPrecio;
+    normalized[i].totalMonto = normalized[i].stockFinal * effectivePrecio;
   }
   return normalized;
 };

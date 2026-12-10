@@ -27,6 +27,29 @@ const ACTION_COLORS = {
   UPDATE_SETTINGS: 'badge-primary'
 };
 
+const ACTION_LABELS = {
+  LOGIN: 'Inicios de Sesión',
+  LOGOUT: 'Cierres de Sesión',
+  LOGIN_FAILED: 'Fallos de Acceso',
+  CREATE_USER: 'Creación Usuarios',
+  UPDATE_USER: 'Edición Usuarios',
+  DELETE_USER: 'Eliminación Usuarios',
+  UPDATE_PERMISSIONS: 'Cambio de Permisos',
+  CREATE_ROLE: 'Creación Roles',
+  UPDATE_ROLE: 'Edición Roles',
+  DELETE_ROLE: 'Eliminación Roles',
+  CREATE_PRODUCT: 'Creación Productos',
+  UPDATE_PRODUCT: 'Edición Productos',
+  DELETE_PRODUCT: 'Eliminación Productos',
+  INVENTORY_ADJUSTMENT: 'Ajustes de Inventario',
+  MOVEMENT_IN: 'Movimientos de Entrada',
+  MOVEMENT_OUT: 'Movimientos de Salida',
+  UPDATE_MOVEMENT: 'Edición Movimientos',
+  DELETE_MOVEMENT: 'Eliminación Movimientos',
+  REGISTER_VERSION: 'Registro de Versiones',
+  UPDATE_SETTINGS: 'Actualización Configuración'
+};
+
 const SystemLog = () => {
   const { systemLogs, fetchSystemLogs, canExport } = useInventory();
   const allowExport = canExport('security-logs');
@@ -77,13 +100,13 @@ const SystemLog = () => {
     }
   };
 
-  const handleExportCsv = () => {
+  const handleExportCsv = async () => {
     if (systemLogs.length === 0) {
       toast.error('No hay registros para exportar');
       return;
     }
     try {
-      exportBitacora({
+      await exportBitacora({
         systemLogs,
         format: 'csv'
       });
@@ -158,14 +181,11 @@ const SystemLog = () => {
             <label className="form-label" style={{ fontSize: '0.75rem' }}>Filtrar por Acción</label>
             <select className="form-select" value={selectedAction} onChange={(e) => setSelectedAction(e.target.value)}>
               <option value="all">Todas las Acciones</option>
-              <option value="LOGIN">Inicios de Sesión</option>
-              <option value="LOGOUT">Cierres de Sesión</option>
-              <option value="LOGIN_FAILED">Fallos de Acceso</option>
-              <option value="CREATE_PRODUCT">Creación Productos</option>
-              <option value="UPDATE_PRODUCT">Edición Productos</option>
-              <option value="INVENTORY_ADJUSTMENT">Ajustes de Inventario</option>
-              <option value="CREATE_USER">Creación Usuarios</option>
-              <option value="UPDATE_PERMISSIONS">Cambio de Permisos</option>
+              {Object.keys(ACTION_COLORS).map((actionKey) => (
+                <option key={actionKey} value={actionKey}>
+                  {ACTION_LABELS[actionKey] || actionKey}
+                </option>
+              ))}
             </select>
           </div>
 

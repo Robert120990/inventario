@@ -1,8 +1,60 @@
 import pool from '../db.js';
 import { randomUUID } from 'node:crypto';
+import rateLimit from 'express-rate-limit';
 import { generateToken, invalidateAuthCache } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permissions.js';
-import { extractClientIp, logSystemEvent, maybePruneSyncTables, sendApiError } from '../utils/helpers.js';
+import { extractClientIp, logSystemEvent, maybePruneSyncTables, safeJsonParse, sendApiError } from '../utils/helpers.js';
+
+// Hash bcrypt ficticio precomputado para mitigar timing attacks cuando el usuario no existe
+const DUMMY_BCRYPT_HASH = '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
+
+const ALLOWED_USER_ROLES = new Set(['admin', 'user']);
+
+const ALLOWED_CLIENT_LOG_ACTIONS = new Set([
+    'CLIENT_ACTION',
+    'EXPORT_PDF',
+    'EXPORT_EXCEL',
+    'EXPORT_WORD',
+    'EXPORT_CSV',
+    'PRINT_REPORT',
+    'PRINT_LABEL',
+    'PRINT_NOTE',
+    'VIEW_MANUAL',
+    'OFFLINE_SYNC',
+    'OFFLINE_CONFLICT_RESOLVED'
+]);
+const CLIENT_ACTION_PREFIX_RE = /^CLIENT_[A-Z0-9_]{1,42}$/;
+
+const clientLogLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 120,
+    message: { error: 'Límite de registros de bitácora cliente excedido. Intenta más tarde.' },
+    standardHeaders: true,
+    legacyHeaders: false
+});
+
+const isPrivilegedRoleId = async (roleId) => {
+    if (roleId === undefined || roleId === null || roleId === '') return false;
+    const [roleRows] = await pool.query('SELECT id, name, permissions FROM roles WHERE id = ? LIMIT 1', [roleId]);
+    if (!roleRows || roleRows.length === 0) return false;
+    const r = roleRows[0];
+    const normalizedName = String(r.name || '').trim().toLowerCase();
+    if (normalizedName === 'administrador' || normalizedName === 'admin') {
+        return true;
+    }
+    const perms = safeJsonParse(r.permissions, {});
+    if (
+        perms?.security?.all === true ||
+        perms?.['security-users']?.create === true ||
+        perms?.['security-users']?.edit === true ||
+        perms?.['security-roles']?.create === true ||
+        perms?.['security-roles']?.edit === true ||
+        perms?.['security-access']?.edit === true
+    ) {
+        return true;
+    }
+    return false;
+};
 
 export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) => {
     // Authentication
@@ -29,8 +81,9 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
 
             const user = rows[0];
 
-            // Comprobación segura: verificar primero que el usuario exista antes de llamar a bcrypt.compare
+            // Comprobación segura contra timing attacks: ejecutar bcrypt.compare ficticio si el usuario no existe
             if (!user) {
+                await bcrypt.compare(cleanPass, DUMMY_BCRYPT_HASH).catch(() => false);
                 await logSystemEvent({
                     username: cleanUser,
                     action: 'LOGIN_FAILED',
@@ -81,12 +134,9 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
             });
 
             // Parsear permisos (prioridad: usuario -> rol)
-            let parsedPermissions = null;
-            if (user.permissions) {
-                try { parsedPermissions = JSON.parse(user.permissions); } catch { parsedPermissions = null; }
-            } else if (user.rolePermissions) {
-                try { parsedPermissions = JSON.parse(user.rolePermissions); } catch { parsedPermissions = null; }
-            }
+            const parsedPermissions = user.permissions
+                ? safeJsonParse(user.permissions, null)
+                : (user.rolePermissions ? safeJsonParse(user.rolePermissions, null) : null);
 
             const safeUser = {
                 id: user.id,
@@ -110,15 +160,14 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
     });
 
     router.post('/auth/logout', async (req, res) => {
-        const { sessionId } = req.body;
-        const actor = req.user?.username || req.body.username || 'Usuario';
-        const actorId = req.user?.id || req.body.userId || null;
-        const currentSession = sessionId || req.user?.sessionId;
+        const actor = req.user?.username || 'Usuario';
+        const actorId = req.user?.id || null;
+        const currentSession = req.user?.sessionId || null;
         const ip = extractClientIp(req);
 
         try {
-            if (currentSession) {
-                await pool.query('DELETE FROM active_sessions WHERE id = ?', [currentSession]);
+            if (currentSession && actorId) {
+                await pool.query('DELETE FROM active_sessions WHERE id = ? AND userId = ?', [currentSession, actorId]);
             } else if (actorId) {
                 await pool.query('DELETE FROM active_sessions WHERE userId = ?', [actorId]);
             }
@@ -150,12 +199,9 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
                 ORDER BY u.id ASC
             `);
             const parsed = rows.map(u => {
-                let perms = null;
-                if (u.permissions) {
-                    try { perms = JSON.parse(u.permissions); } catch { perms = null; }
-                } else if (u.rolePermissions) {
-                    try { perms = JSON.parse(u.rolePermissions); } catch { perms = null; }
-                }
+                const perms = u.permissions
+                    ? safeJsonParse(u.permissions, null)
+                    : (u.rolePermissions ? safeJsonParse(u.rolePermissions, null) : null);
                 return {
                     id: u.id,
                     username: u.username,
@@ -175,11 +221,12 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
     });
 
     router.post('/users', requirePermission('security-users', 'create'), async (req, res) => {
-        const { username, password, role, role_id, permissions } = req.body;
+        const { username, password, role, role_id, permissions } = req.body || {};
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id || null;
         const cleanUser = (username || '').trim();
         const cleanPass = (password || '').trim();
+        const normalizedRole = String(role || 'user').trim().toLowerCase();
 
         if (!cleanUser || !cleanPass) {
             return res.status(400).json({ error: 'Usuario y contraseña requeridos.' });
@@ -189,36 +236,65 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
             return res.status(400).json({ error: 'La contraseña debe contener al menos 8 caracteres.' });
         }
 
-        if (role === 'admin' && req.user?.role !== 'admin') {
+        if (!ALLOWED_USER_ROLES.has(normalizedRole)) {
+            return res.status(400).json({ error: "Rol inválido. Valores permitidos: 'admin' o 'user'." });
+        }
+
+        if (normalizedRole === 'admin' && req.user?.role !== 'admin') {
             return res.status(403).json({ error: 'Solo un administrador puede crear usuarios con rol de Administrador.' });
         }
 
+        if (req.user?.role !== 'admin' && permissions !== undefined && permissions !== null) {
+            return res.status(403).json({ error: 'Solo un administrador puede asignar permisos personalizados.' });
+        }
+
         try {
+            if (req.user?.role !== 'admin' && role_id !== undefined && role_id !== null && role_id !== '') {
+                const privileged = await isPrivilegedRoleId(role_id);
+                if (privileged) {
+                    return res.status(403).json({ error: 'Solo un administrador puede asignar un rol de Administrador o con privilegios elevados.' });
+                }
+            }
+
             const hashedPassword = await bcrypt.hash(cleanPass, 10);
             const permJson = permissions ? JSON.stringify(permissions) : null;
             const [result] = await pool.query(
                 'INSERT INTO users (username, password, role, role_id, isActive, permissions) VALUES (?, ?, ?, ?, 1, ?)',
-                [cleanUser, hashedPassword, role || 'user', role_id || null, permJson]
+                [cleanUser, hashedPassword, normalizedRole, role_id || null, permJson]
             );
             await logSystemEvent({
                 userId: actorId,
                 username: actor,
                 action: 'CREATE_USER',
                 module: 'security-users',
-                details: `Creación de usuario '${cleanUser}' con rol '${role || 'user'}'`
+                details: `Creación de usuario '${cleanUser}' con rol '${normalizedRole}'`
             });
             res.json({ success: true, id: result.insertId });
         } catch (error) {
+            if (error.code === 'ER_DUP_ENTRY' || error.errno === 1062) {
+                return res.status(409).json({ error: `El nombre de usuario "${cleanUser}" ya está registrado.` });
+            }
             sendApiError(res, error, 'Error al crear usuario');
         }
     });
 
     router.put('/users/:id', requirePermission('security-users', 'edit'), async (req, res) => {
         const { id } = req.params;
-        const { username, password, role, role_id, isActive, permissions } = req.body;
+        const { username, password, role, role_id, isActive, permissions } = req.body || {};
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id || null;
-        const cleanUser = (username || '').trim();
+
+        if (username !== undefined && !String(username).trim()) {
+            return res.status(400).json({ error: 'El nombre de usuario no puede estar vacío.' });
+        }
+
+        let normalizedRole = null;
+        if (role !== undefined && role !== null && String(role).trim() !== '') {
+            normalizedRole = String(role).trim().toLowerCase();
+            if (!ALLOWED_USER_ROLES.has(normalizedRole)) {
+                return res.status(400).json({ error: "Rol inválido. Valores permitidos: 'admin' o 'user'." });
+            }
+        }
 
         try {
             const [targetRows] = await pool.query('SELECT id, username, role, isActive FROM users WHERE id = ?', [id]);
@@ -226,12 +302,23 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
                 return res.status(404).json({ error: 'Usuario no encontrado.' });
             }
             const targetUser = targetRows[0];
+            const cleanUser = username !== undefined ? String(username).trim() : targetUser.username;
+            const effectiveRole = normalizedRole || targetUser.role;
 
             if (targetUser.role === 'admin' && req.user?.role !== 'admin') {
                 return res.status(403).json({ error: 'Solo un administrador puede modificar una cuenta de Administrador.' });
             }
-            if (role === 'admin' && targetUser.role !== 'admin' && req.user?.role !== 'admin') {
+            if (effectiveRole === 'admin' && targetUser.role !== 'admin' && req.user?.role !== 'admin') {
                 return res.status(403).json({ error: 'Solo un administrador puede asignar el rol de Administrador.' });
+            }
+            if (req.user?.role !== 'admin' && permissions !== undefined) {
+                return res.status(403).json({ error: 'Solo un administrador puede modificar permisos personalizados.' });
+            }
+            if (req.user?.role !== 'admin' && role_id !== undefined && role_id !== null && role_id !== '') {
+                const privileged = await isPrivilegedRoleId(role_id);
+                if (privileged) {
+                    return res.status(403).json({ error: 'Solo un administrador puede asignar un rol de Administrador o con privilegios elevados.' });
+                }
             }
 
             const willBeInactive = isActive === false || isActive === 0 || isActive === '0';
@@ -247,29 +334,42 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
                 }
             }
 
-            const permJson = permissions ? JSON.stringify(permissions) : null;
-            let passwordUpdated = false;
+            if (targetUser.role === 'admin' && effectiveRole !== 'admin') {
+                const [adminRows] = await pool.query('SELECT COUNT(*) as count FROM users WHERE role = "admin" AND isActive = 1 AND id != ?', [id]);
+                if (adminRows[0].count === 0) {
+                    return res.status(409).json({ error: 'No es posible degradar al único administrador activo del sistema.' });
+                }
+            }
 
-            if (password && password.trim() !== '') {
-                const cleanPass = password.trim();
+            const effectiveIsActive = isActive !== undefined ? (willBeInactive ? 0 : 1) : (targetUser.isActive ? 1 : 0);
+            const setClauses = ['username=?', 'role=?', 'isActive=?'];
+            const updateParams = [cleanUser, effectiveRole, effectiveIsActive];
+
+            if (role_id !== undefined) {
+                setClauses.push('role_id=?');
+                updateParams.push(role_id || null);
+            }
+            if (permissions !== undefined) {
+                setClauses.push('permissions=?');
+                updateParams.push(permissions ? JSON.stringify(permissions) : null);
+            }
+
+            let passwordUpdated = false;
+            if (password && String(password).trim() !== '') {
+                const cleanPass = String(password).trim();
                 if (cleanPass.length < 8) {
                     return res.status(400).json({ error: 'La nueva contraseña debe contener al menos 8 caracteres.' });
                 }
                 const hashedPassword = await bcrypt.hash(cleanPass, 10);
-                await pool.query(
-                    'UPDATE users SET username=?, password=?, role=?, role_id=?, isActive=?, permissions=? WHERE id=?',
-                    [cleanUser, hashedPassword, role || targetUser.role, role_id || null, willBeInactive ? 0 : 1, permJson, id]
-                );
+                setClauses.push('password=?');
+                updateParams.push(hashedPassword);
                 passwordUpdated = true;
-                await pool.query('DELETE FROM active_sessions WHERE userId = ?', [id]);
-            } else {
-                await pool.query(
-                    'UPDATE users SET username=?, role=?, role_id=?, isActive=?, permissions=? WHERE id=?',
-                    [cleanUser, role || targetUser.role, role_id || null, willBeInactive ? 0 : 1, permJson, id]
-                );
             }
 
-            if (willBeInactive) {
+            updateParams.push(id);
+            await pool.query(`UPDATE users SET ${setClauses.join(', ')} WHERE id=?`, updateParams);
+
+            if (passwordUpdated || willBeInactive || targetUser.role !== effectiveRole) {
                 await pool.query('DELETE FROM active_sessions WHERE userId = ?', [id]);
             }
             invalidateAuthCache(id);
@@ -283,6 +383,9 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
             });
             res.json({ success: true });
         } catch (error) {
+            if (error.code === 'ER_DUP_ENTRY' || error.errno === 1062) {
+                return res.status(409).json({ error: `El nombre de usuario "${String(username || '').trim()}" ya está registrado.` });
+            }
             sendApiError(res, error, 'Error al actualizar usuario');
         }
     });
@@ -363,7 +466,7 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
             const [rows] = await pool.query('SELECT * FROM roles ORDER BY id ASC');
             const parsed = rows.map(r => ({
                 ...r,
-                permissions: r.permissions ? JSON.parse(r.permissions) : {}
+                permissions: safeJsonParse(r.permissions, {}) || {}
             }));
             res.json(parsed);
         } catch (error) {
@@ -372,41 +475,65 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
     });
 
     router.post('/roles', requirePermission('security-roles', 'create'), async (req, res) => {
-        const { name, description, permissions } = req.body;
+        if (req.user?.role !== 'admin') {
+            return res.status(403).json({ error: 'Solo un administrador puede crear roles del sistema.' });
+        }
+        const { name, description, permissions } = req.body || {};
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id || null;
+        const cleanName = String(name || '').trim();
 
-        if (!name?.trim()) return res.status(400).json({ error: 'Nombre de rol obligatorio.' });
+        if (!cleanName) return res.status(400).json({ error: 'Nombre de rol obligatorio.' });
         try {
             const permJson = permissions ? JSON.stringify(permissions) : '{}';
             const [result] = await pool.query(
                 'INSERT INTO roles (name, description, permissions) VALUES (?, ?, ?)',
-                [name.trim(), description || '', permJson]
+                [cleanName, description || '', permJson]
             );
             await logSystemEvent({
                 userId: actorId,
                 username: actor,
                 action: 'CREATE_ROLE',
                 module: 'security-roles',
-                details: `Creación de nuevo rol '${name.trim()}'`
+                details: `Creación de nuevo rol '${cleanName}'`
             });
             res.json({ success: true, id: result.insertId });
         } catch (error) {
+            if (error.code === 'ER_DUP_ENTRY' || error.errno === 1062) {
+                return res.status(409).json({ error: `Ya existe un rol con el nombre "${cleanName}".` });
+            }
             sendApiError(res, error);
         }
     });
 
     router.put('/roles/:id', requirePermission('security-roles', 'edit'), async (req, res) => {
+        if (req.user?.role !== 'admin') {
+            return res.status(403).json({ error: 'Solo un administrador puede modificar roles del sistema.' });
+        }
         const { id } = req.params;
-        const { name, description, permissions } = req.body;
+        const { name, description, permissions } = req.body || {};
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id || null;
+        const cleanName = String(name || '').trim();
+
+        if (!cleanName) {
+            return res.status(400).json({ error: 'Nombre de rol obligatorio.' });
+        }
 
         try {
+            const [existingRows] = await pool.query('SELECT id, name FROM roles WHERE id = ? LIMIT 1', [id]);
+            if (existingRows.length === 0) {
+                return res.status(404).json({ error: 'Rol no encontrado.' });
+            }
+            const existingName = String(existingRows[0].name || '').trim().toLowerCase();
+            if (existingName === 'administrador' && cleanName.toLowerCase() !== 'administrador') {
+                return res.status(409).json({ error: 'No se puede renombrar el rol base Administrador.' });
+            }
+
             const permJson = permissions ? JSON.stringify(permissions) : '{}';
             await pool.query(
                 'UPDATE roles SET name=?, description=?, permissions=? WHERE id=?',
-                [name.trim(), description || '', permJson, id]
+                [cleanName, description || '', permJson, id]
             );
             invalidateAuthCache();
             await logSystemEvent({
@@ -414,19 +541,38 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
                 username: actor,
                 action: 'UPDATE_ROLE',
                 module: 'security-roles',
-                details: `Actualización de rol ID ${id} (${name})`
+                details: `Actualización de rol ID ${id} (${cleanName})`
             });
             res.json({ success: true });
         } catch (error) {
+            if (error.code === 'ER_DUP_ENTRY' || error.errno === 1062) {
+                return res.status(409).json({ error: `Ya existe un rol con el nombre "${cleanName}".` });
+            }
             sendApiError(res, error);
         }
     });
 
     router.delete('/roles/:id', requirePermission('security-roles', 'delete'), async (req, res) => {
+        if (req.user?.role !== 'admin') {
+            return res.status(403).json({ error: 'Solo un administrador puede eliminar roles del sistema.' });
+        }
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id || null;
 
         try {
+            const [existingRows] = await pool.query('SELECT id, name FROM roles WHERE id = ? LIMIT 1', [req.params.id]);
+            if (existingRows.length === 0) {
+                return res.status(404).json({ error: 'Rol no encontrado.' });
+            }
+            if (String(existingRows[0].name || '').trim().toLowerCase() === 'administrador') {
+                return res.status(409).json({ error: 'No se puede eliminar el rol base Administrador.' });
+            }
+
+            const [usageRows] = await pool.query('SELECT COUNT(*) AS cnt FROM users WHERE role_id = ?', [req.params.id]);
+            if (Number(usageRows[0]?.cnt || 0) > 0) {
+                return res.status(409).json({ error: 'No se puede eliminar este rol porque está asignado a uno o más usuarios.' });
+            }
+
             await pool.query('DELETE FROM roles WHERE id=?', [req.params.id]);
             invalidateAuthCache();
             await logSystemEvent({
@@ -446,6 +592,9 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
     router.get('/system-logs', requirePermission('security-logs', 'view'), async (req, res) => {
         try {
             const { module, action, search, limit = 100 } = req.query;
+            const parsedLimit = Number.parseInt(limit, 10);
+            const safeLimit = Number.isFinite(parsedLimit) ? Math.min(500, Math.max(1, parsedLimit)) : 100;
+
             let query = "SELECT id, userId, username, action, module, details, ip_address, DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') as timestamp FROM system_logs WHERE 1=1";
             const params = [];
 
@@ -463,7 +612,7 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
             }
 
             query += " ORDER BY created_at DESC LIMIT ?";
-            params.push(Number(limit));
+            params.push(safeLimit);
 
             const [rows] = await pool.query(query, params);
             res.json(rows);
@@ -472,12 +621,17 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
         }
     });
 
-    router.post('/system-logs', async (req, res) => {
+    router.post('/system-logs', clientLogLimiter, async (req, res) => {
         const { action, module, details } = req.body || {};
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id || null;
         const ip = extractClientIp(req);
-        const safeAction = String(action || 'CLIENT_ACTION').trim().slice(0, 50);
+        const safeAction = String(action || 'CLIENT_ACTION').trim().toUpperCase().slice(0, 50);
+
+        if (!ALLOWED_CLIENT_LOG_ACTIONS.has(safeAction) && !CLIENT_ACTION_PREFIX_RE.test(safeAction)) {
+            return res.status(400).json({ error: 'Acción de bitácora cliente no permitida.' });
+        }
+
         const safeModule = String(module || 'system').trim().slice(0, 50);
         const safeDetails = String(details || '').trim().slice(0, 1000);
         try {
@@ -565,7 +719,7 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
     // Notifications
     router.get('/notifications', async (req, res) => {
         try {
-            const userId = req.user?.id || req.query.userId;
+            const userId = req.user?.id || null;
             let query = "SELECT id, userId, title, message, type, isRead, DATE_FORMAT(created_at, '%Y-%m-%d %H:%i') as date FROM notifications WHERE (userId IS NULL";
             const params = [];
             if (userId) {
@@ -595,16 +749,6 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
         }
     });
 
-    router.put('/notifications/:id/read', async (req, res) => {
-        try {
-            const userId = req.user?.id || null;
-            await pool.query('UPDATE notifications SET isRead = 1 WHERE id = ? AND (userId = ? OR userId IS NULL)', [req.params.id, userId]);
-            res.json({ success: true });
-        } catch (error) {
-            sendApiError(res, error, 'Error al marcar notificación como leída');
-        }
-    });
-
     router.put('/notifications/read-all', async (req, res) => {
         const userId = req.user?.id;
         if (!userId) {
@@ -620,6 +764,24 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
             res.json({ success: true });
         } catch (error) {
             sendApiError(res, error);
+        }
+    });
+
+    router.put('/notifications/:id/read', async (req, res) => {
+        const userId = req.user?.id;
+        if (!userId) {
+            return res.status(401).json({ error: 'No autenticado.' });
+        }
+        const isAdmin = req.user?.role === 'admin' || req.user?.role === 'Administrador';
+        try {
+            if (isAdmin) {
+                await pool.query('UPDATE notifications SET isRead = 1 WHERE id = ? AND (userId = ? OR userId IS NULL)', [req.params.id, userId]);
+            } else {
+                await pool.query('UPDATE notifications SET isRead = 1 WHERE id = ? AND userId = ?', [req.params.id, userId]);
+            }
+            res.json({ success: true });
+        } catch (error) {
+            sendApiError(res, error, 'Error al marcar notificación como leída');
         }
     });
 };

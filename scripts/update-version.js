@@ -116,6 +116,20 @@ const formatCommitTitle = (subject) => {
   return cleaned || subject;
 };
 
+const formatLocalDateAndTime = (dateInput) => {
+  const parsed = dateInput ? new Date(dateInput) : new Date();
+  const valid = !Number.isNaN(parsed.getTime()) ? parsed : new Date();
+  const year = valid.getFullYear();
+  const month = String(valid.getMonth() + 1).padStart(2, '0');
+  const day = String(valid.getDate()).padStart(2, '0');
+  const hours = String(valid.getHours()).padStart(2, '0');
+  const minutes = String(valid.getMinutes()).padStart(2, '0');
+  return {
+    dateStr: `${year}-${month}-${day}`,
+    timeStr: `${hours}:${minutes}`
+  };
+};
+
 const generatedChangelog = [];
 
 if (gitLogRaw) {
@@ -129,17 +143,8 @@ if (gitLogRaw) {
     const [fullHash, shortHash, authorName, authorEmail, isoDate, subject, body = ''] = parts;
     if (!subject) return;
 
-    // Extraer fecha y hora
-    let dateStr = '';
-    let timeStr = '';
-    try {
-      const d = new Date(isoDate);
-      dateStr = d.toISOString().slice(0, 10);
-      timeStr = d.toTimeString().slice(0, 5);
-    } catch {
-      dateStr = new Date().toISOString().slice(0, 10);
-      timeStr = '12:00';
-    }
+    // Extraer fecha y hora consistentes en zona horaria local
+    const { dateStr, timeStr } = formatLocalDateAndTime(isoDate);
 
     const versionTag = `v${major}.${minor}.${currentBuildIndex - idx}`;
     const authorFormatted = authorEmail?.toLowerCase()?.includes('raul') ? 'Ing. Raúl Sosa' : (authorName || 'Desarrollador');
@@ -196,14 +201,15 @@ if (gitLogRaw) {
 
 // Si por alguna razón git log está vacío, tener un fallback seguro
 if (generatedChangelog.length === 0) {
+  const { dateStr, timeStr } = formatLocalDateAndTime(new Date());
   generatedChangelog.push({
     id: displayVersion,
     version: displayVersion,
     commit: envCommit,
     description: 'Actualización y estabilidad del sistema',
     author: 'Ing. Raúl Sosa',
-    date: new Date().toISOString().slice(0, 10),
-    time: new Date().toTimeString().slice(0, 5),
+    date: dateStr,
+    time: timeStr,
     isOfficial: true,
     changes: [
       { type: 'feature', text: 'Auto-sincronizador de versiones y commits en tiempo real' }

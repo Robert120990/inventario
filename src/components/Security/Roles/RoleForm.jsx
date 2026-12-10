@@ -134,14 +134,14 @@ const RoleForm = ({ onCancel, initialData }) => {
         <h2 style={{ fontSize: '1.25rem', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
           <Shield size={22} /> {initialData ? 'Editar Rol y Perfil' : 'Nuevo Rol de Usuario'}
         </h2>
-        <button type="button" className="btn btn-outline" onClick={onCancel} style={{ padding: '0.25rem' }}>
+        <button type="button" className="btn btn-outline" onClick={onCancel} aria-label="Cerrar formulario de rol" style={{ padding: '0.25rem' }}>
           <X size={18} />
         </button>
       </div>
 
       <form onSubmit={handleSubmit}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '1rem' }}>
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label className="form-label">Nombre del Rol</label>
               <input
@@ -229,34 +229,64 @@ const RoleForm = ({ onCancel, initialData }) => {
                             <div style={{ fontWeight: '600', fontSize: '0.85rem' }}>{mod.name}</div>
                           </td>
                           <td style={{ textAlign: 'center' }}>
-                            <button type="button" className={`perm-toggle-btn ${modPerms.view ? 'active view-act' : ''}`} onClick={() => handleToggle(mod.id, 'view')}>
+                            <button
+                              type="button"
+                              className={`perm-toggle-btn ${modPerms.view ? 'active view-act' : ''}`}
+                              onClick={() => handleToggle(mod.id, 'view')}
+                              aria-label={`Permiso Ver para ${mod.name}`}
+                              aria-pressed={Boolean(modPerms.view)}
+                            >
                               {modPerms.view ? <Check size={16} /> : <X size={16} />}
                             </button>
                           </td>
                           <td style={{ textAlign: 'center' }}>
                             {mod.actions.includes('create') ? (
-                              <button type="button" className={`perm-toggle-btn ${modPerms.create ? 'active' : ''}`} onClick={() => handleToggle(mod.id, 'create')}>
+                              <button
+                                type="button"
+                                className={`perm-toggle-btn ${modPerms.create ? 'active' : ''}`}
+                                onClick={() => handleToggle(mod.id, 'create')}
+                                aria-label={`Permiso Crear para ${mod.name}`}
+                                aria-pressed={Boolean(modPerms.create)}
+                              >
                                 {modPerms.create ? <Check size={16} /> : <X size={16} />}
                               </button>
                             ) : <span style={{ color: 'var(--color-text-light)', opacity: 0.3 }}>—</span>}
                           </td>
                           <td style={{ textAlign: 'center' }}>
                             {mod.actions.includes('edit') ? (
-                              <button type="button" className={`perm-toggle-btn ${modPerms.edit ? 'active' : ''}`} onClick={() => handleToggle(mod.id, 'edit')}>
+                              <button
+                                type="button"
+                                className={`perm-toggle-btn ${modPerms.edit ? 'active' : ''}`}
+                                onClick={() => handleToggle(mod.id, 'edit')}
+                                aria-label={`Permiso Editar para ${mod.name}`}
+                                aria-pressed={Boolean(modPerms.edit)}
+                              >
                                 {modPerms.edit ? <Check size={16} /> : <X size={16} />}
                               </button>
                             ) : <span style={{ color: 'var(--color-text-light)', opacity: 0.3 }}>—</span>}
                           </td>
                           <td style={{ textAlign: 'center' }}>
                             {mod.actions.includes('delete') ? (
-                              <button type="button" className={`perm-toggle-btn ${modPerms.delete ? 'active del-act' : ''}`} onClick={() => handleToggle(mod.id, 'delete')}>
+                              <button
+                                type="button"
+                                className={`perm-toggle-btn ${modPerms.delete ? 'active del-act' : ''}`}
+                                onClick={() => handleToggle(mod.id, 'delete')}
+                                aria-label={`Permiso Eliminar para ${mod.name}`}
+                                aria-pressed={Boolean(modPerms.delete)}
+                              >
                                 {modPerms.delete ? <Check size={16} /> : <X size={16} />}
                               </button>
                             ) : <span style={{ color: 'var(--color-text-light)', opacity: 0.3 }}>—</span>}
                           </td>
                           <td style={{ textAlign: 'center' }}>
                             {mod.actions.includes('export') ? (
-                              <button type="button" className={`perm-toggle-btn ${modPerms.export ? 'active view-act' : ''}`} onClick={() => handleToggle(mod.id, 'export')}>
+                              <button
+                                type="button"
+                                className={`perm-toggle-btn ${modPerms.export ? 'active view-act' : ''}`}
+                                onClick={() => handleToggle(mod.id, 'export')}
+                                aria-label={`Permiso Exportar para ${mod.name}`}
+                                aria-pressed={Boolean(modPerms.export)}
+                              >
                                 {modPerms.export ? <Check size={16} /> : <X size={16} />}
                               </button>
                             ) : <span style={{ color: 'var(--color-text-light)', opacity: 0.3 }}>—</span>}

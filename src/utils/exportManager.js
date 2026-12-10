@@ -1,5 +1,5 @@
-import { formatDate, formatCurrency, toLocalDateISO } from './formatUtils.js';
-import { resolveServiceDetails } from './contractRates.js';
+import { formatDate, formatPrice, toLocalDateISO } from './formatUtils.js';
+import { CONTRACT_INFO, resolveServiceDetails } from './contractRates.js';
 
 /**
  * Prevención de inyección de fórmulas en hojas de cálculo (CSV/Excel Formula Injection - CWE-1236)
@@ -291,9 +291,14 @@ export const exportCuadroClienteCuartoFrio = async ({
   const totalServiciosQty = resolvedServices.reduce((acc, s) => acc + Number(s.quantity || (s.value > 0 ? 1 : 0)), 0);
   const totalServiciosValor = resolvedServices.reduce((acc, s) => acc + Number(s.value || 0), 0);
 
+  const ratePounds = Number(CONTRACT_INFO.defaultStorageRatePounds ?? 0.001);
+  const rateBaskets = Number(CONTRACT_INFO.defaultStorageRateBaskets ?? 0.038);
+  const ivaRate = Number(CONTRACT_INFO.ivaRate ?? 0.13);
+  const ivaPercent = Math.round(ivaRate * 100);
+
   const totalAlmacenajeGeneral = totals.totalAlmacenaje ?? (congAlmacenaje + prepAlmacenaje + fbAlmacenaje);
   const subtotal = totals.subtotal ?? (totalAlmacenajeGeneral + totalServiciosValor);
-  const iva = totals.iva ?? (subtotal * 0.13);
+  const iva = totals.iva ?? (subtotal * ivaRate);
   const totalGeneral = totals.totalGeneral ?? (subtotal + iva);
 
   if (format === 'xlsx') {
@@ -398,10 +403,10 @@ export const exportCuadroClienteCuartoFrio = async ({
     builder.currentRow++;
     builder.addEmptyRow(14);
 
-    // 4. Tabla 1: Congelados (Libras - $0.001)
+    // 4. Tabla 1: Congelados (Libras)
     if (congRows.length > 0 || fallbackRows.length === 0) {
       builder.setRowHeight(builder.currentRow, 24);
-      builder.mergeRange(builder.currentRow, 0, builder.currentRow, 7, '  1. ALMACENAMIENTO DE PRODUCTO CRUDO CONGELADO (-18°C) · TARIFA: $0.001 / LB / DÍA', {
+      builder.mergeRange(builder.currentRow, 0, builder.currentRow, 7, `  1. ALMACENAMIENTO DE PRODUCTO CRUDO CONGELADO (-18°C) · TARIFA: $${formatPrice(ratePounds)} / LB / DÍA`, {
         font: { name: FONT_NAME, sz: 10.5, bold: true, color: { rgb: PALETTE.TEXT_WHITE } },
         fill: { fgColor: { rgb: PALETTE.ACCENT_CYAN } },
         alignment: { horizontal: 'left', vertical: 'center' }
@@ -440,7 +445,7 @@ export const exportCuadroClienteCuartoFrio = async ({
           builder.setCell(builder.currentRow, 3, Number(row.entradas || 0), { s: cellStyle('right'), z: '#,##0.00' });
           builder.setCell(builder.currentRow, 4, Number(row.salidas || 0), { s: cellStyle('right'), z: '#,##0.00' });
           builder.setCell(builder.currentRow, 5, Number(row.stockFinal || 0), { s: cellStyle('right', true), z: '#,##0.00' });
-          builder.setCell(builder.currentRow, 6, Number(row.precio || 0.001), { s: cellStyle('right'), z: '"$"#,##0.000' });
+          builder.setCell(builder.currentRow, 6, Number(row.precio ?? ratePounds), { s: cellStyle('right'), z: '"$"#,##0.000' });
           builder.setCell(builder.currentRow, 7, Number(row.totalMonto || 0), { s: cellStyle('right', true), z: '"$"#,##0.00' });
           builder.currentRow++;
         });
@@ -476,10 +481,10 @@ export const exportCuadroClienteCuartoFrio = async ({
       builder.addEmptyRow(14);
     }
 
-    // 5. Tabla 2: Preparados (Cestas - $0.038)
+    // 5. Tabla 2: Preparados (Cestas)
     if (prepRows.length > 0 || fallbackRows.length === 0) {
       builder.setRowHeight(builder.currentRow, 24);
-      builder.mergeRange(builder.currentRow, 0, builder.currentRow, 7, '  2. ALMACENAMIENTO DE PRODUCTOS COCINADOS / PATTIES · TARIFA: $0.038 / CESTA / DÍA', {
+      builder.mergeRange(builder.currentRow, 0, builder.currentRow, 7, `  2. ALMACENAMIENTO DE PRODUCTOS COCINADOS / PATTIES · TARIFA: $${formatPrice(rateBaskets)} / CESTA / DÍA`, {
         font: { name: FONT_NAME, sz: 10.5, bold: true, color: { rgb: PALETTE.TEXT_WHITE } },
         fill: { fgColor: { rgb: PALETTE.ACCENT_PURPLE } },
         alignment: { horizontal: 'left', vertical: 'center' }
@@ -518,7 +523,7 @@ export const exportCuadroClienteCuartoFrio = async ({
           builder.setCell(builder.currentRow, 3, Number(row.entradas || 0), { s: cellStyle('right'), z: '#,##0' });
           builder.setCell(builder.currentRow, 4, Number(row.salidas || 0), { s: cellStyle('right'), z: '#,##0' });
           builder.setCell(builder.currentRow, 5, Number(row.stockFinal || 0), { s: cellStyle('right', true), z: '#,##0' });
-          builder.setCell(builder.currentRow, 6, Number(row.precio || 0.038), { s: cellStyle('right'), z: '"$"#,##0.000' });
+          builder.setCell(builder.currentRow, 6, Number(row.precio ?? rateBaskets), { s: cellStyle('right'), z: '"$"#,##0.000' });
           builder.setCell(builder.currentRow, 7, Number(row.totalMonto || 0), { s: cellStyle('right', true), z: '"$"#,##0.00' });
           builder.currentRow++;
         });
@@ -657,7 +662,7 @@ export const exportCuadroClienteCuartoFrio = async ({
     summaryRow('Total Almacenaje Preparados:', prepAlmacenaje);
     summaryRow('Total Servicios Extraordinarios:', totalServiciosValor);
     summaryRow('Sub Total Facturable:', subtotal, true, PALETTE.TOTAL_BG);
-    summaryRow('IVA (13%):', iva);
+    summaryRow(`IVA (${ivaPercent}%):`, iva);
     summaryRow('GRAN TOTAL FACTURABLE:', totalGeneral, true, null, true);
 
     const ws = builder.build(totalCols);
@@ -675,7 +680,7 @@ export const exportCuadroClienteCuartoFrio = async ({
     
     // 1. Tabla Congelados (Libras)
     if (congRows.length > 0 || fallbackRows.length === 0) {
-      lines.push(escapeCsvCell('ALMACENAMIENTO CONGELADO (-18°) - $0.001/lb'));
+      lines.push(escapeCsvCell(`ALMACENAMIENTO CONGELADO (-18°) - $${formatPrice(ratePounds)}/lb`));
       lines.push(['FECHA', 'DESCRIPCION', 'INV-INICIAL', 'ENTRADA LB', 'SALIDA LB', 'TOTAL LIBRAS', 'PRECIO', 'TOTAL $'].map(escapeCsvCell).join(','));
       congRows.forEach(row => {
         lines.push([
@@ -685,7 +690,7 @@ export const exportCuadroClienteCuartoFrio = async ({
           row.entradas || 0,
           row.salidas || 0,
           row.stockFinal || 0,
-          row.precio || 0.001,
+          row.precio ?? ratePounds,
           row.totalMonto ? Number(row.totalMonto).toFixed(2) : '0.00'
         ].map(escapeCsvCell).join(','));
       });
@@ -695,7 +700,7 @@ export const exportCuadroClienteCuartoFrio = async ({
 
     // 2. Tabla Preparados (Cestas)
     if (prepRows.length > 0 || fallbackRows.length === 0) {
-      lines.push(escapeCsvCell('PRODUCTOS PREPARADOS - $0.038/cesta'));
+      lines.push(escapeCsvCell(`PRODUCTOS PREPARADOS - $${formatPrice(rateBaskets)}/cesta`));
       lines.push(['FECHA', 'DESCRIPCION', 'INV CESTAS', 'ENTRADA CESTAS', 'SALIDA CESTAS', 'TOTAL CESTA', 'PRECIO CESTA', 'TOTAL $'].map(escapeCsvCell).join(','));
       prepRows.forEach(row => {
         lines.push([
@@ -705,7 +710,7 @@ export const exportCuadroClienteCuartoFrio = async ({
           row.entradas || 0,
           row.salidas || 0,
           row.stockFinal || 0,
-          row.precio || 0.038,
+          row.precio ?? rateBaskets,
           row.totalMonto ? Number(row.totalMonto).toFixed(2) : '0.00'
         ].map(escapeCsvCell).join(','));
       });
@@ -732,7 +737,7 @@ export const exportCuadroClienteCuartoFrio = async ({
 
     // 4. Resumen
     lines.push(['', 'Sub Total', '', '', Number(subtotal).toFixed(2)].map(escapeCsvCell).join(','));
-    lines.push(['', 'IVA 13%', '', '', Number(iva).toFixed(2)].map(escapeCsvCell).join(','));
+    lines.push(['', `IVA ${ivaPercent}%`, '', '', Number(iva).toFixed(2)].map(escapeCsvCell).join(','));
     lines.push(['', 'TOTAL GENERAL', '', '', Number(totalGeneral).toFixed(2)].map(escapeCsvCell).join(','));
 
     downloadCSV(lines, `Cuadro_cliente_cuarto_frio_${safeStart}_al_${safeEnd}.csv`);
@@ -758,11 +763,15 @@ export const exportResumenCompleto = async ({
   const formattedEnd = formatDate(safeEnd);
   const title = 'RESUMEN DE ACTIVIDAD Y VALORACION DE INVENTARIO';
 
-  const subtotal = totals.subtotal || 0;
-  const iva = totals.iva || 0;
-  const totalGeneral = totals.totalGeneral || 0;
-  const invTotal = totals.invTotal || 0;
-  const totalServicios = totals.totalServicios || 0;
+  const ivaRate = Number(CONTRACT_INFO.ivaRate ?? 0.13);
+  const ivaPercent = Math.round(ivaRate * 100);
+  const resolvedExtraServices = (extraServices || []).map(resolveServiceDetails);
+
+  const invTotal = Number(totals.invTotal ?? summaryData.reduce((acc, d) => acc + Number(d.total || 0), 0));
+  const totalServicios = Number(totals.totalServicios ?? resolvedExtraServices.reduce((acc, s) => acc + Number(s.value || 0), 0));
+  const subtotal = Number(totals.subtotal ?? (invTotal + totalServicios));
+  const iva = Number(totals.iva ?? (subtotal * ivaRate));
+  const totalGeneral = Number(totals.totalGeneral ?? (subtotal + iva));
 
   const sumStockInicial = summaryData.reduce((acc, d) => acc + Number(d.stockInicial || 0), 0);
   const sumEntradas = summaryData.reduce((acc, d) => acc + Number(d.entradas || 0), 0);
@@ -967,8 +976,8 @@ export const exportResumenCompleto = async ({
     builder.currentRow++;
 
     let sumServiceQty = 0;
-    if (extraServices.length > 0) {
-      extraServices.forEach((s, idx) => {
+    if (resolvedExtraServices.length > 0) {
+      resolvedExtraServices.forEach((s, idx) => {
         builder.setRowHeight(builder.currentRow, 20);
         const isOdd = idx % 2 === 1;
         const bg = isOdd ? PALETTE.ZEBRA_AMBER_ODD : PALETTE.ZEBRA_EVEN;
@@ -1054,7 +1063,7 @@ export const exportResumenCompleto = async ({
     summaryItem('Subtotal Valoración Inventario:', invTotal);
     summaryItem('Total Servicios Extraordinarios:', totalServicios);
     summaryItem('Subtotal Facturable:', subtotal, true, PALETTE.TOTAL_BG);
-    summaryItem('IVA (13%):', iva);
+    summaryItem(`IVA (${ivaPercent}%):`, iva);
     summaryItem('GRAN TOTAL FACTURABLE:', totalGeneral, true, null, true);
 
     const ws = builder.build(totalCols);
@@ -1086,22 +1095,27 @@ export const exportResumenCompleto = async ({
     lines.push(['TOTAL VALORACION INVENTARIO', '', '', '', '', '', '', '', invTotal.toFixed(2)].map(escapeCsvCell).join(','));
     lines.push('');
     lines.push(escapeCsvCell('SERVICIOS EXTRAORDINARIOS DEL PERIODO'));
-    lines.push(['Fecha', 'Ref. Movimiento', 'Descripción', 'Valor ($)'].map(escapeCsvCell).join(','));
+    lines.push(['Fecha', 'Ref. Movimiento', 'Descripción', 'Cantidad/Lbs', 'Tarifa ($)', 'Valor ($)'].map(escapeCsvCell).join(','));
 
-    extraServices.forEach(s => {
+    let csvServicesQty = 0;
+    resolvedExtraServices.forEach(s => {
+      const qty = Number(s.quantity || 1);
+      csvServicesQty += qty;
       lines.push([
         formatDate(s.date),
         s.ref || '',
         s.description,
+        qty,
+        Number(s.unitPrice || 0),
         Number(s.value || 0).toFixed(2)
       ].map(escapeCsvCell).join(','));
     });
 
-    lines.push(['TOTAL SERVICIOS', '', '', totalServicios.toFixed(2)].map(escapeCsvCell).join(','));
+    lines.push(['TOTAL SERVICIOS', '', '', csvServicesQty, '', totalServicios.toFixed(2)].map(escapeCsvCell).join(','));
     lines.push('');
-    lines.push(['SUBTOTAL (INVENTARIO + SERVICIOS)', '', '', subtotal.toFixed(2)].map(escapeCsvCell).join(','));
-    lines.push(['IVA (13%)', '', '', iva.toFixed(2)].map(escapeCsvCell).join(','));
-    lines.push(['GRAN TOTAL FACTURABLE', '', '', totalGeneral.toFixed(2)].map(escapeCsvCell).join(','));
+    lines.push(['SUBTOTAL (INVENTARIO + SERVICIOS)', '', '', '', '', subtotal.toFixed(2)].map(escapeCsvCell).join(','));
+    lines.push([`IVA (${ivaPercent}%)`, '', '', '', '', iva.toFixed(2)].map(escapeCsvCell).join(','));
+    lines.push(['GRAN TOTAL FACTURABLE', '', '', '', '', totalGeneral.toFixed(2)].map(escapeCsvCell).join(','));
 
     downloadCSV(lines, `resumen_actividad_${safeStart}_al_${safeEnd}.csv`);
   }
@@ -1114,12 +1128,12 @@ export const exportCorteSeguro = async ({
   customerName = 'AVICOLA SALVADOREÑA S.A. DE C.V.',
   warehouseName = 'ALMACENADORA LIL',
   cutoffDate,
-  premiumRate = 0.10,
+  premiumRate = CONTRACT_INFO.insuranceRate ?? 0.10,
   reportRows = [],
   totals = {},
   format = 'xlsx'
 }) => {
-  const safeCutoff = cutoffDate ? String(cutoffDate) : toLocalDateISO();
+  const safeCutoff = cutoffDate ? String(cutoffDate).slice(0, 10) : toLocalDateISO();
   const formattedDate = formatDate(safeCutoff);
   const title = `CIERRE DE INVENTARIO PARA SEGURO - ${warehouseName}`;
   
@@ -1133,10 +1147,14 @@ export const exportCorteSeguro = async ({
     periodLabel = safeCutoff;
   }
 
-  const totalPounds = totals.totalPounds || 0;
-  const totalBaskets = totals.totalBaskets || 0;
-  const totalInsuredValue = totals.totalInsuredValue || 0;
-  const totalPremium = totals.totalPremium || 0;
+  const ivaRate = Number(CONTRACT_INFO.ivaRate ?? 0.13);
+  const ivaPercent = Math.round(ivaRate * 100);
+  const totalPounds = Number(totals.totalPounds || 0);
+  const totalBaskets = Number(totals.totalBaskets || 0);
+  const totalInsuredValue = Number(totals.totalInsuredValue || 0);
+  const totalPremium = Number(totals.totalPremium || 0);
+  const totalIva = Number(totals.totalIva ?? Number((totalPremium * ivaRate).toFixed(2)));
+  const totalWithIva = Number(totals.totalWithIva ?? Number((totalPremium + totalIva).toFixed(2)));
 
   if (format === 'xlsx') {
     const XLSX = await getXLSX();
@@ -1213,7 +1231,7 @@ export const exportCorteSeguro = async ({
 
     // 3. Cabeceras de Tabla
     builder.setRowHeight(builder.currentRow, 24);
-    const seguroHeaders = ['CÓDIGO', 'MATERIAL / DESCRIPCIÓN', 'UNIDADES', 'TOTAL LB', 'TOTAL CESTA', 'VALOR POR LB $', 'VALOR POR CESTA $', 'TOTAL $ (VALOR CIF)', `PRIMA (${premiumRate}%)`];
+    const seguroHeaders = ['CÓDIGO', 'MATERIAL / DESCRIPCIÓN', 'UNIDADES', 'TOTAL LB', 'TOTAL CESTA', 'VALOR POR LB $', 'VALOR POR CESTA $', 'TOTAL $ (VALOR CIF)', `PRIMA NETA (${premiumRate}%)`];
     seguroHeaders.forEach((h, idx) => {
       builder.setCell(builder.currentRow, idx, h, {
         s: {
@@ -1282,14 +1300,34 @@ export const exportCorteSeguro = async ({
     builder.currentRow++;
     builder.addEmptyRow(14);
 
-    // 6. Resumen de Cierre de Seguro
-    builder.setRowHeight(builder.currentRow, 22);
-    builder.mergeRange(builder.currentRow, 4, builder.currentRow, 8, `El seguro se facturará por el monto de: $${formatCurrency(totalPremium)}`, {
-      font: { name: FONT_NAME, sz: 11, bold: true, color: { rgb: PALETTE.TEXT_WHITE } },
-      fill: { fgColor: { rgb: PALETTE.GRAND_TOTAL_BG } },
-      alignment: { horizontal: 'center', vertical: 'center' }
-    });
-    builder.currentRow++;
+    // 6. Resumen de Cierre de Seguro (Prima Neta + IVA + Total)
+    const addInsSummaryRow = (label, val, isGrandTotal = false) => {
+      builder.setRowHeight(builder.currentRow, isGrandTotal ? 24 : 20);
+      const font = {
+        name: FONT_NAME,
+        sz: isGrandTotal ? 11 : 10,
+        bold: true,
+        color: { rgb: isGrandTotal ? PALETTE.TEXT_WHITE : PALETTE.TEXT_DARK }
+      };
+      const fill = { fgColor: { rgb: isGrandTotal ? PALETTE.GRAND_TOTAL_BG : PALETTE.CARD_BG } };
+      const border = isGrandTotal ? grandTotalBorder : mediumBorder;
+
+      builder.mergeRange(builder.currentRow, 4, builder.currentRow, 7, label, {
+        font,
+        fill,
+        alignment: { horizontal: 'right', vertical: 'center' },
+        border
+      });
+      builder.setCell(builder.currentRow, 8, val, {
+        s: { font, fill, alignment: { horizontal: 'right', vertical: 'center' }, border },
+        z: '"$"#,##0.00'
+      });
+      builder.currentRow++;
+    };
+
+    addInsSummaryRow('Prima Neta (antes de IVA):', totalPremium);
+    addInsSummaryRow(`IVA (${ivaPercent}%):`, totalIva);
+    addInsSummaryRow('TOTAL A FACTURAR CON IVA:', totalWithIva, true);
     builder.addEmptyRow(12);
 
     builder.setRowHeight(builder.currentRow, 20);
@@ -1310,7 +1348,7 @@ export const exportCorteSeguro = async ({
     lines.push(`${escapeCsvCell('Póliza:')},${escapeCsvCell(warehouseName + ' - ' + periodLabel)}`);
     lines.push(`${escapeCsvCell('Tasa de Prima:')},${escapeCsvCell(premiumRate + '%')}`);
     lines.push('');
-    lines.push(['Código', 'Material / Descripción', 'Unidades', 'Total LB', 'Total Cesta', 'Valor por LB $', 'Valor por Cestas $', 'Total $ (Valor CIF)', `Prima (${premiumRate}%)`].map(escapeCsvCell).join(','));
+    lines.push(['Código', 'Material / Descripción', 'Unidades', 'Total LB', 'Total Cesta', 'Valor por LB $', 'Valor por Cestas $', 'Total $ (Valor CIF)', `Prima Neta (${premiumRate}%)`].map(escapeCsvCell).join(','));
 
     reportRows.forEach(row => {
       lines.push([
@@ -1328,7 +1366,9 @@ export const exportCorteSeguro = async ({
 
     lines.push(['', 'TOTAL GENERAL', '', totalPounds, totalBaskets, '', '', totalInsuredValue.toFixed(2), totalPremium.toFixed(2)].map(escapeCsvCell).join(','));
     lines.push('');
-    lines.push([`Monto total a facturar por seguro: $${totalPremium.toFixed(2)}`].map(escapeCsvCell).join(','));
+    lines.push(['', 'Prima Neta (antes de IVA)', '', '', '', '', '', '', totalPremium.toFixed(2)].map(escapeCsvCell).join(','));
+    lines.push(['', `IVA (${ivaPercent}%)`, '', '', '', '', '', '', totalIva.toFixed(2)].map(escapeCsvCell).join(','));
+    lines.push(['', 'Total a facturar con IVA', '', '', '', '', '', '', totalWithIva.toFixed(2)].map(escapeCsvCell).join(','));
 
     downloadCSV(lines, `corte_seguro_${safeCutoff}.csv`);
   }

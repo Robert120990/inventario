@@ -5,8 +5,15 @@ import { toast } from 'react-hot-toast';
 import { confirmAction } from '../../Common/ConfirmDialog';
 
 const ConnectedUsers = () => {
-  const { activeSessions, fetchActiveSessions, disconnectSession, currentUser } = useInventory();
+  const { activeSessions, fetchActiveSessions, disconnectSession, sessionId, canDelete } = useInventory();
   const [loading, setLoading] = useState(false);
+
+  const allowDisconnect = canDelete('security-sessions');
+  const currentSessionId =
+    sessionId ||
+    (typeof window !== 'undefined'
+      ? (sessionStorage.getItem('inv_session_id') || localStorage.getItem('inv_session_id'))
+      : null);
 
   const loadSessions = async () => {
     setLoading(true);
@@ -26,6 +33,7 @@ const ConnectedUsers = () => {
   }, []);
 
   const handleDisconnect = async (session) => {
+    if (!allowDisconnect) return;
     const confirmed = await confirmAction({
       title: 'Cerrar sesión remota',
       message: `¿Deseas cerrar la sesión remota del usuario '${session.username}'?`,
@@ -93,8 +101,12 @@ const ConnectedUsers = () => {
             </thead>
             <tbody>
               {activeSessions.map(session => {
-                const isCurrent = (currentUser?.id && session.userId && Number(currentUser.id) === Number(session.userId))
-                  || (currentUser?.username && session.username && currentUser.username.toLowerCase() === session.username.toLowerCase());
+                const isCurrent = Boolean(
+                  currentSessionId &&
+                  session.id !== undefined &&
+                  session.id !== null &&
+                  String(session.id) === String(currentSessionId)
+                );
                 return (
                   <tr key={session.id}>
                     <td style={{ textAlign: 'center' }}>
@@ -128,13 +140,13 @@ const ConnectedUsers = () => {
                       {session.last_activity}
                     </td>
                     <td style={{ textAlign: 'center' }}>
-                      {!isCurrent && (
+                      {allowDisconnect && !isCurrent && (
                         <button
                           type="button"
                           className="btn btn-danger"
                           onClick={() => handleDisconnect(session)}
                           style={{ padding: '0.25rem 0.5rem', fontSize: '0.75rem' }}
-                          title="Desconectar usuario"
+                          title="Desconectar sesión"
                         >
                           <LogOut size={12} /> Desconectar
                         </button>

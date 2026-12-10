@@ -7,6 +7,9 @@ const sslConfig = process.env.DB_SSL === 'true'
     ? { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false' }
     : undefined;
 
+const connectionLimit = Math.max(1, Number.parseInt(process.env.DB_CONNECTION_LIMIT, 10) || 5);
+const maxIdle = Math.max(1, Number.parseInt(process.env.DB_MAX_IDLE, 10) || connectionLimit);
+
 // Connection Pool with automatic recovery and TCP keep-alive for remote MySQL
 const pool = mysql.createPool({
     host: DB_HOST,
@@ -14,9 +17,11 @@ const pool = mysql.createPool({
     password: DB_PASS,
     database: DB_NAME,
     port: DB_PORT || 3306,
+    timezone: 'Z',
+    dateStrings: ['DATE'],
     waitForConnections: true,
-    connectionLimit: 5,
-    maxIdle: 5,
+    connectionLimit,
+    maxIdle,
     idleTimeout: 60000,
     queueLimit: 0,
     connectTimeout: 10000,
@@ -370,14 +375,58 @@ export const MIGRATIONS = [
                 }
             }
         }
+    },
+    {
+        version: '007_align_cuts_and_versions_schema',
+        description: 'Alinear columnas de cortes (title, customerName, warehouseName, DTE) y compatibilidad de tabla versions',
+        run: async (connection) => {
+            const addColIfMissing = async (table, colDef, colName) => {
+                const [cols] = await connection.query(`SHOW COLUMNS FROM ${table} LIKE ?`, [colName]);
+                if (cols.length === 0) {
+                    await connection.query(`ALTER TABLE ${table} ADD COLUMN ${colDef}`);
+                }
+            };
+
+            await addColIfMissing('daily_cuts', 'title VARCHAR(255) DEFAULT NULL AFTER id', 'title');
+            await addColIfMissing('insurance_cuts', 'title VARCHAR(255) DEFAULT NULL AFTER id', 'title');
+            await addColIfMissing('insurance_cuts', "customerName VARCHAR(255) DEFAULT 'AVICOLA SALVADOREÑA S.A. DE C.V.' AFTER title", 'customerName');
+            await addColIfMissing('insurance_cuts', "warehouseName VARCHAR(255) DEFAULT 'ALMACENADORA LIL' AFTER customerName", 'warehouseName');
+
+            const dteCols = [
+                ['sipe_sale_id', 'sipe_sale_id INT DEFAULT NULL'],
+                ['dte_codigo_generacion', 'dte_codigo_generacion VARCHAR(60) DEFAULT NULL'],
+                ['dte_numero_control', 'dte_numero_control VARCHAR(60) DEFAULT NULL'],
+                ['dte_sello_recepcion', 'dte_sello_recepcion VARCHAR(100) DEFAULT NULL'],
+                ['dte_status', "dte_status VARCHAR(40) DEFAULT 'UNBILLED'"],
+                ['dte_emitted_at', 'dte_emitted_at DATETIME DEFAULT NULL'],
+                ['dte_payload', 'dte_payload LONGTEXT DEFAULT NULL']
+            ];
+
+            for (const table of ['daily_cuts', 'insurance_cuts']) {
+                for (const [colName, colDef] of dteCols) {
+                    await addColIfMissing(table, colDef, colName);
+                }
+            }
+
+            await addColIfMissing('versions', 'date DATE NULL AFTER version', 'date');
+            await addColIfMissing('versions', 'changes LONGTEXT NULL AFTER description', 'changes');
+            await addColIfMissing('versions', "author VARCHAR(50) DEFAULT 'Sistema' AFTER changes", 'author');
+        }
     }
 ];
 
-// Ejecutor formal de migraciones versionadas
+// Ejecutor formal de migraciones versionadas con bloqueo distribuido GET_LOCK
 export const ensureSchema = async () => {
     let connection;
+    let lockAcquired = false;
     try {
         connection = await pool.getConnection();
+
+        const [lockRows] = await connection.query("SELECT GET_LOCK('inventario_schema_migration', 10) AS acquired");
+        lockAcquired = Number(lockRows?.[0]?.acquired) === 1;
+        if (!lockAcquired) {
+            throw new Error('No se pudo adquirir el bloqueo de migraciones (inventario_schema_migration).');
+        }
 
         // 1. Asegurar tabla de control de migraciones
         await connection.query(`
@@ -397,7 +446,7 @@ export const ensureSchema = async () => {
             if (!appliedSet.has(migration.version)) {
                 await migration.run(connection);
                 await connection.query(
-                    'INSERT INTO schema_migrations (version, description) VALUES (?, ?)',
+                    'INSERT IGNORE INTO schema_migrations (version, description) VALUES (?, ?)',
                     [migration.version, migration.description]
                 );
             }
@@ -408,6 +457,15 @@ export const ensureSchema = async () => {
         console.error('[Migrations] Migration failed:', err);
         throw err;
     } finally {
-        if (connection) connection.release();
+        if (connection) {
+            if (lockAcquired) {
+                try {
+                    await connection.query("SELECT RELEASE_LOCK('inventario_schema_migration')");
+                } catch {
+                    // Ignorar error al liberar bloqueo de migración
+                }
+            }
+            connection.release();
+        }
     }
 };

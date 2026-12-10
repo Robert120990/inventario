@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useInventory } from '../../context/InventoryContext';
 import { Plus, UserCheck, UserX, User, Shield, Key, Edit2, Trash2, GitBranch } from 'lucide-react';
 import { toast } from 'react-hot-toast';
@@ -15,6 +15,18 @@ const UserList = ({ onConfigureAccess }) => {
   const allowEdit = canEdit('security-users');
   const allowDelete = canDelete('security-users');
   const allowAccessMatrix = canView('security-access');
+
+  useEffect(() => {
+    if (!isAdding) return undefined;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setIsAdding(false);
+        setEditingUser(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isAdding]);
 
 
   const handleToggleActive = async (user) => {
@@ -131,9 +143,10 @@ const UserList = ({ onConfigureAccess }) => {
                         )}
                         {allowEdit && !isSelf && (
                           <button 
+                            type="button"
                             onClick={() => handleToggleActive(u)} 
                             className={`btn ${u.isActive !== false ? 'btn-danger' : 'btn-success'}`} 
-                            style={{ padding: '0.25rem 0.5rem', fontSize: '0.8rem', backgroundColor: u.isActive !== false ? '' : 'var(--color-success)', color: 'white', border: 'none' }}
+                            style={{ padding: '0.25rem 0.5rem', fontSize: '0.8rem' }}
                             title={u.isActive !== false ? 'Desactivar acceso' : 'Reactivar acceso'}
                           >
                             {u.isActive !== false ? <><UserX size={13} /> Desactivar</> : <><UserCheck size={13} /> Activar</>}
@@ -165,8 +178,22 @@ const UserList = ({ onConfigureAccess }) => {
       </div>
 
       {isAdding && (
-        <div className="modal-overlay">
-          <div className="modal-content" style={{ maxWidth: '500px', width: '95%' }}>
+        <div
+          className="modal-overlay"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setIsAdding(false);
+              setEditingUser(null);
+            }
+          }}
+        >
+          <div
+            className="modal-content"
+            role="dialog"
+            aria-modal="true"
+            aria-label={editingUser ? 'Editar Usuario' : 'Nuevo Usuario'}
+            style={{ maxWidth: '500px', width: '95%' }}
+          >
             <UserForm onCancel={() => { setIsAdding(false); setEditingUser(null); }} initialData={editingUser} />
           </div>
         </div>

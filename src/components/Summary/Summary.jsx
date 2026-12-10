@@ -9,15 +9,17 @@ import { toast } from 'react-hot-toast';
 import { DatePicker, DateQuickPresets, getLocalDateStr } from '../Common/DatePicker';
 
 const Summary = () => {
-  const { products, movements, categoryUnits, canExport } = useInventory();
+  const { products, movements, categoryUnits, canExport, contractRates } = useInventory();
   const allowExport = canExport('summary');
+  const ivaRate = Number(contractRates?.ivaRate ?? CONTRACT_INFO.ivaRate ?? 0.13);
+  const ivaPercent = Math.round(ivaRate * 100);
   const [startDate, setStartDate] = useState(() => {
     const d = new Date();
     d.setDate(1); // First day of the current month
     return getLocalDateStr(d);
   });
   const [endDate, setEndDate] = useState(() => getLocalDateStr(new Date()));
-  const [clientName, _setClientName] = useState(CONTRACT_INFO.clientName);
+  const [clientName, _setClientName] = useState(() => contractRates?.clientName || CONTRACT_INFO.clientName);
 
   const handleStartDateChange = (newStart) => {
     setStartDate(newStart);
@@ -93,7 +95,7 @@ const Summary = () => {
   const totalServices = totalServicios;
   const invTotal = summaryData.reduce((acc, curr) => acc + curr.total, 0);
   const reportSubtotal = invTotal + totalServicios;
-  const reportIva = reportSubtotal * CONTRACT_INFO.ivaRate;
+  const reportIva = reportSubtotal * ivaRate;
   const reportGrandTotal = reportSubtotal + reportIva;
 
   const handleExportXLSX = async () => {
@@ -230,7 +232,7 @@ const Summary = () => {
     
     doc.text(`Subtotal: $${formatCurrency(reportSubtotal)}`, 140, currentY);
     currentY += 6;
-    doc.text(`IVA (13%): $${formatCurrency(reportIva)}`, 140, currentY);
+    doc.text(`IVA (${ivaPercent}%): $${formatCurrency(reportIva)}`, 140, currentY);
     currentY += 6;
     doc.setFont(undefined, 'bold');
     doc.text(`TOTAL REPORTE: $${formatCurrency(reportGrandTotal)}`, 140, currentY);
@@ -400,7 +402,7 @@ const Summary = () => {
               <span>${formatCurrency(reportSubtotal)}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '1rem', borderBottom: '1px solid rgba(255,255,255,0.3)', paddingBottom: '0.5rem', opacity: 0.9 }}>
-              <span>IVA (13%):</span>
+              <span>IVA ({ivaPercent}%):</span>
               <span>${formatCurrency(reportIva)}</span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '1.5rem', fontWeight: 'bold' }}>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import { Menu, ShieldAlert } from 'lucide-react';
 import Sidebar from './components/Sidebar';
 import { Toaster } from 'react-hot-toast';
@@ -80,6 +80,12 @@ function AppContent() {
 
   const canViewRef = useRef(canView);
   const preloadedPermsRef = useRef(new Set());
+  const lastRefreshedViewRef = useRef({ userId: null, view: null });
+
+  const handleNavigate = useCallback((view) => {
+    setCurrentView(view);
+    setIsMobileMenuOpen(false);
+  }, []);
 
   useEffect(() => {
     canViewRef.current = canView;
@@ -156,25 +162,36 @@ function AppContent() {
   }, [currentUser?.id, currentUser?.role, currentUser?.role_id, currentUser?.permissions]);
 
   const handleSelectCutFromModal = async (cutSummary) => {
+    if (!canView('summary2')) return;
     try {
       const fullCut = await fetchDailyCutById(cutSummary.id);
       const targetCut = fullCut || cutSummary;
       if (targetCut) {
         setSelectedCutForSummary(targetCut);
         closeCutHistoryModal();
-        setCurrentView('summary2');
+        handleNavigate('summary2');
       }
     } catch (e) {
       console.error('Error al cargar corte seleccionado:', e);
     }
   };
 
-  // Refresh granular module data whenever the view changes without downloading the full database
+  // Refresh granular module data whenever the view or authenticated user changes without duplicate calls
   useEffect(() => {
-    if (currentUser?.id) {
-      refreshModule(currentView);
+    const userId = currentUser?.id || null;
+    if (!userId) {
+      lastRefreshedViewRef.current = { userId: null, view: null };
+      return;
     }
-  }, [currentView]);
+    if (
+      lastRefreshedViewRef.current.userId === userId &&
+      lastRefreshedViewRef.current.view === currentView
+    ) {
+      return;
+    }
+    lastRefreshedViewRef.current = { userId, view: currentView };
+    refreshModule(currentView);
+  }, [currentView, currentUser?.id, refreshModule]);
 
   if (loading) {
     return (
@@ -208,64 +225,66 @@ function AppContent() {
   }
 
   const renderView = () => {
+    const goHome = () => handleNavigate('dashboard');
+    const allowDashboard = canView('dashboard');
     switch (currentView) {
       case 'dashboard':
-        return canView('dashboard') ? <Dashboard onNavigate={(v) => setCurrentView(v)} /> : <UnauthorizedView onGoHome={() => setCurrentView('dashboard')} />;
+        return allowDashboard ? <Dashboard onNavigate={handleNavigate} /> : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
       case 'products':
-        return canView('products') ? <ProductList /> : <UnauthorizedView onGoHome={() => setCurrentView('dashboard')} />;
+        return canView('products') ? <ProductList /> : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
       case 'movements':
-        return canView('movements') ? <MovementList /> : <UnauthorizedView onGoHome={() => setCurrentView('dashboard')} />;
+        return canView('movements') ? <MovementList /> : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
       case 'inventory-count':
-        return canView('inventory-count') ? <InventoryCount /> : <UnauthorizedView onGoHome={() => setCurrentView('dashboard')} />;
+        return canView('inventory-count') ? <InventoryCount /> : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
       case 'summary':
-        return canView('summary') ? <Summary /> : <UnauthorizedView onGoHome={() => setCurrentView('dashboard')} />;
+        return canView('summary') ? <Summary /> : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
       case 'summary2':
       case 'cut-history':
-        return canView('summary2') ? <Summary2 /> : <UnauthorizedView onGoHome={() => setCurrentView('dashboard')} />;
+        return canView('summary2') ? <Summary2 /> : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
       case 'insurance':
-        return canView('insurance') ? <InsuranceReport /> : <UnauthorizedView onGoHome={() => setCurrentView('dashboard')} />;
+        return canView('insurance') ? <InsuranceReport /> : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
       
       // Granular Security Module Routes
       case 'security-users':
       case 'users':
         return canView('security-users') 
-          ? <UserList onConfigureAccess={(u) => { setTargetAccessUserId(u.id); setCurrentView('security-access'); }} /> 
-          : <UnauthorizedView onGoHome={() => setCurrentView('dashboard')} />;
+          ? <UserList onConfigureAccess={(u) => { if (canView('security-access')) { setTargetAccessUserId(u.id); handleNavigate('security-access'); } }} /> 
+          : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
       case 'security-access':
         return canView('security-access') 
           ? <UserAccess initialSelectedUserId={targetAccessUserId} /> 
-          : <UnauthorizedView onGoHome={() => setCurrentView('dashboard')} />;
+          : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
       case 'security-roles':
         return canView('security-roles') 
           ? <RoleList /> 
-          : <UnauthorizedView onGoHome={() => setCurrentView('dashboard')} />;
+          : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
       case 'security-logs':
         return canView('security-logs') 
           ? <SystemLog /> 
-          : <UnauthorizedView onGoHome={() => setCurrentView('dashboard')} />;
+          : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
       case 'security-sessions':
         return canView('security-sessions') 
           ? <ConnectedUsers /> 
-          : <UnauthorizedView onGoHome={() => setCurrentView('dashboard')} />;
+          : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
       case 'security-changelog':
         return canView('security-changelog')
           ? <ChangeHistory />
-          : <UnauthorizedView onGoHome={() => setCurrentView('dashboard')} />;
+          : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
       case 'security-notifications':
         return canView('security-notifications')
           ? <NotificationCenter />
-          : <UnauthorizedView onGoHome={() => setCurrentView('dashboard')} />;
+          : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
       case 'security-manual':
         return canView('security-manual')
           ? <UserManual />
-          : <UnauthorizedView onGoHome={() => setCurrentView('dashboard')} />;
+          : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
 
       case 'settings':
         return canView('settings') 
           ? <Settings /> 
-          : <UnauthorizedView onGoHome={() => setCurrentView('dashboard')} />;
+          : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
       default:
-        return <Dashboard />;
+        return allowDashboard ? <Dashboard onNavigate={handleNavigate} /> : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
     }
   };
 
@@ -276,22 +295,19 @@ function AppContent() {
       <Toaster position="bottom-right" toastOptions={{ duration: 3000, style: { background: 'var(--color-card)', color: 'var(--color-text)', border: '1px solid var(--color-border)' } }} />
       <Sidebar 
         currentView={currentView} 
-        setCurrentView={(view) => {
-          setCurrentView(view);
-          setIsMobileMenuOpen(false);
-        }}
+        setCurrentView={handleNavigate}
         isCollapsed={isSidebarCollapsed && !isMobileMenuOpen}
         setIsCollapsed={setIsSidebarCollapsed}
         isMobileOpen={isMobileMenuOpen}
         closeMobileMenu={() => setIsMobileMenuOpen(false)}
       />
       {isMobileMenuOpen && (
-        <button className="sidebar-backdrop" aria-label="Cerrar menú" onClick={() => setIsMobileMenuOpen(false)} />
+        <button type="button" className="sidebar-backdrop" aria-label="Cerrar menú" onClick={() => setIsMobileMenuOpen(false)} />
       )}
       <div className="main-content">
         <div className="mobile-header" style={{ justifyContent: 'space-between' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            <button className="mobile-menu-button" onClick={() => setIsMobileMenuOpen(true)} aria-label="Abrir menú">
+            <button type="button" className="mobile-menu-button" onClick={() => setIsMobileMenuOpen(true)} aria-label="Abrir menú">
               <Menu size={22} />
             </button>
             <span>Inventario</span>
@@ -299,7 +315,7 @@ function AppContent() {
           <ThemeToggle />
         </div>
         <OnDemand />
-        <ErrorBoundary key={currentView} onGoHome={() => setCurrentView('dashboard')}>
+        <ErrorBoundary key={currentView} onGoHome={() => handleNavigate('dashboard')}>
           <Suspense fallback={<ViewLoader />}>
             {renderView()}
           </Suspense>
@@ -308,16 +324,27 @@ function AppContent() {
         {/* Stitch App Page Footer with Version Pill Badge */}
         <footer className="app-page-footer">
           <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
-            <button
-              onClick={() => setCurrentView('security-changelog')}
-              className="version-pill-badge"
-              style={{ padding: '0.25rem 0.85rem' }}
-              title="Ver Historial de Cambios y Novedades"
-              type="button"
-            >
-              <span className="version-pill-number">{APP_DISPLAY_VERSION}</span>
-              <span className="version-pill-commit">#{APP_BUILD_NUMBER} · {APP_COMMIT_HASH}</span>
-            </button>
+            {canView('security-changelog') ? (
+              <button
+                onClick={() => handleNavigate('security-changelog')}
+                className="version-pill-badge"
+                style={{ padding: '0.25rem 0.85rem' }}
+                title="Ver Historial de Cambios y Novedades"
+                type="button"
+              >
+                <span className="version-pill-number">{APP_DISPLAY_VERSION}</span>
+                <span className="version-pill-commit">#{APP_BUILD_NUMBER} · {APP_COMMIT_HASH}</span>
+              </button>
+            ) : (
+              <div
+                className="version-pill-badge"
+                style={{ padding: '0.25rem 0.85rem', cursor: 'default' }}
+                aria-label={`Versión ${APP_DISPLAY_VERSION}`}
+              >
+                <span className="version-pill-number">{APP_DISPLAY_VERSION}</span>
+                <span className="version-pill-commit">#{APP_BUILD_NUMBER} · {APP_COMMIT_HASH}</span>
+              </div>
+            )}
 
             <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
               Actualización automática de versión por commit
@@ -328,17 +355,19 @@ function AppContent() {
           </div>
         </footer>
       </div>
-      <DailyCutsHistoryModal 
-        isOpen={cutHistoryModalOpen} 
-        onClose={closeCutHistoryModal} 
-        onSelectCut={handleSelectCutFromModal} 
-        activeCutId={activeDailyCutId || selectedCutForSummary?.id}
-      />
+      {canView('summary2') && (
+        <DailyCutsHistoryModal 
+          isOpen={cutHistoryModalOpen} 
+          onClose={closeCutHistoryModal} 
+          onSelectCut={handleSelectCutFromModal} 
+          activeCutId={activeDailyCutId || selectedCutForSummary?.id}
+        />
+      )}
     </div>
   );
 }
 
-function UnauthorizedView({ onGoHome }) {
+function UnauthorizedView({ onGoHome, canGoHome = true }) {
   return (
     <div className="card" style={{ textAlign: 'center', padding: '3rem', margin: '2rem auto', width: '100%', maxWidth: '500px' }}>
       <ShieldAlert size={48} style={{ color: 'var(--color-danger)', margin: '0 auto 1rem' }} />
@@ -346,9 +375,11 @@ function UnauthorizedView({ onGoHome }) {
       <p style={{ color: 'var(--color-text-light)', fontSize: '0.875rem', marginBottom: '1.5rem' }}>
         No cuentas con permisos para acceder a esta pantalla. Contacta al Administrador si requieres autorización.
       </p>
-      <button className="btn btn-primary" onClick={onGoHome}>
-        Volver al Dashboard
-      </button>
+      {canGoHome && (
+        <button type="button" className="btn btn-primary" onClick={onGoHome}>
+          Volver al Dashboard
+        </button>
+      )}
     </div>
   );
 }
@@ -356,8 +387,8 @@ function UnauthorizedView({ onGoHome }) {
 function App() {
   return (
     <InventoryProvider>
-      <ConfirmDialogHost />
       <AppContent />
+      <ConfirmDialogHost />
     </InventoryProvider>
   );
 }

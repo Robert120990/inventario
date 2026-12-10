@@ -6,6 +6,7 @@ import {
 import { useInventory } from '../../context/InventoryContext';
 import { exportCorteSeguro } from '../../utils/exportManager';
 import { formatCurrency, formatDate, formatPrice } from '../../utils/formatUtils';
+import { CONTRACT_INFO } from '../../utils/contractRates';
 import { toast } from 'react-hot-toast';
 import { DatePicker, getLocalDateStr } from '../Common/DatePicker';
 import { normalizeDateOnly, addDaysToDateStr } from '../../utils/dailyCutDateUtils';
@@ -17,17 +18,27 @@ const InsuranceReport = () => {
     products, 
     movements, 
     categoryUnits, 
+    contractRates,
     canExport,
+    canCreate,
+    canEdit,
     canDelete,
     fetchInsuranceCuts,
     fetchInsuranceCutById,
     createInsuranceCut,
     updateInsuranceCut,
+    setInsuranceCutLockStatus,
     deleteInsuranceCut
   } = useInventory();
 
   const allowExport = canExport('insurance');
+  const allowCreateCut = Boolean((canCreate && canCreate('insurance')) || (canEdit && canEdit('insurance')));
+  const allowEditCut = Boolean(canEdit && canEdit('insurance'));
   const allowDeleteCut = canDelete ? canDelete('insurance') : false;
+
+  const ivaRate = Number(contractRates?.ivaRate ?? CONTRACT_INFO.ivaRate ?? 0.13);
+  const ivaPercent = Math.round(ivaRate * 100);
+  const defaultInsuranceRate = Number(contractRates?.insuranceRate ?? CONTRACT_INFO.insuranceRate ?? 0.10);
 
   // Fechas del período: Fecha Inicio e Inicio del próximo corte
   const [startDate, setStartDate] = useState(() => {
@@ -36,7 +47,7 @@ const InsuranceReport = () => {
     return getLocalDateStr(d);
   });
   const [cutoffDate, setCutoffDate] = useState(() => getLocalDateStr(new Date()));
-  const [premiumRate, setPremiumRate] = useState(0.10);
+  const [premiumRate, setPremiumRate] = useState(defaultInsuranceRate);
   const [customerName, setCustomerName] = useState('AVICOLA SALVADOREÑA S.A. DE C.V.');
   const [warehouseName, setWarehouseName] = useState('ALMACENADORA LIL');
 
@@ -59,6 +70,7 @@ const InsuranceReport = () => {
 
   const autoSaveTimerRef = useRef(null);
   const activeCutRef = useRef(null);
+  const isLockedRef = useRef(true);
   const latestStateRef = useRef({
     reportRows: [],
     customRows: null,
@@ -66,12 +78,16 @@ const InsuranceReport = () => {
     cutoffDate: '',
     customerName: '',
     warehouseName: '',
-    premiumRate: 0.10
+    premiumRate: defaultInsuranceRate
   });
 
   useEffect(() => {
     activeCutRef.current = activeCut;
   }, [activeCut]);
+
+  useEffect(() => {
+    isLockedRef.current = isLocked;
+  }, [isLocked]);
 
   useEffect(() => {
     return () => {
@@ -127,11 +143,11 @@ const InsuranceReport = () => {
     return () => { cancelled = true; };
   }, [fetchInsuranceCuts]);
 
-  // Cálculo en vivo de existencias y valoración a la fecha de corte
-  const liveRows = useMemo(() => {
-    if (!cutoffDate) return [];
+  // Cálculo puro de existencias y valoración a una fecha de corte (soporta libras, cestas y unidades)
+  const computeLiveInsuranceRows = (targetCutoffDate, targetRate) => {
+    if (!targetCutoffDate) return [];
 
-    const normalizedCutoff = String(cutoffDate || '').split('T')[0];
+    const normalizedCutoff = String(targetCutoffDate || '').split('T')[0];
     if (!normalizedCutoff) return [];
 
     const deltasByProduct = new Map();
@@ -154,6 +170,8 @@ const InsuranceReport = () => {
       });
     });
 
+    const effectiveRatePct = Number(targetRate || 0) / 100;
+
     return products.map(product => {
       const delta = deltasByProduct.get(String(product.id));
       const units = Number(product.stockUnits || 0) + (delta ? delta.units : 0);
@@ -161,12 +179,21 @@ const InsuranceReport = () => {
       const baskets = Number(product.stockBaskets || 0) + (delta ? delta.baskets : 0);
 
       const configuredMetric = categoryUnits[product.category];
-      const valuationMetric = configuredMetric === 'baskets' ? 'baskets' : 'pounds';
+      const valuationMetric =
+        configuredMetric === 'baskets'
+          ? 'baskets'
+          : configuredMetric === 'units'
+            ? 'units'
+            : 'pounds';
       const rate = Number(product.price || 0);
-      const insuredValue = valuationMetric === 'baskets'
-        ? baskets * rate
-        : pounds * rate;
-      const premium = insuredValue * (Number(premiumRate || 0) / 100);
+      const valuationQty =
+        valuationMetric === 'baskets'
+          ? baskets
+          : valuationMetric === 'units'
+            ? units
+            : pounds;
+      const insuredValue = Number((valuationQty * rate).toFixed(2));
+      const premium = Number((insuredValue * effectiveRatePct).toFixed(4));
 
       return {
         id: product.id,
@@ -176,6 +203,7 @@ const InsuranceReport = () => {
         pounds,
         baskets,
         valuationMetric,
+        unitRate: valuationMetric === 'units' ? rate : null,
         poundRate: valuationMetric === 'pounds' ? rate : null,
         basketRate: valuationMetric === 'baskets' ? rate : null,
         insuredValue,
@@ -183,12 +211,25 @@ const InsuranceReport = () => {
       };
     })
       .filter(row => {
-        const rate = row.poundRate ?? row.basketRate;
-        const valuationQty = row.valuationMetric === 'baskets' ? row.baskets : row.pounds;
-        return rate > 0 && valuationQty > 0;
+        const rate = row.valuationMetric === 'units'
+          ? row.unitRate
+          : (row.poundRate ?? row.basketRate);
+        const valuationQty =
+          row.valuationMetric === 'baskets'
+            ? row.baskets
+            : row.valuationMetric === 'units'
+              ? row.units
+              : row.pounds;
+        return Number(rate || 0) > 0 && valuationQty > 0;
       })
       .sort((a, b) => String(a.code).localeCompare(String(b.code)));
-  }, [products, movements, categoryUnits, cutoffDate, premiumRate]);
+  };
+
+  // Cálculo en vivo de existencias y valoración a la fecha de corte
+  const liveRows = useMemo(
+    () => computeLiveInsuranceRows(cutoffDate, premiumRate),
+    [products, movements, categoryUnits, cutoffDate, premiumRate]
+  );
 
   // Filas activas: Si hay un corte cargado y tiene datos personalizados/editados, usamos esos
   const reportRows = useMemo(() => {
@@ -210,10 +251,54 @@ const InsuranceReport = () => {
     };
   }, [reportRows, customRows, startDate, cutoffDate, customerName, warehouseName, premiumRate]);
 
-  const totalInsuredValue = reportRows.reduce((total, row) => total + Number(row.insuredValue || 0), 0);
-  const totalPremium = reportRows.reduce((total, row) => total + Number(row.premium || 0), 0);
+  const totalInsuredValue = Number(
+    reportRows.reduce((total, row) => total + Number(row.insuredValue || 0), 0).toFixed(2)
+  );
+  const totalPremium = Number(
+    reportRows.reduce((total, row) => total + Number(row.premium || 0), 0).toFixed(2)
+  );
+  const totalIva = Number((totalPremium * ivaRate).toFixed(2));
+  const totalWithIva = Number((totalPremium + totalIva).toFixed(2));
   const totalPounds = reportRows.reduce((total, row) => total + Number(row.pounds || 0), 0);
   const totalBaskets = reportRows.reduce((total, row) => total + Number(row.baskets || 0), 0);
+
+  const billingCutData = useMemo(() => {
+    if (!activeCut) return null;
+    const totalsObj = {
+      ...(activeCut.totalsData || activeCut.totals || {}),
+      totalPounds,
+      totalBaskets,
+      totalInsuredValue,
+      totalPremium,
+      totalIva,
+      totalWithIva
+    };
+    return {
+      ...activeCut,
+      startDate,
+      cutoffDate,
+      customerName,
+      warehouseName,
+      premiumRate,
+      rowsData: customRows || activeCut.rowsData,
+      totals: totalsObj,
+      totalsData: totalsObj
+    };
+  }, [
+    activeCut,
+    startDate,
+    cutoffDate,
+    customerName,
+    warehouseName,
+    premiumRate,
+    customRows,
+    totalPounds,
+    totalBaskets,
+    totalInsuredValue,
+    totalPremium,
+    totalIva,
+    totalWithIva
+  ]);
 
   const periodLabel = useMemo(() => {
     if (!cutoffDate) return '';
@@ -226,7 +311,7 @@ const InsuranceReport = () => {
 
   // Autoguardado debounced cuando el corte está desbloqueado
   const triggerAutoSave = (updatedRows = null, newStartDate = null, newCutoffDate = null, newCustomer = null, newWarehouse = null, newRate = null) => {
-    if (!activeCut || isLocked) return;
+    if (!activeCut || isLocked || isLockedRef.current) return;
 
     if (updatedRows) {
       latestStateRef.current.customRows = updatedRows;
@@ -243,6 +328,10 @@ const InsuranceReport = () => {
 
     autoSaveTimerRef.current = setTimeout(async () => {
       autoSaveTimerRef.current = null;
+      if (isLockedRef.current) {
+        setSaveStatus(null);
+        return;
+      }
       const currentCut = activeCutRef.current;
       if (!currentCut) return;
 
@@ -254,8 +343,10 @@ const InsuranceReport = () => {
       const effectiveWarehouse = stateSnap.warehouseName;
       const effectiveRate = stateSnap.premiumRate;
 
-      const calcInsured = rowsPayload.reduce((acc, r) => acc + (Number(r.insuredValue) || 0), 0);
-      const calcPremium = rowsPayload.reduce((acc, r) => acc + (Number(r.premium) || 0), 0);
+      const calcInsured = Number(rowsPayload.reduce((acc, r) => acc + (Number(r.insuredValue) || 0), 0).toFixed(2));
+      const calcPremium = Number(rowsPayload.reduce((acc, r) => acc + (Number(r.premium) || 0), 0).toFixed(2));
+      const calcIva = Number((calcPremium * ivaRate).toFixed(2));
+      const calcTotalWithIva = Number((calcPremium + calcIva).toFixed(2));
       const calcPounds = rowsPayload.reduce((acc, r) => acc + (Number(r.pounds) || 0), 0);
       const calcBaskets = rowsPayload.reduce((acc, r) => acc + (Number(r.baskets) || 0), 0);
 
@@ -263,7 +354,9 @@ const InsuranceReport = () => {
         totalPounds: calcPounds,
         totalBaskets: calcBaskets,
         totalInsuredValue: calcInsured,
-        totalPremium: calcPremium
+        totalPremium: calcPremium,
+        totalIva: calcIva,
+        totalWithIva: calcTotalWithIva
       };
 
       const res = await updateInsuranceCut(currentCut.id, {
@@ -309,17 +402,21 @@ const InsuranceReport = () => {
     const row = { ...newRows[index] };
     row[field] = numVal;
 
-    // Recalcular valor asegurado y prima para esta fila
-    const rate = row.valuationMetric === 'baskets' 
+    // Recalcular valor asegurado y prima (4 decimales por fila para no truncar ítems < $5)
+    const rate = row.valuationMetric === 'baskets'
       ? (field === 'basketRate' ? numVal : (row.basketRate || 0))
-      : (field === 'poundRate' ? numVal : (row.poundRate || 0));
+      : row.valuationMetric === 'units'
+        ? (field === 'unitRate' ? numVal : (row.unitRate || 0))
+        : (field === 'poundRate' ? numVal : (row.poundRate || 0));
 
     const qty = row.valuationMetric === 'baskets'
       ? (field === 'baskets' ? numVal : (row.baskets || 0))
-      : (field === 'pounds' ? numVal : (row.pounds || 0));
+      : row.valuationMetric === 'units'
+        ? (field === 'units' ? numVal : (row.units || 0))
+        : (field === 'pounds' ? numVal : (row.pounds || 0));
 
     row.insuredValue = Number((qty * rate).toFixed(2));
-    row.premium = Number((row.insuredValue * (Number(premiumRate || 0) / 100)).toFixed(2));
+    row.premium = Number((row.insuredValue * (Number(premiumRate || 0) / 100)).toFixed(4));
 
     newRows[index] = row;
     setCustomRows(newRows);
@@ -335,11 +432,25 @@ const InsuranceReport = () => {
     }
   };
 
-  const handleCutoffDateChange = (newCutoff) => {
+  const handleCutoffDateChange = async (newCutoff) => {
     if (activeCut && isLocked) return;
     setCutoffDate(newCutoff);
     if (activeCut && !isLocked) {
-      triggerAutoSave(null, null, newCutoff);
+      const shouldRecalculate = await confirmAction({
+        title: 'Recalcular existencias a la nueva fecha de corte',
+        message: `Cambiaste la fecha de corte a ${formatDate(newCutoff)}. ¿Deseas recalcular automáticamente las existencias y valores asegurados desde los movimientos en vivo a esa fecha?`,
+        confirmLabel: 'Recalcular desde movimientos',
+        cancelLabel: 'Conservar filas actuales',
+        variant: 'primary'
+      });
+      if (shouldRecalculate) {
+        const recalculatedRows = computeLiveInsuranceRows(newCutoff, premiumRate);
+        setCustomRows(recalculatedRows);
+        triggerAutoSave(recalculatedRows, null, newCutoff);
+        toast.success('Corte recalculado con las existencias a la nueva fecha de corte.');
+      } else {
+        triggerAutoSave(null, null, newCutoff);
+      }
     }
   };
 
@@ -364,10 +475,10 @@ const InsuranceReport = () => {
     const num = Number(val);
     setPremiumRate(num);
 
-    // Recalcular primas con la nueva tasa
+    // Recalcular primas con la nueva tasa preservando 4 decimales por fila
     const updated = reportRows.map(r => ({
       ...r,
-      premium: Number((r.insuredValue * (num / 100)).toFixed(2))
+      premium: Number((Number(r.insuredValue || 0) * (num / 100)).toFixed(4))
     }));
     setCustomRows(updated);
 
@@ -378,6 +489,10 @@ const InsuranceReport = () => {
 
   // Abrir Modal para Congelar Período
   const handleOpenFreezeModal = () => {
+    if (!allowCreateCut) {
+      toast.error('No tienes permiso para congelar cortes de seguro.');
+      return;
+    }
     setFreezeTitle(`Corte de Seguro al ${formatDate(cutoffDate)}`);
     setFreezeModalOpen(true);
   };
@@ -385,6 +500,10 @@ const InsuranceReport = () => {
   // Guardar y congelar el corte de seguro
   const handleSaveFreezeCut = async (e) => {
     if (e) e.preventDefault();
+    if (!allowCreateCut) {
+      toast.error('No tienes permiso para congelar cortes de seguro.');
+      return;
+    }
     if (!freezeTitle.trim()) {
       toast.error('Ingresa un título para identificar el corte.');
       return;
@@ -396,7 +515,9 @@ const InsuranceReport = () => {
         totalPounds,
         totalBaskets,
         totalInsuredValue,
-        totalPremium
+        totalPremium,
+        totalIva,
+        totalWithIva
       };
 
       const res = await createInsuranceCut({
@@ -435,9 +556,13 @@ const InsuranceReport = () => {
     }
   };
 
-  // Alternar Bloqueo / Desbloqueo del corte activo
+  // Alternar Bloqueo / Desbloqueo del corte activo mediante /lock-status (exige conexión online + auditoría)
   const handleToggleLock = async () => {
     if (!activeCut) return;
+    if (!allowEditCut) {
+      toast.error('No tienes permiso para bloquear o desbloquear cortes de seguro.');
+      return;
+    }
 
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current);
@@ -446,26 +571,45 @@ const InsuranceReport = () => {
     }
 
     const prevLockState = isLocked;
-    const newLockState = !isLocked;
-    setIsLocked(newLockState);
-
-    const stateSnap = latestStateRef.current;
-    const rowsPayload = stateSnap.customRows || stateSnap.reportRows || reportRows;
-    const calcPounds = rowsPayload.reduce((acc, r) => acc + Number(r.pounds || 0), 0);
-    const calcBaskets = rowsPayload.reduce((acc, r) => acc + Number(r.baskets || 0), 0);
-    const calcInsured = rowsPayload.reduce((acc, r) => acc + Number(r.insuredValue || 0), 0);
-    const calcPremium = rowsPayload.reduce((acc, r) => acc + Number(r.premium || 0), 0);
-
-    const totalsPayload = {
-      totalPounds: calcPounds,
-      totalBaskets: calcBaskets,
-      totalInsuredValue: calcInsured,
-      totalPremium: calcPremium
-    };
+    const nextLocked = !prevLockState;
 
     try {
-      const res = await updateInsuranceCut(activeCut.id, {
-        isLocked: newLockState ? 1 : 0,
+      // Desbloquear: requiere conexión online directa vía /lock-status
+      if (!nextLocked) {
+        const unlockRes = await setInsuranceCutLockStatus(activeCut.id, false);
+        if (unlockRes.success) {
+          setIsLocked(false);
+          setActiveCut(prev => prev ? ({ ...prev, isLocked: false }) : prev);
+          fetchInsuranceCuts().then(cuts => {
+            if (Array.isArray(cuts)) setCutsList(cuts);
+          });
+          toast('Corte desbloqueado. Ahora puedes editar valores y tarifas.', { icon: '🔓' });
+        } else {
+          toast.error(unlockRes.message || 'No se pudo desbloquear el corte de seguro.');
+        }
+        return;
+      }
+
+      // Bloquear: guardar cambios primero y solo si tiene éxito bloquear vía /lock-status
+      const stateSnap = latestStateRef.current;
+      const rowsPayload = stateSnap.customRows || stateSnap.reportRows || reportRows;
+      const calcPounds = rowsPayload.reduce((acc, r) => acc + Number(r.pounds || 0), 0);
+      const calcBaskets = rowsPayload.reduce((acc, r) => acc + Number(r.baskets || 0), 0);
+      const calcInsured = Number(rowsPayload.reduce((acc, r) => acc + Number(r.insuredValue || 0), 0).toFixed(2));
+      const calcPremium = Number(rowsPayload.reduce((acc, r) => acc + Number(r.premium || 0), 0).toFixed(2));
+      const calcIva = Number((calcPremium * ivaRate).toFixed(2));
+      const calcTotalWithIva = Number((calcPremium + calcIva).toFixed(2));
+
+      const totalsPayload = {
+        totalPounds: calcPounds,
+        totalBaskets: calcBaskets,
+        totalInsuredValue: calcInsured,
+        totalPremium: calcPremium,
+        totalIva: calcIva,
+        totalWithIva: calcTotalWithIva
+      };
+
+      const saveRes = await updateInsuranceCut(activeCut.id, {
         title: activeCut.title,
         startDate: stateSnap.startDate || startDate,
         cutoffDate: stateSnap.cutoffDate || cutoffDate,
@@ -476,10 +620,22 @@ const InsuranceReport = () => {
         totalsData: totalsPayload
       });
 
-      if (res.success) {
+      if (!saveRes.success) {
+        toast.error(saveRes.message || 'No se pudieron guardar los cambios antes de bloquear el corte.');
+        return;
+      }
+
+      if (saveRes.offlineQueued) {
+        toast.error('Los cambios se guardaron offline, pero bloquear un corte de seguro requiere conexión activa.');
+        return;
+      }
+
+      const lockRes = await setInsuranceCutLockStatus(activeCut.id, true);
+      if (lockRes.success) {
+        setIsLocked(true);
         setActiveCut(prev => prev ? ({
           ...prev,
-          isLocked: newLockState,
+          isLocked: true,
           startDate: stateSnap.startDate || startDate,
           cutoffDate: stateSnap.cutoffDate || cutoffDate,
           customerName: stateSnap.customerName || customerName,
@@ -493,13 +649,9 @@ const InsuranceReport = () => {
           if (Array.isArray(cuts)) setCutsList(cuts);
         });
 
-        if (newLockState) {
-          toast.success('Corte de seguro cerrado y bloqueado.');
-        } else {
-          toast('Corte desbloqueado. Ahora puedes editar valores y tarifas.', { icon: '🔓' });
-        }
+        toast.success('Corte de seguro cerrado y bloqueado.');
       } else {
-        setIsLocked(prevLockState);
+        toast.error(lockRes.message || 'Cambios guardados, pero no se pudo bloquear el corte de seguro.');
       }
     } catch {
       setIsLocked(prevLockState);
@@ -581,7 +733,7 @@ const InsuranceReport = () => {
     }
 
     try {
-      const res = await deleteInsuranceCut(cut.id, cut.title);
+      const res = await deleteInsuranceCut(cut.id);
       if (res.success) {
         toast.success('Corte de seguro eliminado');
         if (activeCut && activeCut.id === cut.id) {
@@ -589,7 +741,7 @@ const InsuranceReport = () => {
         }
         loadHistory();
       } else {
-        toast.error('No se pudo eliminar el corte');
+        toast.error(res.message || 'No se pudo eliminar el corte');
       }
     } catch {
       toast.error('Error al eliminar');
@@ -608,7 +760,9 @@ const InsuranceReport = () => {
           totalPounds,
           totalBaskets,
           totalInsuredValue,
-          totalPremium
+          totalPremium,
+          totalIva,
+          totalWithIva
         },
         format: 'xlsx'
       });
@@ -619,9 +773,9 @@ const InsuranceReport = () => {
     }
   };
 
-  const handleExportCsv = () => {
+  const handleExportCsv = async () => {
     try {
-      exportCorteSeguro({
+      await exportCorteSeguro({
         customerName,
         warehouseName,
         cutoffDate,
@@ -631,7 +785,9 @@ const InsuranceReport = () => {
           totalPounds,
           totalBaskets,
           totalInsuredValue,
-          totalPremium
+          totalPremium,
+          totalIva,
+          totalWithIva
         },
         format: 'csv'
       });
@@ -717,21 +873,33 @@ const InsuranceReport = () => {
     });
 
     let finalY = doc.lastAutoTable.finalY + 9;
-    if (finalY > 190) {
+    if (finalY > 175) {
       doc.addPage();
       finalY = 20;
     }
 
-    doc.setFontSize(11);
-    doc.setFont(undefined, 'bold');
+    doc.setFontSize(10);
+    doc.setFont(undefined, 'normal');
     doc.text(
-      `El seguro se facturará por el monto de $ ${formatCurrency(totalPremium)}`,
+      `Prima Neta (antes de IVA): $ ${formatCurrency(totalPremium)}`,
       14,
       finalY
     );
+    doc.text(
+      `IVA (${ivaPercent}%): $ ${formatCurrency(totalIva)}`,
+      14,
+      finalY + 6
+    );
+    doc.setFontSize(11);
+    doc.setFont(undefined, 'bold');
+    doc.text(
+      `Total a facturar con IVA: $ ${formatCurrency(totalWithIva)}`,
+      14,
+      finalY + 13
+    );
     doc.setFont(undefined, 'normal');
-    doc.text('Atentamente,', 14, finalY + 14);
-    doc.text('Ing. Raúl Sosa', 14, finalY + 21);
+    doc.text('Atentamente,', 14, finalY + 25);
+    doc.text('Ing. Raúl Sosa', 14, finalY + 32);
 
     doc.save(`corte_seguro_${cutoffDate}.pdf`);
     } catch (err) {
@@ -766,23 +934,27 @@ const InsuranceReport = () => {
         {/* Acciones de Cabecera: Congelar, Desbloquear, Facturar SIPE, Historial, Exportar */}
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
           {!activeCut ? (
-            <button 
-              className="btn btn-primary" 
-              onClick={handleOpenFreezeModal}
-              title="Congelar y guardar el estado de este corte en la base de datos"
-            >
-              <Snowflake size={18} /> Congelar Período
-            </button>
+            allowCreateCut && (
+              <button 
+                className="btn btn-primary" 
+                onClick={handleOpenFreezeModal}
+                title="Congelar y guardar el estado de este corte en la base de datos"
+              >
+                <Snowflake size={18} /> Congelar Período
+              </button>
+            )
           ) : (
             <>
-              <button 
-                className={`btn ${isLocked ? 'btn-outline' : 'btn-primary'}`}
-                onClick={handleToggleLock}
-                title={isLocked ? 'Desbloquear corte para editar cantidades o tarifas' : 'Bloquear y cerrar corte guardando cambios'}
-              >
-                {isLocked ? <Unlock size={18} /> : <Lock size={18} />}
-                {isLocked ? 'Desbloquear Corte' : 'Bloquear / Cerrar Corte'}
-              </button>
+              {allowEditCut && (
+                <button 
+                  className={`btn ${isLocked ? 'btn-outline' : 'btn-primary'}`}
+                  onClick={handleToggleLock}
+                  title={isLocked ? 'Desbloquear corte para editar cantidades o tarifas' : 'Bloquear y cerrar corte guardando cambios'}
+                >
+                  {isLocked ? <Unlock size={18} /> : <Lock size={18} />}
+                  {isLocked ? 'Desbloquear Corte' : 'Bloquear / Cerrar Corte'}
+                </button>
+              )}
 
               {(() => {
                 const isBilled = Boolean(
@@ -791,6 +963,7 @@ const InsuranceReport = () => {
                   activeCut.dteNumeroControl ||
                   activeCut.dte_numero_control
                 );
+                if (!isBilled && !allowEditCut) return null;
                 return (
                   <button
                     className="btn btn-primary"
@@ -914,19 +1087,25 @@ const InsuranceReport = () => {
           </div>
 
           <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-            <button
-              className="btn btn-outline"
-              style={{
-                fontSize: '0.8rem',
-                padding: '0.4rem 0.75rem',
-                borderColor: 'rgba(16, 185, 129, 0.45)',
-                color: '#059669'
-              }}
-              onClick={() => setBillingModalOpen(true)}
-              title="Abrir módulo de Facturación Electrónica SIPE (DTE-03)"
-            >
-              <Receipt size={14} /> Facturación SIPE
-            </button>
+            {(allowEditCut ||
+              (activeCut.dteStatus && activeCut.dteStatus !== 'UNBILLED') ||
+              (activeCut.dte_status && activeCut.dte_status !== 'UNBILLED') ||
+              activeCut.dteNumeroControl ||
+              activeCut.dte_numero_control) && (
+              <button
+                className="btn btn-outline"
+                style={{
+                  fontSize: '0.8rem',
+                  padding: '0.4rem 0.75rem',
+                  borderColor: 'rgba(16, 185, 129, 0.45)',
+                  color: '#059669'
+                }}
+                onClick={() => setBillingModalOpen(true)}
+                title="Abrir módulo de Facturación Electrónica SIPE (DTE-03)"
+              >
+                <Receipt size={14} /> Facturación SIPE
+              </button>
+            )}
             <button 
               className="btn btn-outline" 
               style={{ fontSize: '0.8rem', padding: '0.4rem 0.75rem' }} 
@@ -971,9 +1150,12 @@ const InsuranceReport = () => {
             />
           </div>
           <div style={{ textAlign: 'right' }}>
-            <div style={{ fontSize: '0.8rem', color: 'var(--color-text-light)' }}>Monto a facturar</div>
-            <div style={{ fontSize: '1.75rem', fontWeight: 'bold', color: 'var(--color-primary)' }}>
+            <div style={{ fontSize: '0.8rem', color: 'var(--color-text-light)' }}>Prima Neta (antes de IVA)</div>
+            <div style={{ fontSize: '1.65rem', fontWeight: 'bold', color: 'var(--color-primary)' }}>
               ${totalPremium.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </div>
+            <div style={{ fontSize: '0.75rem', color: 'var(--color-text-light)', marginTop: '0.15rem' }}>
+              IVA ({ivaPercent}%): <strong>${formatCurrency(totalIva)}</strong> · Total con IVA: <strong style={{ color: 'var(--color-text)' }}>${formatCurrency(totalWithIva)}</strong>
             </div>
           </div>
         </div>
@@ -1027,8 +1209,11 @@ const InsuranceReport = () => {
         </div>
         <div className="card stat-card">
           <div className="stat-content">
-            <h3>Prima ({premiumRate}%)</h3>
+            <h3>Prima Neta ({premiumRate}%, antes de IVA)</h3>
             <p>${totalPremium.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+            <div style={{ fontSize: '0.75rem', color: 'var(--color-text-light)', marginTop: '0.2rem' }}>
+              IVA ({ivaPercent}%): ${formatCurrency(totalIva)} · Total: <strong>${formatCurrency(totalWithIva)}</strong>
+            </div>
           </div>
         </div>
       </div>
@@ -1073,7 +1258,7 @@ const InsuranceReport = () => {
                   </td>
                 </tr>
               ) : reportRows.map((row, idx) => {
-                const canEditCell = Boolean(activeCut && !isLocked);
+                const canEditCell = Boolean(activeCut && !isLocked && allowEditCut);
 
                 return (
                   <tr key={row.id || idx}>
@@ -1278,9 +1463,17 @@ const InsuranceReport = () => {
                     <span style={{ color: 'var(--color-text-light)' }}>Valor Asegurado:</span>
                     <strong>${formatCurrency(totalInsuredValue)}</strong>
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', paddingTop: '0.5rem', borderTop: '1px dashed var(--color-border)', fontSize: '0.95rem' }}>
-                    <span style={{ fontWeight: 600 }}>Prima ({premiumRate}%):</span>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', paddingTop: '0.5rem', borderTop: '1px dashed var(--color-border)', fontSize: '0.9rem' }}>
+                    <span style={{ fontWeight: 600 }}>Prima Neta ({premiumRate}%, antes de IVA):</span>
                     <strong style={{ color: 'var(--color-primary)' }}>${formatCurrency(totalPremium)}</strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', marginTop: '0.35rem', fontSize: '0.85rem' }}>
+                    <span style={{ color: 'var(--color-text-light)' }}>IVA ({ivaPercent}%):</span>
+                    <span>${formatCurrency(totalIva)}</span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', marginTop: '0.35rem', paddingTop: '0.35rem', borderTop: '1px solid var(--color-border)', fontSize: '0.95rem' }}>
+                    <span style={{ fontWeight: 700 }}>Total con IVA:</span>
+                    <strong style={{ color: 'var(--color-primary)' }}>${formatCurrency(totalWithIva)}</strong>
                   </div>
                 </div>
               </div>
@@ -1575,29 +1768,7 @@ const InsuranceReport = () => {
         isOpen={billingModalOpen}
         onClose={() => setBillingModalOpen(false)}
         cutType="insurance_cut"
-        cutData={activeCut ? {
-          ...activeCut,
-          startDate,
-          cutoffDate,
-          customerName,
-          warehouseName,
-          premiumRate,
-          rowsData: customRows || activeCut.rowsData,
-          totals: {
-            ...(activeCut.totals || {}),
-            totalPounds,
-            totalBaskets,
-            totalInsuredValue,
-            totalPremium
-          },
-          totalsData: {
-            ...(activeCut.totalsData || {}),
-            totalPounds,
-            totalBaskets,
-            totalInsuredValue,
-            totalPremium
-          }
-        } : null}
+        cutData={billingCutData}
         onBillingSuccess={(updatedCut) => {
           setActiveCut(prev => prev ? ({ ...prev, ...updatedCut }) : prev);
           fetchInsuranceCuts().then(cuts => {

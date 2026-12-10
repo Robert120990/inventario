@@ -9,13 +9,16 @@
     "version:update": "node scripts/update-version.js",
     "build": "node scripts/update-version.js && vite build",
     "lint": "eslint .",
-    "test": "node --test tests/**/*.test.js",
+    "test": "node --test tests/*.test.js tests/unit/*.test.js",
     "db:migrate": "node scripts/migrate.js",
     "db:check": "node scripts/db-diagnose.js",
     "health": "node scripts/health-check.js",
     "check:sipe-contract": "node scripts/check-sipe-contract.js",
     "sync:all": "node scripts/sync-remotes.js",
     "preview": "vite preview"
+  },
+  "engines": {
+    "node": ">=20.0.0"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

@@ -8,6 +8,15 @@ import {
     checkLockedCuts
 } from '../utils/helpers.js';
 
+const STRICT_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+const isValidStrictDate = (dateStr) => {
+    if (typeof dateStr !== 'string' || !STRICT_DATE_RE.test(dateStr)) return false;
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && (dt.getUTCMonth() + 1) === m && dt.getUTCDate() === d;
+};
+
 const validateMovementItems = (items) => {
     for (const item of items) {
         if (!item?.productId) {
@@ -18,6 +27,25 @@ const validateMovementItems = (items) => {
         const b = Number(item.qtyBaskets ?? 0);
         if (![u, p, b].every(Number.isFinite) || u < 0 || p < 0 || b < 0 || (u === 0 && p === 0 && b === 0)) {
             return 'Las cantidades deben ser positivas y no negativas.';
+        }
+        if (!Number.isInteger(u) || !Number.isInteger(b)) {
+            return 'Las cantidades de unidades y cestas deben ser números enteros.';
+        }
+    }
+    return null;
+};
+
+const validateMovementServices = (services) => {
+    if (services === undefined || services === null) return null;
+    if (!Array.isArray(services)) {
+        return 'El campo de servicios extraordinarios debe ser una lista válida.';
+    }
+    for (const s of services) {
+        const qty = s?.quantity !== undefined && s?.quantity !== null ? Number(s.quantity) : 1;
+        const val = s?.value !== undefined && s?.value !== null ? Number(s.value) : 0;
+        const uPrice = s?.unitPrice !== undefined && s?.unitPrice !== null ? Number(s.unitPrice) : val;
+        if (![qty, uPrice, val].every(Number.isFinite) || qty < 0 || uPrice < 0 || val < 0) {
+            return 'Los montos y cantidades de servicios extraordinarios deben ser valores finitos y no negativos.';
         }
     }
     return null;
@@ -73,10 +101,11 @@ export const registerMovementRoutes = (router) => {
             let numOffset = 0;
 
             if (hasLimitOrOffset) {
-                numLimit = Math.max(1, parseInt(limit, 10) || 100);
-                numPage = Math.max(1, parseInt(page, 10) || 1);
+                const parsedLimit = Number.parseInt(limit, 10);
+                numLimit = Number.isFinite(parsedLimit) ? Math.min(500, Math.max(1, parsedLimit)) : 100;
+                numPage = Math.max(1, Number.parseInt(page, 10) || 1);
                 numOffset = rawOffset !== undefined && rawOffset !== ''
-                    ? Math.max(0, parseInt(rawOffset, 10) || 0)
+                    ? Math.max(0, Number.parseInt(rawOffset, 10) || 0)
                     : (numPage - 1) * numLimit;
 
                 const [countResult] = await pool.query(countQuery, countParams);
@@ -138,7 +167,7 @@ export const registerMovementRoutes = (router) => {
 
     // Crear Movimiento con validación de no negatividad de stock, bloqueo de cortes y actor autenticado
     router.post('/movements', requirePermission('movements', 'create'), async (req, res) => {
-        const { id, type, equipment, carrier, seal, refType, refNumber, date, timeStart, timeEnd, items, services } = req.body;
+        const { id, type, equipment, carrier, seal, refType, refNumber, date, timeStart, timeEnd, items, services } = req.body || {};
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id || null;
 
@@ -150,6 +179,10 @@ export const registerMovementRoutes = (router) => {
             return res.status(400).json({ error: "Tipo de movimiento inválido. Debe ser 'in' o 'out'." });
         }
 
+        if (!isValidStrictDate(date)) {
+            return res.status(400).json({ error: 'Formato de fecha inválido. Use estrictamente YYYY-MM-DD.' });
+        }
+
         if (!items || !Array.isArray(items) || items.length === 0) {
             return res.status(400).json({ error: 'El movimiento debe incluir al menos un producto.' });
         }
@@ -159,14 +192,23 @@ export const registerMovementRoutes = (router) => {
             return res.status(400).json({ error: itemValidationError });
         }
 
-        const connection = await pool.getConnection();
+        const serviceValidationError = validateMovementServices(services);
+        if (serviceValidationError) {
+            return res.status(400).json({ error: serviceValidationError });
+        }
+
+        let connection;
+        let txStarted = false;
         try {
+            connection = await pool.getConnection();
             await connection.beginTransaction();
+            txStarted = true;
 
             // 1. Verificar bloqueo de cortes en la fecha del movimiento
             const lockError = await checkLockedCuts(connection, date);
             if (lockError) {
                 await connection.rollback();
+                txStarted = false;
                 return res.status(409).json({ error: lockError });
             }
 
@@ -199,12 +241,14 @@ export const registerMovementRoutes = (router) => {
                 const prod = prodMap.get(prodId);
                 if (!prod) {
                     await connection.rollback();
+                    txStarted = false;
                     return res.status(404).json({ error: `Producto con ID '${prodId}' no existe en el catálogo.` });
                 }
-                if (type === 'out' && (prod.stockUnits < reqQty.u || prod.stockPounds < reqQty.p || prod.stockBaskets < reqQty.b)) {
+                if (type === 'out' && (prod.stockUnits < reqQty.u || (prod.stockPounds - reqQty.p) < -0.0001 || prod.stockBaskets < reqQty.b)) {
                     const warnMsg = `Saldo contable superado en salida de '${prod.sku}'. Solicitado: [${reqQty.u}u, ${reqQty.p}lbs, ${reqQty.b}can]. Disponible contable: [${prod.stockUnits}u, ${prod.stockPounds}lbs, ${prod.stockBaskets}can].`;
                     if (strictStock) {
                         await connection.rollback();
+                        txStarted = false;
                         return res.status(400).json({
                             error: `Stock insuficiente para salida de '${prod.sku}'. Solicitado: [${reqQty.u}u, ${reqQty.p}lbs, ${reqQty.b}can]. Disponible actual: [${prod.stockUnits}u, ${prod.stockPounds}lbs, ${prod.stockBaskets}can].`
                         });
@@ -237,10 +281,11 @@ export const registerMovementRoutes = (router) => {
             if (services && services.length > 0) {
                 for (const s of services) {
                     const qty = s.quantity !== undefined && s.quantity !== null ? Number(s.quantity) : 1;
-                    const uPrice = s.unitPrice !== undefined && s.unitPrice !== null ? Number(s.unitPrice) : Number(s.value || 0);
+                    const val = Number(s.value || 0);
+                    const uPrice = s.unitPrice !== undefined && s.unitPrice !== null ? Number(s.unitPrice) : val;
                     await connection.query(
                         'INSERT INTO services (movementId, description, quantity, unitPrice, value) VALUES (?, ?, ?, ?, ?)',
-                        [id, s.description || '', qty, uPrice, s.value || 0]
+                        [id, s.description || '', qty, uPrice, val]
                     );
                 }
             }
@@ -256,19 +301,25 @@ export const registerMovementRoutes = (router) => {
             });
 
             await connection.commit();
+            txStarted = false;
             res.json({ success: true, id, ...(stockWarnings.length > 0 ? { stockWarnings } : {}) });
         } catch (error) {
-            await connection.rollback();
+            if (connection && txStarted) {
+                try { await connection.rollback(); } catch {}
+            }
+            if (error.code === 'ER_DUP_ENTRY' || error.errno === 1062) {
+                return res.status(409).json({ error: `El movimiento con ID "${id}" ya fue registrado.` });
+            }
             sendApiError(res, error);
         } finally {
-            connection.release();
+            if (connection) connection.release();
         }
     });
 
     // Modificar Movimiento con verificación de deltas de stock y bloqueo de cortes
     router.put('/movements/:id', requirePermission('movements', 'edit'), async (req, res) => {
         const { id } = req.params;
-        const { type, equipment, carrier, seal, refType, refNumber, date, timeStart, timeEnd, items, services } = req.body;
+        const { type, equipment, carrier, seal, refType, refNumber, date, timeStart, timeEnd, items, services } = req.body || {};
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id || null;
 
@@ -280,33 +331,55 @@ export const registerMovementRoutes = (router) => {
             return res.status(400).json({ error: "Tipo de movimiento inválido. Debe ser 'in' o 'out'." });
         }
 
+        if (!isValidStrictDate(date)) {
+            return res.status(400).json({ error: 'Formato de fecha inválido. Use estrictamente YYYY-MM-DD.' });
+        }
+
         const itemValidationError = validateMovementItems(items);
         if (itemValidationError) {
             return res.status(400).json({ error: itemValidationError });
         }
 
-        const connection = await pool.getConnection();
+        const serviceValidationError = validateMovementServices(services);
+        if (serviceValidationError) {
+            return res.status(400).json({ error: serviceValidationError });
+        }
+
+        let connection;
+        let txStarted = false;
         try {
+            connection = await pool.getConnection();
             await connection.beginTransaction();
+            txStarted = true;
 
             const [movementRows] = await connection.query(
-                'SELECT type, DATE_FORMAT(date, "%Y-%m-%d") as date, updated_at FROM movements WHERE id = ? FOR UPDATE',
+                'SELECT id, type, equipment, carrier, seal, refType, refNumber, DATE_FORMAT(date, "%Y-%m-%d") as date, timeStart, timeEnd, auditUser, created_at, updated_at FROM movements WHERE id = ? FOR UPDATE',
                 [id]
             );
 
             if (movementRows.length === 0) {
                 await connection.rollback();
+                txStarted = false;
                 return res.status(404).json({ error: 'Movimiento no encontrado.' });
             }
 
             const existingMov = movementRows[0];
 
             if (checkEntityVersionConflict(req, existingMov)) {
+                const [[serverItems], [serverServices]] = await Promise.all([
+                    connection.query('SELECT * FROM movement_items WHERE movementId = ?', [id]),
+                    connection.query('SELECT * FROM services WHERE movementId = ?', [id])
+                ]);
                 await connection.rollback();
+                txStarted = false;
                 return res.status(409).json({
                     error: 'El movimiento fue modificado por otro usuario mientras trabajabas sin conexión.',
                     code: 'VERSION_CONFLICT',
-                    serverRecord: existingMov
+                    serverRecord: {
+                        ...existingMov,
+                        items: serverItems || [],
+                        services: serverServices || []
+                    }
                 });
             }
 
@@ -314,12 +387,14 @@ export const registerMovementRoutes = (router) => {
             const lockOldError = await checkLockedCuts(connection, existingMov.date);
             if (lockOldError) {
                 await connection.rollback();
+                txStarted = false;
                 return res.status(409).json({ error: lockOldError });
             }
             if (existingMov.date !== date) {
                 const lockNewError = await checkLockedCuts(connection, date);
                 if (lockNewError) {
                     await connection.rollback();
+                    txStarted = false;
                     return res.status(409).json({ error: lockNewError });
                 }
             }
@@ -368,6 +443,7 @@ export const registerMovementRoutes = (router) => {
                 const p = prodMap.get(nextItem.productId);
                 if (!p) {
                     await connection.rollback();
+                    txStarted = false;
                     return res.status(404).json({ error: `Producto '${nextItem.productId}' no existe.` });
                 }
                 p.stockUnits += Number(nextItem.qtyUnits || 0) * newMultiplier;
@@ -381,6 +457,7 @@ export const registerMovementRoutes = (router) => {
                 for (const p of prodMap.values()) {
                     if (p.stockUnits < 0 || p.stockPounds < -0.0001 || p.stockBaskets < 0) {
                         await connection.rollback();
+                        txStarted = false;
                         return res.status(400).json({
                             error: `La modificación del movimiento generaría existencias negativas para '${p.sku}'. Saldo resultante: [${p.stockUnits}u, ${p.stockPounds}lbs, ${p.stockBaskets}can].`
                         });
@@ -396,9 +473,9 @@ export const registerMovementRoutes = (router) => {
                 );
             }
 
-            // 5. Actualizar encabezado del movimiento
+            // 5. Actualizar encabezado del movimiento (forzar updated_at para que /sync/changes capture cambios solo en ítems/servicios)
             await connection.query(
-                'UPDATE movements SET type = ?, equipment = ?, carrier = ?, seal = ?, refType = ?, refNumber = ?, date = ?, timeStart = ?, timeEnd = ?, auditUser = ? WHERE id = ?',
+                'UPDATE movements SET type = ?, equipment = ?, carrier = ?, seal = ?, refType = ?, refNumber = ?, date = ?, timeStart = ?, timeEnd = ?, auditUser = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
                 [type, equipment || '', carrier || '', seal || '', refType || '', refNumber || '', date, timeStart || null, timeEnd || null, actor, id]
             );
 
@@ -420,10 +497,11 @@ export const registerMovementRoutes = (router) => {
             if (services && services.length > 0) {
                 for (const service of services) {
                     const qty = service.quantity !== undefined && service.quantity !== null ? Number(service.quantity) : 1;
-                    const uPrice = service.unitPrice !== undefined && service.unitPrice !== null ? Number(service.unitPrice) : Number(service.value || 0);
+                    const val = Number(service.value || 0);
+                    const uPrice = service.unitPrice !== undefined && service.unitPrice !== null ? Number(service.unitPrice) : val;
                     await connection.query(
                         'INSERT INTO services (movementId, description, quantity, unitPrice, value) VALUES (?, ?, ?, ?, ?)',
-                        [id, service.description || '', qty, uPrice, service.value || 0]
+                        [id, service.description || '', qty, uPrice, val]
                     );
                 }
             }
@@ -439,12 +517,15 @@ export const registerMovementRoutes = (router) => {
             });
 
             await connection.commit();
+            txStarted = false;
             res.json({ success: true });
         } catch (error) {
-            await connection.rollback();
+            if (connection && txStarted) {
+                try { await connection.rollback(); } catch {}
+            }
             sendApiError(res, error);
         } finally {
-            connection.release();
+            if (connection) connection.release();
         }
     });
 
@@ -453,10 +534,13 @@ export const registerMovementRoutes = (router) => {
         const { id } = req.params;
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id || null;
-        const connection = await pool.getConnection();
+        let connection;
+        let txStarted = false;
 
         try {
+            connection = await pool.getConnection();
             await connection.beginTransaction();
+            txStarted = true;
 
             const [movRows] = await connection.query(
                 'SELECT *, DATE_FORMAT(date, "%Y-%m-%d") as dateStr FROM movements WHERE id=? FOR UPDATE',
@@ -464,6 +548,7 @@ export const registerMovementRoutes = (router) => {
             );
             if (movRows.length === 0) {
                 await connection.rollback();
+                txStarted = false;
                 return res.status(404).json({ error: 'Movimiento no encontrado.' });
             }
 
@@ -473,6 +558,7 @@ export const registerMovementRoutes = (router) => {
             const lockError = await checkLockedCuts(connection, mov.dateStr);
             if (lockError) {
                 await connection.rollback();
+                txStarted = false;
                 return res.status(409).json({ error: lockError });
             }
 
@@ -506,6 +592,7 @@ export const registerMovementRoutes = (router) => {
                         p.stockBaskets -= Number(item.qtyBaskets || 0);
                         if (p.stockUnits < 0 || p.stockPounds < -0.0001 || p.stockBaskets < 0) {
                             await connection.rollback();
+                            txStarted = false;
                             return res.status(400).json({
                                 error: `No es posible eliminar el movimiento de entrada: las existencias de '${p.sku}' ya fueron consumidas por salidas posteriores. Saldo restante sería [${p.stockUnits}u, ${p.stockPounds}lbs, ${p.stockBaskets}can].`
                             });
@@ -535,12 +622,15 @@ export const registerMovementRoutes = (router) => {
             });
 
             await connection.commit();
+            txStarted = false;
             res.json({ success: true });
         } catch (error) {
-            await connection.rollback();
+            if (connection && txStarted) {
+                try { await connection.rollback(); } catch {}
+            }
             sendApiError(res, error);
         } finally {
-            connection.release();
+            if (connection) connection.release();
         }
     });
 };

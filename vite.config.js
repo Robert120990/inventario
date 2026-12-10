@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const versionFilePath = path.resolve(__dirname, 'src', 'config', 'version.json')
+const publicVersionFilePath = path.resolve(__dirname, 'public', 'version.json')
 
 let versionData = {
   major: 1,
@@ -42,6 +43,10 @@ function versionJsonPlugin() {
       })
     },
     generateBundle() {
+      // Evitar emisión duplicada si public/version.json ya existe (Vite lo copia automáticamente a dist/)
+      if (fs.existsSync(publicVersionFilePath)) {
+        return
+      }
       let current = versionData
       if (fs.existsSync(versionFilePath)) {
         try { current = JSON.parse(fs.readFileSync(versionFilePath, 'utf8')) } catch {}
@@ -75,23 +80,27 @@ export default defineConfig({
     }
   },
   build: {
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks(id) {
-          if (id.includes('node_modules')) {
-            if (id.includes('xlsx')) {
-              return 'vendor-excel';
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-excel',
+              test: /node_modules[\\/].*xlsx/
+            },
+            {
+              name: 'vendor-pdf',
+              test: /node_modules[\\/].*(jspdf|html2canvas)/
+            },
+            {
+              name: 'vendor-barcode',
+              test: /node_modules[\\/].*jsbarcode/
+            },
+            {
+              name: 'vendor-react',
+              test: /node_modules[\\/].*(react|lucide-react|react-hot-toast)/
             }
-            if (id.includes('jspdf') || id.includes('html2canvas')) {
-              return 'vendor-pdf';
-            }
-            if (id.includes('jsbarcode')) {
-              return 'vendor-barcode';
-            }
-            if (id.includes('react') || id.includes('lucide-react') || id.includes('react-hot-toast')) {
-              return 'vendor-react';
-            }
-          }
+          ]
         }
       }
     },

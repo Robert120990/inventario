@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { useInventory } from '../../context/InventoryContext';
 import { FileSpreadsheet, Upload, X, CheckCircle2, AlertCircle, RefreshCw, ArrowRight, Search, PlusCircle, Check } from 'lucide-react';
 import { toast } from 'react-hot-toast';
@@ -15,7 +15,18 @@ const ProductExcelImportModal = ({ onClose }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [_loading, setLoading] = useState(false);
   const [processing, setProcessing] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
   const xlsxRef = useRef(null);
+
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape' && !processing) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose, processing]);
 
   const getXlsx = async () => {
     if (!xlsxRef.current) {
@@ -28,9 +39,14 @@ const ProductExcelImportModal = ({ onClose }) => {
   // Map of existing products by SKU for quick lookup
   const existingMap = new Map(products.map(p => [String(p.sku).trim(), p]));
 
-  const handleFileUpload = (e) => {
-    const uploadedFile = e.target.files[0];
+  const processExcelFile = (uploadedFile) => {
     if (!uploadedFile) return;
+
+    const validExt = /\.(xlsx|xls|csv)$/i.test(uploadedFile.name || '');
+    if (!validExt) {
+      toast.error('Por favor selecciona un archivo Excel (.xlsx, .xls) o CSV válido.');
+      return;
+    }
 
     setFile(uploadedFile);
     setLoading(true);
@@ -53,6 +69,34 @@ const ProductExcelImportModal = ({ onClose }) => {
       }
     };
     reader.readAsArrayBuffer(uploadedFile);
+  };
+
+  const handleFileUpload = (e) => {
+    const uploadedFile = e.target.files?.[0];
+    processExcelFile(uploadedFile);
+  };
+
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDragging) setIsDragging(true);
+  };
+
+  const handleDragLeave = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.currentTarget.contains(e.relatedTarget)) return;
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    const droppedFile = e.dataTransfer?.files?.[0];
+    if (droppedFile) {
+      processExcelFile(droppedFile);
+    }
   };
 
   const parseWorkbook = (wb, sheetSelection) => {
@@ -176,34 +220,52 @@ const ProductExcelImportModal = ({ onClose }) => {
   });
 
   return (
-    <div className="modal-overlay">
-      <div className="modal-content large" style={{ maxWidth: '850px', width: '95%', maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}>
+    <div
+      className="modal-overlay"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !processing) onClose();
+      }}
+    >
+      <div
+        className="modal-content large"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="excel-import-modal-title"
+        style={{ maxWidth: '850px', width: '95%', maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}
+      >
         {/* Header */}
         <div className="topbar" style={{ marginBottom: '1rem', borderBottom: '1px solid var(--color-border)', paddingBottom: '0.75rem', flexShrink: 0 }}>
           <div>
-            <h2 style={{ fontSize: '1.25rem', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0 }}>
+            <h2 id="excel-import-modal-title" style={{ fontSize: '1.25rem', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0 }}>
               <FileSpreadsheet size={22} /> Importar y Actualizar Precios desde Excel
             </h2>
             <p style={{ color: 'var(--color-text-light)', fontSize: '0.8rem', margin: '0.25rem 0 0 0' }}>
               Sube el archivo Excel oficial para actualizar automáticamente el catálogo de precios y registrar nuevos productos.
             </p>
           </div>
-          <button type="button" className="btn btn-outline" onClick={onClose} style={{ padding: '0.25rem' }}>
+          <button type="button" className="btn btn-outline" onClick={onClose} aria-label="Cerrar importador de Excel" style={{ padding: '0.25rem' }}>
             <X size={18} />
           </button>
         </div>
 
         {/* Upload Dropzone */}
         {!file && (
-          <div style={{
-            border: '2px dashed var(--color-border)',
-            borderRadius: 'var(--radius)',
-            padding: '3rem 2rem',
-            textAlign: 'center',
-            backgroundColor: 'var(--color-bg)',
-            marginBottom: '1rem',
-            cursor: 'pointer'
-          }}>
+          <div
+            onDragOver={handleDragOver}
+            onDragEnter={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+            style={{
+              border: `2px dashed ${isDragging ? 'var(--color-primary)' : 'var(--color-border)'}`,
+              borderRadius: 'var(--radius)',
+              padding: '3rem 2rem',
+              textAlign: 'center',
+              backgroundColor: isDragging ? 'rgba(var(--color-primary-rgb, 0, 103, 192), 0.08)' : 'var(--color-bg)',
+              marginBottom: '1rem',
+              cursor: 'pointer',
+              transition: 'var(--transition)'
+            }}
+          >
             <input
               type="file"
               id="excel-file-input"

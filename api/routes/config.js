@@ -1,7 +1,15 @@
 import pool from '../db.js';
-import { verifyToken } from '../middleware/auth.js';
+import { randomUUID } from 'node:crypto';
 import { requirePermission } from '../middleware/permissions.js';
-import { DEFAULT_CONTRACT_RATES, isValidSettingsLogo, logSystemEvent, sendApiError } from '../utils/helpers.js';
+import {
+    DEFAULT_CONTRACT_RATES,
+    isValidSettingsLogo,
+    logSystemEvent,
+    safeJsonParse,
+    sendApiError
+} from '../utils/helpers.js';
+
+const isNonNegativeFinite = (v) => Number.isFinite(v) && v >= 0;
 
 export const registerConfigRoutes = (router) => {
     router.get('/config', async (req, res) => {
@@ -15,19 +23,26 @@ export const registerConfigRoutes = (router) => {
     });
 
     router.post('/config/categories', requirePermission('settings', 'edit'), async (req, res) => {
-        const { name, unit_type } = req.body;
+        const { name, unit_type } = req.body || {};
+        const cleanName = String(name || '').trim();
+        if (!cleanName) {
+            return res.status(400).json({ error: 'El nombre de la categoría es obligatorio.' });
+        }
         try {
-            await pool.query('INSERT INTO categories (name, unit_type) VALUES (?, ?)', [name, unit_type || 'units']);
+            await pool.query('INSERT INTO categories (name, unit_type) VALUES (?, ?)', [cleanName, unit_type || 'units']);
             res.json({ success: true });
         } catch (error) {
+            if (error.code === 'ER_DUP_ENTRY' || error.errno === 1062) {
+                return res.status(409).json({ error: `La categoría "${cleanName}" ya existe.` });
+            }
             sendApiError(res, error);
         }
     });
 
     router.put('/config/categories/:name', requirePermission('settings', 'edit'), async (req, res) => {
-        const { unit_type } = req.body;
+        const { unit_type } = req.body || {};
         try {
-            await pool.query('UPDATE categories SET unit_type=? WHERE name=?', [unit_type, decodeURIComponent(req.params.name)]);
+            await pool.query('UPDATE categories SET unit_type=? WHERE name=?', [unit_type, req.params.name]);
             res.json({ success: true });
         } catch (error) {
             sendApiError(res, error);
@@ -36,7 +51,7 @@ export const registerConfigRoutes = (router) => {
 
     router.delete('/config/categories/:name', requirePermission('settings', 'edit'), async (req, res) => {
         try {
-            await pool.query('DELETE FROM categories WHERE name = ?', [decodeURIComponent(req.params.name)]);
+            await pool.query('DELETE FROM categories WHERE name = ?', [req.params.name]);
             res.json({ success: true });
         } catch (error) {
             sendApiError(res, error);
@@ -44,18 +59,25 @@ export const registerConfigRoutes = (router) => {
     });
 
     router.post('/config/document-types', requirePermission('settings', 'edit'), async (req, res) => {
-        const { name } = req.body;
+        const { name } = req.body || {};
+        const cleanName = String(name || '').trim();
+        if (!cleanName) {
+            return res.status(400).json({ error: 'El nombre del tipo de documento es obligatorio.' });
+        }
         try {
-            await pool.query('INSERT INTO document_types (name) VALUES (?)', [name]);
+            await pool.query('INSERT INTO document_types (name) VALUES (?)', [cleanName]);
             res.json({ success: true });
         } catch (error) {
+            if (error.code === 'ER_DUP_ENTRY' || error.errno === 1062) {
+                return res.status(409).json({ error: `El tipo de documento "${cleanName}" ya existe.` });
+            }
             sendApiError(res, error);
         }
     });
 
     router.delete('/config/document-types/:name', requirePermission('settings', 'edit'), async (req, res) => {
         try {
-            await pool.query('DELETE FROM document_types WHERE name = ?', [decodeURIComponent(req.params.name)]);
+            await pool.query('DELETE FROM document_types WHERE name = ?', [req.params.name]);
             res.json({ success: true });
         } catch (error) {
             sendApiError(res, error);
@@ -109,11 +131,8 @@ export const registerConfigRoutes = (router) => {
         try {
             const [rows] = await pool.query("SELECT id, version, description, changes, author, DATE_FORMAT(created_at, '%Y-%m-%d') as date, DATE_FORMAT(created_at, '%H:%i') as time FROM versions ORDER BY id DESC");
             const parsed = rows.map(v => {
-                let chList = [];
-                if (v.changes) {
-                    try { chList = JSON.parse(v.changes); } catch { chList = [v.changes]; }
-                }
-                return { ...v, changes: chList };
+                const parsedChanges = v.changes ? safeJsonParse(v.changes, [v.changes]) : [];
+                return { ...v, changes: Array.isArray(parsedChanges) ? parsedChanges : [parsedChanges] };
             });
             res.json(parsed);
         } catch (error) {
@@ -122,20 +141,58 @@ export const registerConfigRoutes = (router) => {
     });
 
     router.post('/versions', requirePermission('security-changelog', 'create'), async (req, res) => {
-        const { description, changes } = req.body;
+        const { description, changes } = req.body || {};
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id || null;
-        const connection = await pool.getConnection();
+        let connection;
+        let txStarted = false;
 
         try {
+            connection = await pool.getConnection();
             await connection.beginTransaction();
-            const [maxRows] = await connection.query('SELECT COALESCE(MAX(id), 0) AS maxId FROM versions');
-            const nextVersion = `V${maxRows[0].maxId + 1}`;
-            const changesJson = changes ? JSON.stringify(Array.isArray(changes) ? changes : [changes]) : '[]';
-            await connection.query(
-                'INSERT INTO versions (version, description, changes, author) VALUES (?, ?, ?, ?)',
-                [nextVersion, description || '', changesJson, actor]
+            txStarted = true;
+
+            const [colRows] = await connection.query("SHOW COLUMNS FROM versions WHERE Field IN ('id', 'date')");
+            const idCol = colRows.find(c => c.Field === 'id');
+            const hasDateCol = colRows.some(c => c.Field === 'date');
+            const isAutoIncId = Boolean(
+                idCol && (String(idCol.Extra || '').toLowerCase().includes('auto_increment') || /^int|^bigint/i.test(String(idCol.Type || '')))
             );
+
+            const localDate = new Date().toLocaleDateString('en-CA', { timeZone: 'America/El_Salvador' });
+            const changesJson = changes ? JSON.stringify(Array.isArray(changes) ? changes : [changes]) : '[]';
+
+            let nextVersion;
+            if (isAutoIncId) {
+                const [maxRows] = await connection.query('SELECT COALESCE(MAX(id), 0) AS maxId FROM versions');
+                nextVersion = `V${Number(maxRows[0]?.maxId || 0) + 1}`;
+                if (hasDateCol) {
+                    await connection.query(
+                        'INSERT INTO versions (version, date, description, changes, author) VALUES (?, ?, ?, ?, ?)',
+                        [nextVersion, localDate, description || '', changesJson, actor]
+                    );
+                } else {
+                    await connection.query(
+                        'INSERT INTO versions (version, description, changes, author) VALUES (?, ?, ?, ?)',
+                        [nextVersion, description || '', changesJson, actor]
+                    );
+                }
+            } else {
+                const [cntRows] = await connection.query('SELECT COUNT(*) AS cnt FROM versions');
+                nextVersion = `V${Number(cntRows[0]?.cnt || 0) + 1}`;
+                const versionId = randomUUID();
+                if (hasDateCol) {
+                    await connection.query(
+                        'INSERT INTO versions (id, version, date, description, changes, author) VALUES (?, ?, ?, ?, ?, ?)',
+                        [versionId, nextVersion, localDate, description || '', changesJson, actor]
+                    );
+                } else {
+                    await connection.query(
+                        'INSERT INTO versions (id, version, description, changes, author) VALUES (?, ?, ?, ?, ?)',
+                        [versionId, nextVersion, description || '', changesJson, actor]
+                    );
+                }
+            }
 
             await logSystemEvent({
                 userId: actorId,
@@ -147,12 +204,15 @@ export const registerConfigRoutes = (router) => {
             });
 
             await connection.commit();
+            txStarted = false;
             res.json({ success: true, version: nextVersion });
         } catch (error) {
-            await connection.rollback();
+            if (connection && txStarted) {
+                try { await connection.rollback(); } catch {}
+            }
             sendApiError(res, error);
         } finally {
-            connection.release();
+            if (connection) connection.release();
         }
     });
 
@@ -178,7 +238,7 @@ export const registerConfigRoutes = (router) => {
     // ==========================================
     // TARIFAS Y PARÁMETROS DINÁMICOS DE CONTRATO
     // ==========================================
-    router.get('/contract-rates', verifyToken, async (req, res) => {
+    router.get('/contract-rates', async (req, res) => {
         try {
             const [rows] = await pool.query(
                 "SELECT config_value, updated_by, DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s') as updated_at FROM system_config WHERE config_key = 'contract_rates' LIMIT 1"
@@ -196,14 +256,7 @@ export const registerConfigRoutes = (router) => {
                 });
             }
 
-            let stored = {};
-            try {
-                stored = typeof rows[0].config_value === 'string'
-                    ? JSON.parse(rows[0].config_value)
-                    : (rows[0].config_value || {});
-            } catch {
-                stored = {};
-            }
+            const stored = rows[0].config_value ? (safeJsonParse(rows[0].config_value, {}) || {}) : {};
 
             res.json({
                 ...DEFAULT_CONTRACT_RATES,
@@ -224,7 +277,7 @@ export const registerConfigRoutes = (router) => {
         }
     });
 
-    router.put('/contract-rates', verifyToken, requirePermission('settings', 'edit'), async (req, res) => {
+    router.put('/contract-rates', requirePermission('settings', 'edit'), async (req, res) => {
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id || null;
         try {
@@ -233,32 +286,96 @@ export const registerConfigRoutes = (router) => {
             );
             let current = { ...DEFAULT_CONTRACT_RATES };
             if (existingRows.length > 0 && existingRows[0].config_value) {
-                try {
-                    const parsed = typeof existingRows[0].config_value === 'string'
-                        ? JSON.parse(existingRows[0].config_value)
-                        : existingRows[0].config_value;
+                const parsed = safeJsonParse(existingRows[0].config_value, null);
+                if (parsed && typeof parsed === 'object') {
                     current = { ...DEFAULT_CONTRACT_RATES, ...parsed };
-                } catch {
-                    current = { ...DEFAULT_CONTRACT_RATES };
                 }
             }
 
             const incoming = req.body || {};
+
+            const defaultStorageRatePounds = incoming.defaultStorageRatePounds !== undefined
+                ? Number(incoming.defaultStorageRatePounds)
+                : current.defaultStorageRatePounds;
+            const defaultStorageRateBaskets = incoming.defaultStorageRateBaskets !== undefined
+                ? Number(incoming.defaultStorageRateBaskets)
+                : current.defaultStorageRateBaskets;
+            const palletBasketCapacity = incoming.palletBasketCapacity !== undefined
+                ? Number(incoming.palletBasketCapacity)
+                : current.palletBasketCapacity;
+            const ivaRate = incoming.ivaRate !== undefined
+                ? Number(incoming.ivaRate)
+                : current.ivaRate;
+            const insuranceRate = incoming.insuranceRate !== undefined
+                ? Number(incoming.insuranceRate)
+                : current.insuranceRate;
+
+            if (
+                !isNonNegativeFinite(defaultStorageRatePounds) ||
+                !isNonNegativeFinite(defaultStorageRateBaskets) ||
+                !isNonNegativeFinite(palletBasketCapacity) ||
+                !isNonNegativeFinite(ivaRate) || ivaRate > 1 ||
+                !isNonNegativeFinite(insuranceRate)
+            ) {
+                return res.status(400).json({
+                    error: 'Las tarifas y parámetros numéricos del contrato deben ser valores finitos no negativos (IVA entre 0 y 1).'
+                });
+            }
+
+            let cutoffs = current.cutoffs;
+            if (incoming.cutoffs !== undefined) {
+                if (!Array.isArray(incoming.cutoffs) || incoming.cutoffs.length === 0) {
+                    return res.status(400).json({ error: 'Los días de corte (cutoffs) deben ser una lista válida.' });
+                }
+                cutoffs = incoming.cutoffs.map(Number);
+                if (!cutoffs.every(d => Number.isInteger(d) && d >= 1 && d <= 31)) {
+                    return res.status(400).json({ error: 'Cada día de corte debe ser un entero entre 1 y 31.' });
+                }
+            }
+
+            let temperatureRates = current.temperatureRates;
+            if (incoming.temperatureRates !== undefined) {
+                if (!incoming.temperatureRates || typeof incoming.temperatureRates !== 'object' || Array.isArray(incoming.temperatureRates)) {
+                    return res.status(400).json({ error: 'temperatureRates debe ser un objeto válido.' });
+                }
+                const validatedTempRates = { ...current.temperatureRates };
+                for (const [k, v] of Object.entries(incoming.temperatureRates)) {
+                    const numV = Number(v);
+                    if (!isNonNegativeFinite(numV)) {
+                        return res.status(400).json({ error: `Tarifa de temperatura inválida para '${k}'. Debe ser numérica finita >= 0.` });
+                    }
+                    validatedTempRates[k] = numV;
+                }
+                temperatureRates = validatedTempRates;
+            }
+
+            let extraServicePresets = current.extraServicePresets;
+            if (incoming.extraServicePresets !== undefined) {
+                if (!Array.isArray(incoming.extraServicePresets)) {
+                    return res.status(400).json({ error: 'extraServicePresets debe ser una lista válida.' });
+                }
+                for (const preset of incoming.extraServicePresets) {
+                    const price = Number(preset?.unitPrice);
+                    if (!isNonNegativeFinite(price)) {
+                        return res.status(400).json({ error: `Precio inválido en servicio extraordinario '${preset?.label || preset?.id || ''}'.` });
+                    }
+                }
+                extraServicePresets = incoming.extraServicePresets;
+            }
+
             const merged = {
                 clientName: incoming.clientName !== undefined ? String(incoming.clientName).trim() : current.clientName,
                 contractorName: incoming.contractorName !== undefined ? String(incoming.contractorName).trim() : current.contractorName,
                 facility: incoming.facility !== undefined ? String(incoming.facility).trim() : current.facility,
                 period: incoming.period !== undefined ? String(incoming.period).trim() : current.period,
-                cutoffs: Array.isArray(incoming.cutoffs) ? incoming.cutoffs.map(Number) : current.cutoffs,
-                defaultStorageRatePounds: incoming.defaultStorageRatePounds !== undefined ? Number(incoming.defaultStorageRatePounds) : current.defaultStorageRatePounds,
-                defaultStorageRateBaskets: incoming.defaultStorageRateBaskets !== undefined ? Number(incoming.defaultStorageRateBaskets) : current.defaultStorageRateBaskets,
-                palletBasketCapacity: incoming.palletBasketCapacity !== undefined ? Number(incoming.palletBasketCapacity) : current.palletBasketCapacity,
-                ivaRate: incoming.ivaRate !== undefined ? Number(incoming.ivaRate) : current.ivaRate,
-                insuranceRate: incoming.insuranceRate !== undefined ? Number(incoming.insuranceRate) : current.insuranceRate,
-                extraServicePresets: Array.isArray(incoming.extraServicePresets) ? incoming.extraServicePresets : current.extraServicePresets,
-                temperatureRates: incoming.temperatureRates && typeof incoming.temperatureRates === 'object'
-                    ? { ...current.temperatureRates, ...incoming.temperatureRates }
-                    : current.temperatureRates
+                cutoffs,
+                defaultStorageRatePounds,
+                defaultStorageRateBaskets,
+                palletBasketCapacity,
+                ivaRate,
+                insuranceRate,
+                extraServicePresets,
+                temperatureRates
             };
 
             await pool.query(

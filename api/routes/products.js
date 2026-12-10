@@ -1,12 +1,24 @@
 import pool from '../db.js';
 import { randomUUID } from 'node:crypto';
+import { hasModulePermission } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permissions.js';
 import {
+    acquireTransaction,
+    checkLockedCuts,
     logSystemEvent,
     sendApiError,
     recordSyncTombstone,
     checkEntityVersionConflict
 } from '../utils/helpers.js';
+
+const STRICT_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+const isValidStrictDate = (dateStr) => {
+    if (typeof dateStr !== 'string' || !STRICT_DATE_RE.test(dateStr)) return false;
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && (dt.getUTCMonth() + 1) === m && dt.getUTCDate() === d;
+};
 
 export const registerProductRoutes = (router) => {
     // Products con soporte de paginación y búsqueda server-side
@@ -43,8 +55,9 @@ export const registerProductRoutes = (router) => {
             else query += ' ORDER BY created_at DESC';
 
             if (isPaginated) {
-                const numLimit = Math.max(1, parseInt(limit, 10) || 50);
-                const numPage = Math.max(1, parseInt(page, 10) || 1);
+                const parsedLimit = Number.parseInt(limit, 10);
+                const numLimit = Number.isFinite(parsedLimit) ? Math.min(500, Math.max(1, parsedLimit)) : 50;
+                const numPage = Math.max(1, Number.parseInt(page, 10) || 1);
                 const offset = (numPage - 1) * numLimit;
 
                 query += ' LIMIT ? OFFSET ?';
@@ -71,13 +84,29 @@ export const registerProductRoutes = (router) => {
     });
 
     router.post('/products', requirePermission('products', 'create'), async (req, res) => {
-        const { id, sku, description, category, price, stockUnits, stockPounds, stockBaskets } = req.body;
+        const { id, sku, description, category, price, stockUnits, stockPounds, stockBaskets } = req.body || {};
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id || null;
+
+        const numPrice = price !== undefined && price !== null && price !== '' ? Number(price) : 0;
+        const numUnits = stockUnits !== undefined && stockUnits !== null && stockUnits !== '' ? Number(stockUnits) : 0;
+        const numPounds = stockPounds !== undefined && stockPounds !== null && stockPounds !== '' ? Number(stockPounds) : 0;
+        const numBaskets = stockBaskets !== undefined && stockBaskets !== null && stockBaskets !== '' ? Number(stockBaskets) : 0;
+
+        if (![numPrice, numUnits, numPounds, numBaskets].every(Number.isFinite) || numPrice < 0 || numUnits < 0 || numPounds < 0 || numBaskets < 0) {
+            return res.status(400).json({ error: 'El precio y las existencias iniciales deben ser valores numéricos finitos y no negativos.' });
+        }
+        if (!Number.isInteger(numUnits) || !Number.isInteger(numBaskets)) {
+            return res.status(400).json({ error: 'Las unidades y cestas iniciales deben ser números enteros.' });
+        }
+
+        const effectiveId = id || randomUUID();
+        const cleanSku = String(sku || '').trim();
+
         try {
             await pool.query(
                 'INSERT INTO products (id, sku, description, category, price, stockUnits, stockPounds, stockBaskets) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                [id, sku || '', description || '', category || '', price || 0, stockUnits || 0, stockPounds || 0, stockBaskets || 0]
+                [effectiveId, cleanSku, description || '', category || '', numPrice, numUnits, numPounds, numBaskets]
             );
 
             await logSystemEvent({
@@ -85,27 +114,144 @@ export const registerProductRoutes = (router) => {
                 username: actor,
                 action: 'CREATE_PRODUCT',
                 module: 'products',
-                details: `Creación de producto '${sku}' (${description || ''})`
+                details: `Creación de producto '${cleanSku}' (${description || ''})`
             });
 
-            res.json({ success: true });
+            res.json({ success: true, id: effectiveId });
         } catch (error) {
             if (error.code === 'ER_DUP_ENTRY' || error.errno === 1062) {
-                return res.status(409).json({ error: `El código SKU "${sku}" ya existe en el catálogo.` });
+                return res.status(409).json({ error: `El código SKU "${cleanSku}" ya existe en el catálogo.` });
             }
             sendApiError(res, error, 'Error al crear producto');
         }
     });
 
-    router.put('/products/:id', requirePermission('products', 'edit'), async (req, res) => {
-        const { id } = req.params;
-        const { sku, description, category, price } = req.body;
+    // Bulk Import / Price Update from Excel (registrado ANTES de /products/:id)
+    router.post('/products/bulk-sync', requirePermission('products', 'edit'), async (req, res) => {
+        const { items, createIfNotExists = true } = req.body || {};
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id || null;
+
+        if (!Array.isArray(items) || items.length === 0) {
+            return res.status(400).json({ error: 'No se enviaron productos para procesar.' });
+        }
+
+        if (createIfNotExists && req.user?.role !== 'admin' && !hasModulePermission(req.user?.permissions, 'products', 'create')) {
+            return res.status(403).json({
+                error: "Acceso denegado. No tienes permiso 'create' en el módulo 'products' para crear productos nuevos en sincronización masiva."
+            });
+        }
+
+        for (const item of items) {
+            if (item?.price !== undefined && item?.price !== null && item?.price !== '') {
+                const p = Number(item.price);
+                if (!Number.isFinite(p) || p < 0) {
+                    return res.status(400).json({ error: `Precio inválido para SKU '${item?.sku || ''}': debe ser un número finito no negativo.` });
+                }
+            }
+        }
+
+        let connection;
+        let txStarted = false;
         try {
+            connection = await pool.getConnection();
+            await connection.beginTransaction();
+            txStarted = true;
+
+            const [existingProducts] = await connection.query('SELECT id, sku, description, price, category FROM products FOR UPDATE');
+            const dbMap = new Map(existingProducts.map(p => [String(p.sku).trim(), p]));
+
+            let createdCount = 0;
+            let updatedCount = 0;
+
+            for (const item of items) {
+                const sku = String(item?.sku || '').trim();
+                if (!sku) continue;
+
+                const price = Number(item.price) || 0;
+                const desc = item.description ? String(item.description).trim() : '';
+                const cat = item.category ? String(item.category).trim() : 'Preparados';
+
+                if (dbMap.has(sku)) {
+                    const existing = dbMap.get(sku);
+                    if (price > 0 || desc) {
+                        await connection.query(
+                            'UPDATE products SET price = COALESCE(NULLIF(?, 0), price), description = COALESCE(NULLIF(?, ""), description) WHERE id = ?',
+                            [price, desc, existing.id]
+                        );
+                        if (price > 0) existing.price = price;
+                        if (desc) existing.description = desc;
+                        updatedCount++;
+                    }
+                } else if (createIfNotExists) {
+                    const newId = randomUUID();
+                    const finalDesc = desc || `Producto ${sku}`;
+                    await connection.query(
+                        'INSERT INTO products (id, sku, description, category, price, stockUnits, stockPounds, stockBaskets) VALUES (?, ?, ?, ?, ?, 0, 0, 0)',
+                        [newId, sku, finalDesc, cat, price]
+                    );
+                    dbMap.set(sku, { id: newId, sku, description: finalDesc, category: cat, price });
+                    createdCount++;
+                }
+            }
+
+            await logSystemEvent({
+                userId: actorId,
+                username: actor,
+                action: 'BULK_SYNC_PRODUCTS',
+                module: 'products',
+                details: `Sincronización masiva vía Excel: ${updatedCount} productos actualizados, ${createdCount} productos creados.`,
+                connection
+            });
+
+            await connection.commit();
+            txStarted = false;
+
+            res.json({
+                success: true,
+                createdCount,
+                updatedCount,
+                totalProcessed: items.length
+            });
+        } catch (error) {
+            if (connection && txStarted) {
+                try { await connection.rollback(); } catch {}
+            }
+            if (error.code === 'ER_DUP_ENTRY' || error.errno === 1062) {
+                return res.status(409).json({ error: 'Conflicto por código SKU duplicado durante la sincronización masiva.' });
+            }
+            sendApiError(res, error);
+        } finally {
+            if (connection) connection.release();
+        }
+    });
+
+    router.put('/products/:id', requirePermission('products', 'edit'), async (req, res) => {
+        const { id } = req.params;
+        const { sku, description, category, price } = req.body || {};
+        const actor = req.user?.username || 'Sistema';
+        const actorId = req.user?.id || null;
+
+        const numPrice = price !== undefined && price !== null && price !== '' ? Number(price) : 0;
+        if (!Number.isFinite(numPrice) || numPrice < 0) {
+            return res.status(400).json({ error: 'El precio del producto debe ser un valor numérico finito y no negativo.' });
+        }
+
+        let connection;
+        let txStarted = false;
+        try {
+            ({ connection, txStarted } = await acquireTransaction());
+
             if (req.body?.baseVersion || req.headers?.['x-base-version']) {
-                const [existingRows] = await pool.query('SELECT * FROM products WHERE id = ?', [id]);
-                if (existingRows.length > 0 && checkEntityVersionConflict(req, existingRows[0])) {
+                const [existingRows] = await connection.query('SELECT * FROM products WHERE id = ? FOR UPDATE', [id]);
+                if (existingRows.length === 0) {
+                    await connection.rollback();
+                    txStarted = false;
+                    return res.status(404).json({ error: 'Producto no encontrado.' });
+                }
+                if (checkEntityVersionConflict(req, existingRows[0])) {
+                    await connection.rollback();
+                    txStarted = false;
                     return res.status(409).json({
                         error: 'El producto fue modificado en el servidor mientras trabajabas sin conexión.',
                         code: 'VERSION_CONFLICT',
@@ -116,25 +262,40 @@ export const registerProductRoutes = (router) => {
 
             // Las existencias físicas (stockUnits, stockPounds, stockBaskets) no pueden modificarse aquí.
             // Se gestionan exclusivamente por /api/movements y /api/inventory-adjustments auditados.
-            await pool.query(
+            const [updateResult] = await connection.query(
                 'UPDATE products SET sku=?, description=?, category=?, price=? WHERE id=?',
-                [sku, description, category, price, id]
+                [sku, description, category, numPrice, id]
             );
+
+            if (!updateResult || Number(updateResult.affectedRows) === 0) {
+                await connection.rollback();
+                txStarted = false;
+                return res.status(404).json({ error: 'Producto no encontrado.' });
+            }
 
             await logSystemEvent({
                 userId: actorId,
                 username: actor,
                 action: 'UPDATE_PRODUCT',
                 module: 'products',
-                details: `Actualización de metadatos de producto ID ${id} (SKU: ${sku})`
+                details: `Actualización de metadatos de producto ID ${id} (SKU: ${sku})`,
+                connection
             });
+
+            await connection.commit();
+            txStarted = false;
 
             res.json({ success: true });
         } catch (error) {
+            if (connection && txStarted) {
+                try { await connection.rollback(); } catch {}
+            }
             if (error.code === 'ER_DUP_ENTRY' || error.errno === 1062) {
                 return res.status(409).json({ error: `El código SKU "${sku}" ya está asignado a otro producto.` });
             }
             sendApiError(res, error, 'Error al actualizar producto');
+        } finally {
+            if (connection) connection.release();
         }
     });
 
@@ -168,7 +329,7 @@ export const registerProductRoutes = (router) => {
     });
 
     router.post('/inventory-adjustments', requirePermission('inventory-count', 'create'), async (req, res) => {
-        const { productId, stockUnits, stockPounds, stockBaskets, reason } = req.body;
+        const { productId, stockUnits, stockPounds, stockBaskets, reason, date } = req.body || {};
         const countedUnits = Number(stockUnits);
         const countedPounds = Number(stockPounds);
         const countedBaskets = Number(stockBaskets);
@@ -185,9 +346,28 @@ export const registerProductRoutes = (router) => {
             return res.status(400).json({ error: 'Las existencias deben ser valores numéricos válidos y no negativos.' });
         }
 
-        const connection = await pool.getConnection();
+        const effectiveDate = date !== undefined && date !== null && String(date).trim() !== ''
+            ? String(date).trim()
+            : new Date().toLocaleDateString('en-CA', { timeZone: 'America/El_Salvador' });
+        if (!isValidStrictDate(effectiveDate)) {
+            return res.status(400).json({ error: 'Formato de fecha de ajuste inválido. Use estrictamente YYYY-MM-DD.' });
+        }
+
+        let connection;
+        let txStarted = false;
         try {
+            connection = await pool.getConnection();
             await connection.beginTransaction();
+            txStarted = true;
+
+            // Verificar bloqueo de cortes cerrados para la fecha del ajuste físico
+            const lockError = await checkLockedCuts(connection, effectiveDate);
+            if (lockError) {
+                await connection.rollback();
+                txStarted = false;
+                return res.status(409).json({ error: lockError });
+            }
+
             const [products] = await connection.query(
                 'SELECT * FROM products WHERE id = ? FOR UPDATE',
                 [productId]
@@ -195,10 +375,23 @@ export const registerProductRoutes = (router) => {
 
             if (products.length === 0) {
                 await connection.rollback();
+                txStarted = false;
                 return res.status(404).json({ error: 'Producto no encontrado.' });
             }
 
             const product = products[0];
+
+            // Verificar conflicto de concurrencia optimista si proviene de conteo offline
+            if (checkEntityVersionConflict(req, product)) {
+                await connection.rollback();
+                txStarted = false;
+                return res.status(409).json({
+                    error: 'El stock del producto cambió en el servidor mientras realizabas el conteo sin conexión.',
+                    code: 'VERSION_CONFLICT',
+                    serverRecord: product
+                });
+            }
+
             const adjustmentId = randomUUID();
 
             await connection.query(
@@ -237,6 +430,7 @@ export const registerProductRoutes = (router) => {
             });
 
             await connection.commit();
+            txStarted = false;
 
             res.json({
                 success: true,
@@ -255,16 +449,20 @@ export const registerProductRoutes = (router) => {
                 }
             });
         } catch (error) {
-            await connection.rollback();
+            if (connection && txStarted) {
+                try { await connection.rollback(); } catch {}
+            }
             sendApiError(res, error);
         } finally {
-            connection.release();
+            if (connection) connection.release();
         }
     });
 
     router.get('/inventory-adjustments', requirePermission('inventory-count', 'view'), async (req, res) => {
         try {
             const productId = req.query.productId;
+            const parsedLimit = Number.parseInt(req.query.limit, 10);
+            const safeLimit = Number.isFinite(parsedLimit) ? Math.min(500, Math.max(1, parsedLimit)) : 100;
             const params = [];
             let query = `SELECT ia.*, p.sku, p.description
                 FROM inventory_adjustments ia
@@ -273,83 +471,12 @@ export const registerProductRoutes = (router) => {
                 query += ' WHERE ia.productId = ?';
                 params.push(productId);
             }
-            query += ' ORDER BY ia.created_at DESC LIMIT 100';
+            query += ' ORDER BY ia.created_at DESC LIMIT ?';
+            params.push(safeLimit);
             const [rows] = await pool.query(query, params);
             res.json(rows);
         } catch (error) {
             sendApiError(res, error);
-        }
-    });
-
-    // Bulk Import / Price Update from Excel
-    router.post('/products/bulk-sync', requirePermission('products', 'edit'), async (req, res) => {
-        const { items, createIfNotExists = true } = req.body;
-        const actor = req.user?.username || 'Sistema';
-        const actorId = req.user?.id || null;
-
-        if (!Array.isArray(items) || items.length === 0) {
-            return res.status(400).json({ error: 'No se enviaron productos para procesar.' });
-        }
-
-        const connection = await pool.getConnection();
-        try {
-            await connection.beginTransaction();
-
-            const [existingProducts] = await connection.query('SELECT id, sku, description, price, category FROM products FOR UPDATE');
-            const dbMap = new Map(existingProducts.map(p => [String(p.sku).trim(), p]));
-
-            let createdCount = 0;
-            let updatedCount = 0;
-
-            for (const item of items) {
-                const sku = String(item.sku || '').trim();
-                if (!sku) continue;
-
-                const price = Number(item.price) || 0;
-                const desc = item.description ? String(item.description).trim() : '';
-                const cat = item.category ? String(item.category).trim() : 'Preparados';
-
-                if (dbMap.has(sku)) {
-                    const existing = dbMap.get(sku);
-                    if (price > 0 || desc) {
-                        await connection.query(
-                            'UPDATE products SET price = COALESCE(NULLIF(?, 0), price), description = COALESCE(NULLIF(?, ""), description) WHERE id = ?',
-                            [price, desc, existing.id]
-                        );
-                        updatedCount++;
-                    }
-                } else if (createIfNotExists) {
-                    const newId = randomUUID();
-                    await connection.query(
-                        'INSERT INTO products (id, sku, description, category, price, stockUnits, stockPounds, stockBaskets) VALUES (?, ?, ?, ?, ?, 0, 0, 0)',
-                        [newId, sku, desc || `Producto ${sku}`, cat, price]
-                    );
-                    createdCount++;
-                }
-            }
-
-            await logSystemEvent({
-                userId: actorId,
-                username: actor,
-                action: 'BULK_SYNC_PRODUCTS',
-                module: 'products',
-                details: `Sincronización masiva vía Excel: ${updatedCount} productos actualizados, ${createdCount} productos creados.`,
-                connection
-            });
-
-            await connection.commit();
-
-            res.json({
-                success: true,
-                createdCount,
-                updatedCount,
-                totalProcessed: items.length
-            });
-        } catch (error) {
-            await connection.rollback();
-            sendApiError(res, error);
-        } finally {
-            connection.release();
         }
     });
 };

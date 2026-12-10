@@ -1,6 +1,6 @@
 import pool from '../db.js';
 import { requirePermission, requireAdmin } from '../middleware/permissions.js';
-import { formatSqlDateOnly, logSystemEvent, sendApiError } from '../utils/helpers.js';
+import { formatSqlDateOnly, isValidSettingsLogo, logSystemEvent, sendApiError } from '../utils/helpers.js';
 
 const toJsonString = (val, fallback) => {
     if (val === undefined || val === null) {
@@ -21,6 +21,25 @@ const formatSqlDateTime = (val) => {
         return d.toISOString().slice(0, 19).replace('T', ' ');
     }
     return str.slice(0, 19).replace('T', ' ');
+};
+
+const batchInsert = async (connection, tableName, columns, rows, { batchSize = 200, suffix = '' } = {}) => {
+    if (!Array.isArray(rows) || rows.length === 0) return;
+    const colList = columns.join(', ');
+    const singlePlaceholder = `(${columns.map(() => '?').join(', ')})`;
+
+    for (let i = 0; i < rows.length; i += batchSize) {
+        const chunk = rows.slice(i, i + batchSize);
+        const placeholders = chunk.map(() => singlePlaceholder).join(', ');
+        const flatParams = [];
+        for (const row of chunk) {
+            for (const val of row) {
+                flatParams.push(val);
+            }
+        }
+        const sql = `INSERT INTO ${tableName} (${colList}) VALUES ${placeholders}${suffix ? ` ${suffix}` : ''}`;
+        await connection.query(sql, flatParams);
+    }
 };
 
 export const registerSystemRoutes = (router) => {
@@ -133,29 +152,42 @@ export const registerSystemRoutes = (router) => {
             return res.status(400).json({ error: 'El archivo de respaldo no tiene una estructura válida.' });
         }
 
-        const connection = await pool.getConnection();
+        if (Array.isArray(tables.settings)) {
+            for (const st of tables.settings) {
+                if (!isValidSettingsLogo(st?.logo)) {
+                    return res.status(400).json({
+                        error: 'El archivo de respaldo contiene un logotipo con formato inválido. Solo se permiten imágenes PNG, JPEG o WEBP en Base64.'
+                    });
+                }
+            }
+        }
+
+        let connection;
+        let txStarted = false;
         try {
+            connection = await pool.getConnection();
             await connection.beginTransaction();
+            txStarted = true;
             await connection.query('SET FOREIGN_KEY_CHECKS = 0');
 
             if (Array.isArray(tables.categories)) {
                 await connection.query('DELETE FROM categories');
-                for (const c of tables.categories) {
-                    await connection.query(
-                        'INSERT INTO categories (id, name, unit_type) VALUES (?, ?, ?)',
-                        [c.id, c.name, c.unit_type || 'units']
-                    );
-                }
+                await batchInsert(
+                    connection,
+                    'categories',
+                    ['id', 'name', 'unit_type'],
+                    tables.categories.map(c => [c.id, c.name, c.unit_type || 'units'])
+                );
             }
 
             if (Array.isArray(tables.document_types)) {
                 await connection.query('DELETE FROM document_types');
-                for (const d of tables.document_types) {
-                    await connection.query(
-                        'INSERT INTO document_types (id, name) VALUES (?, ?)',
-                        [d.id, d.name]
-                    );
-                }
+                await batchInsert(
+                    connection,
+                    'document_types',
+                    ['id', 'name'],
+                    tables.document_types.map(d => [d.id, d.name])
+                );
             }
 
             await connection.query('DELETE FROM services');
@@ -164,63 +196,100 @@ export const registerSystemRoutes = (router) => {
             await connection.query('DELETE FROM inventory_adjustments');
             await connection.query('DELETE FROM products');
 
-            for (const p of tables.products) {
-                await connection.query(
-                    'INSERT INTO products (id, sku, description, category, price, stockUnits, stockPounds, stockBaskets) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                    [p.id, p.sku, p.description || '', p.category || '', p.price || 0, p.stockUnits || 0, p.stockPounds || 0, p.stockBaskets || 0]
+            await batchInsert(
+                connection,
+                'products',
+                ['id', 'sku', 'description', 'category', 'price', 'stockUnits', 'stockPounds', 'stockBaskets'],
+                tables.products.map(p => [p.id, p.sku, p.description || '', p.category || '', p.price || 0, p.stockUnits || 0, p.stockPounds || 0, p.stockBaskets || 0])
+            );
+
+            if (Array.isArray(tables.movements) && tables.movements.length > 0) {
+                await batchInsert(
+                    connection,
+                    'movements',
+                    ['id', 'type', 'equipment', 'carrier', 'seal', 'refType', 'refNumber', 'date', 'timeStart', 'timeEnd', 'auditUser'],
+                    tables.movements.map(m => [
+                        m.id,
+                        m.type,
+                        m.equipment || '',
+                        m.carrier || '',
+                        m.seal || '',
+                        m.refType || '',
+                        m.refNumber || '',
+                        formatSqlDateOnly(m.date),
+                        m.timeStart || null,
+                        m.timeEnd || null,
+                        m.auditUser || actor
+                    ])
                 );
             }
 
-            if (Array.isArray(tables.movements)) {
-                for (const m of tables.movements) {
-                    const cleanDate = formatSqlDateOnly(m.date);
-                    await connection.query(
-                        'INSERT INTO movements (id, type, equipment, carrier, seal, refType, refNumber, date, timeStart, timeEnd, auditUser) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                        [m.id, m.type, m.equipment || '', m.carrier || '', m.seal || '', m.refType || '', m.refNumber || '', cleanDate, m.timeStart || null, m.timeEnd || null, m.auditUser || actor]
-                    );
-                }
+            if (Array.isArray(tables.movement_items) && tables.movement_items.length > 0) {
+                await batchInsert(
+                    connection,
+                    'movement_items',
+                    ['movementId', 'productId', 'temperature', 'qtyUnits', 'qtyPounds', 'qtyBaskets'],
+                    tables.movement_items.map(mi => [
+                        mi.movementId,
+                        mi.productId,
+                        mi.temperature ?? null,
+                        mi.qtyUnits || 0,
+                        mi.qtyPounds || 0,
+                        mi.qtyBaskets || 0
+                    ])
+                );
             }
 
-            if (Array.isArray(tables.movement_items)) {
-                for (const mi of tables.movement_items) {
-                    await connection.query(
-                        'INSERT INTO movement_items (movementId, productId, temperature, qtyUnits, qtyPounds, qtyBaskets) VALUES (?, ?, ?, ?, ?, ?)',
-                        [mi.movementId, mi.productId, mi.temperature ?? null, mi.qtyUnits || 0, mi.qtyPounds || 0, mi.qtyBaskets || 0]
-                    );
-                }
+            if (Array.isArray(tables.services) && tables.services.length > 0) {
+                await batchInsert(
+                    connection,
+                    'services',
+                    ['movementId', 'description', 'quantity', 'unitPrice', 'value'],
+                    tables.services.map(s => [
+                        s.movementId,
+                        s.description || '',
+                        s.quantity ?? 1,
+                        s.unitPrice ?? (s.value || 0),
+                        s.value || 0
+                    ])
+                );
             }
 
-            if (Array.isArray(tables.services)) {
-                for (const s of tables.services) {
-                    await connection.query(
-                        'INSERT INTO services (movementId, description, quantity, unitPrice, value) VALUES (?, ?, ?, ?, ?)',
-                        [s.movementId, s.description || '', s.quantity ?? 1, s.unitPrice ?? (s.value || 0), s.value || 0]
-                    );
-                }
-            }
-
-            if (Array.isArray(tables.inventory_adjustments)) {
-                for (const ia of tables.inventory_adjustments) {
-                    await connection.query(
-                        'INSERT INTO inventory_adjustments (id, productId, previousUnits, previousPounds, previousBaskets, countedUnits, countedPounds, countedBaskets, reason, auditUser) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                        [ia.id, ia.productId, ia.previousUnits || 0, ia.previousPounds || 0, ia.previousBaskets || 0, ia.countedUnits || 0, ia.countedPounds || 0, ia.countedBaskets || 0, ia.reason || 'Restauración de respaldo', ia.auditUser || actor]
-                    );
-                }
+            if (Array.isArray(tables.inventory_adjustments) && tables.inventory_adjustments.length > 0) {
+                await batchInsert(
+                    connection,
+                    'inventory_adjustments',
+                    ['id', 'productId', 'previousUnits', 'previousPounds', 'previousBaskets', 'countedUnits', 'countedPounds', 'countedBaskets', 'reason', 'auditUser'],
+                    tables.inventory_adjustments.map(ia => [
+                        ia.id,
+                        ia.productId,
+                        ia.previousUnits || 0,
+                        ia.previousPounds || 0,
+                        ia.previousBaskets || 0,
+                        ia.countedUnits || 0,
+                        ia.countedPounds || 0,
+                        ia.countedBaskets || 0,
+                        ia.reason || 'Restauración de respaldo',
+                        ia.auditUser || actor
+                    ])
+                );
             }
 
             if (Array.isArray(tables.daily_cuts)) {
                 await connection.query('DELETE FROM daily_cuts');
-                for (const dc of tables.daily_cuts) {
-                    const startD = formatSqlDateOnly(dc.startDate);
-                    const endD = formatSqlDateOnly(dc.endDate);
-                    await connection.query(
-                        `INSERT INTO daily_cuts (
-                            id, title, clientName, startDate, endDate, status, isLocked,
-                            congeladosData, preparadosData, servicesData, totalsData, created_by,
-                            sipe_sale_id, dte_codigo_generacion, dte_numero_control,
-                            dte_sello_recepcion, dte_status, dte_emitted_at, dte_payload
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                        [
+                await batchInsert(
+                    connection,
+                    'daily_cuts',
+                    [
+                        'id', 'title', 'clientName', 'startDate', 'endDate', 'status', 'isLocked',
+                        'congeladosData', 'preparadosData', 'servicesData', 'totalsData', 'created_by',
+                        'sipe_sale_id', 'dte_codigo_generacion', 'dte_numero_control',
+                        'dte_sello_recepcion', 'dte_status', 'dte_emitted_at', 'dte_payload'
+                    ],
+                    tables.daily_cuts.map(dc => {
+                        const startD = formatSqlDateOnly(dc.startDate);
+                        const endD = formatSqlDateOnly(dc.endDate);
+                        return [
                             dc.id,
                             dc.title || `Corte ${startD || ''} al ${endD || ''}`,
                             dc.clientName || 'Avícola Salvadoreña S.A. DE C.V.',
@@ -240,24 +309,27 @@ export const registerSystemRoutes = (router) => {
                             dc.dte_status ?? dc.dteStatus ?? 'UNBILLED',
                             formatSqlDateTime(dc.dte_emitted_at ?? dc.dteEmittedAt),
                             toJsonString(dc.dte_payload ?? dc.dtePayload ?? null, null)
-                        ]
-                    );
-                }
+                        ];
+                    }),
+                    { batchSize: 50 }
+                );
             }
 
             if (Array.isArray(tables.insurance_cuts)) {
                 await connection.query('DELETE FROM insurance_cuts');
-                for (const ic of tables.insurance_cuts) {
-                    const startD = formatSqlDateOnly(ic.startDate);
-                    const cutoffD = formatSqlDateOnly(ic.cutoffDate);
-                    await connection.query(
-                        `INSERT INTO insurance_cuts (
-                            id, title, customerName, warehouseName, startDate, cutoffDate,
-                            premiumRate, isLocked, rowsData, totalsData, created_by,
-                            sipe_sale_id, dte_codigo_generacion, dte_numero_control,
-                            dte_sello_recepcion, dte_status, dte_emitted_at, dte_payload
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                        [
+                await batchInsert(
+                    connection,
+                    'insurance_cuts',
+                    [
+                        'id', 'title', 'customerName', 'warehouseName', 'startDate', 'cutoffDate',
+                        'premiumRate', 'isLocked', 'rowsData', 'totalsData', 'created_by',
+                        'sipe_sale_id', 'dte_codigo_generacion', 'dte_numero_control',
+                        'dte_sello_recepcion', 'dte_status', 'dte_emitted_at', 'dte_payload'
+                    ],
+                    tables.insurance_cuts.map(ic => {
+                        const startD = formatSqlDateOnly(ic.startDate);
+                        const cutoffD = formatSqlDateOnly(ic.cutoffDate);
+                        return [
                             ic.id,
                             ic.title || `Corte de Seguro al ${cutoffD || ''}`,
                             ic.customerName || 'AVICOLA SALVADOREÑA S.A. DE C.V.',
@@ -276,31 +348,44 @@ export const registerSystemRoutes = (router) => {
                             ic.dte_status ?? ic.dteStatus ?? 'UNBILLED',
                             formatSqlDateTime(ic.dte_emitted_at ?? ic.dteEmittedAt),
                             toJsonString(ic.dte_payload ?? ic.dtePayload ?? null, null)
-                        ]
-                    );
-                }
+                        ];
+                    }),
+                    { batchSize: 50 }
+                );
             }
 
-            if (Array.isArray(tables.settings)) {
-                for (const st of tables.settings) {
-                    await connection.query(
-                        `INSERT INTO settings (id, name, logo) VALUES (?, ?, ?)
-                         ON DUPLICATE KEY UPDATE name = VALUES(name), logo = VALUES(logo)`,
-                        [st.id || 1, st.name || 'Inventario Pro', st.logo ?? null]
-                    );
-                }
+            if (Array.isArray(tables.settings) && tables.settings.length > 0) {
+                await batchInsert(
+                    connection,
+                    'settings',
+                    ['id', 'name', 'logo'],
+                    tables.settings.map(st => [
+                        st.id || 1,
+                        st.name || 'Inventario Pro',
+                        (st.logo === undefined || st.logo === null || st.logo === '') ? null : String(st.logo).trim()
+                    ]),
+                    { suffix: 'ON DUPLICATE KEY UPDATE name = VALUES(name), logo = VALUES(logo)' }
+                );
             }
 
             if (Array.isArray(tables.system_config)) {
-                for (const sc of tables.system_config) {
-                    if (!sc?.config_key) continue;
-                    await connection.query(
-                        `INSERT INTO system_config (config_key, config_value, updated_by) VALUES (?, ?, ?)
-                         ON DUPLICATE KEY UPDATE config_value = VALUES(config_value), updated_by = VALUES(updated_by)`,
-                        [sc.config_key, toJsonString(sc.config_value, {}), sc.updated_by || actor]
-                    );
-                }
+                const validConfigs = tables.system_config.filter(sc => Boolean(sc?.config_key));
+                await batchInsert(
+                    connection,
+                    'system_config',
+                    ['config_key', 'config_value', 'updated_by'],
+                    validConfigs.map(sc => [sc.config_key, toJsonString(sc.config_value, {}), sc.updated_by || actor]),
+                    { suffix: 'ON DUPLICATE KEY UPDATE config_value = VALUES(config_value), updated_by = VALUES(updated_by)' }
+                );
             }
+
+            // Registrar timestamp de restauración para invalidar cursores de /sync/changes en clientes
+            await connection.query(
+                `INSERT INTO system_config (config_key, config_value, updated_by)
+                 VALUES ('last_restore_at', ?, ?)
+                 ON DUPLICATE KEY UPDATE config_value = VALUES(config_value), updated_by = VALUES(updated_by)`,
+                [JSON.stringify({ restoredAt: new Date().toISOString(), restoredBy: actor }), actor]
+            );
 
             await connection.query('SET FOREIGN_KEY_CHECKS = 1');
 
@@ -314,16 +399,21 @@ export const registerSystemRoutes = (router) => {
             });
 
             await connection.commit();
+            txStarted = false;
             res.json({
                 success: true,
                 message: `Respaldo restaurado exitosamente (${tables.products.length} productos, ${(tables.movements || []).length} movimientos).`
             });
         } catch (error) {
-            try { await connection.query('SET FOREIGN_KEY_CHECKS = 1'); } catch {}
-            await connection.rollback();
+            if (connection) {
+                try { await connection.query('SET FOREIGN_KEY_CHECKS = 1'); } catch {}
+                if (txStarted) {
+                    try { await connection.rollback(); } catch {}
+                }
+            }
             sendApiError(res, error, 'Error al restaurar el respaldo de base de datos');
         } finally {
-            connection.release();
+            if (connection) connection.release();
         }
     });
 };

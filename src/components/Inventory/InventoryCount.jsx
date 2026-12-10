@@ -26,6 +26,19 @@ const toStock = (product) => ({
   stockBaskets: Number(product?.stockBaskets || 0)
 });
 
+const formatAdjustmentTimestamp = (rawTs) => {
+  if (!rawTs) return '—';
+  const datePart = formatTimestampLocal(rawTs);
+  const parsed = rawTs instanceof Date
+    ? rawTs
+    : new Date(String(rawTs).includes('T') ? rawTs : String(rawTs).replace(' ', 'T'));
+  if (Number.isNaN(parsed.getTime())) {
+    return datePart || '—';
+  }
+  const timePart = parsed.toLocaleTimeString('es-SV', { hour: '2-digit', minute: '2-digit' });
+  return datePart ? `${datePart} ${timePart}` : timePart;
+};
+
 const InventoryCount = () => {
   const { products, currentUser, adjustProductStock, fetchInventoryAdjustments, canCreate, canEdit } = useInventory();
   const [query, setQuery] = useState('');
@@ -115,12 +128,30 @@ const InventoryCount = () => {
       return;
     }
 
-    setSelectedProduct(result.product);
-    setCounted(toStock(result.product));
+    if (result.product) {
+      setSelectedProduct(result.product);
+      setCounted(toStock(result.product));
+    }
     setReason('');
-    setLastAdjustment(result.adjustment);
-    toast.success('Inventario actualizado y auditado');
-    loadAdjustments(onlySelectedProduct && result.product ? result.product.id : null);
+    setLastAdjustment(result.adjustment || null);
+    toast.success(
+      result.offlineQueued
+        ? 'Ajuste físico guardado localmente (pendiente de sincronizar)'
+        : 'Inventario actualizado y auditado'
+    );
+    if (result.offlineQueued && result.adjustment) {
+      const localEntry = {
+        ...result.adjustment,
+        sku: result.product?.sku || selectedProduct?.sku,
+        description: result.product?.description || selectedProduct?.description
+      };
+      setAdjustments((prev) => [
+        localEntry,
+        ...prev.filter((item) => String(item.id) !== String(localEntry.id))
+      ]);
+    } else {
+      loadAdjustments(onlySelectedProduct && result.product ? result.product.id : null);
+    }
   };
 
   const difference = (value, decimals = 0) => {
@@ -309,7 +340,9 @@ const InventoryCount = () => {
             <div>
               <strong>Ajuste registrado correctamente</strong>
               <div style={{ color: 'var(--color-text-light)', fontSize: '0.85rem', marginTop: '0.2rem' }}>
-                ID {lastAdjustment.id} · {lastAdjustment.reason}
+                ID {lastAdjustment.id || 'Pendiente'}
+                {lastAdjustment.offlinePending ? ' · Pendiente de sincronizar' : ''}
+                {lastAdjustment.reason ? ` · ${lastAdjustment.reason}` : ''}
               </div>
             </div>
           </div>
@@ -403,13 +436,11 @@ const InventoryCount = () => {
                   </td>
                 </tr>
               ) : (
-                adjustments.map((adj) => {
+                adjustments.map((adj, idx) => {
                   const diffU = Number(adj.countedUnits || 0) - Number(adj.previousUnits || 0);
                   const diffP = Number(adj.countedPounds || 0) - Number(adj.previousPounds || 0);
                   const diffB = Number(adj.countedBaskets || 0) - Number(adj.previousBaskets || 0);
-                  const createdStr = adj.created_at
-                    ? `${formatTimestampLocal(adj.created_at)} ${new Date(String(adj.created_at).includes('T') ? adj.created_at : String(adj.created_at).replace(' ', 'T')).toLocaleTimeString('es-SV', { hour: '2-digit', minute: '2-digit' })}`
-                    : '—';
+                  const createdStr = formatAdjustmentTimestamp(adj.created_at);
 
                   const renderDeltaCell = (prev, curr, delta, decimals = 0) => (
                     <div style={{ fontSize: '0.78rem', fontVariantNumeric: 'tabular-nums' }}>
@@ -437,7 +468,7 @@ const InventoryCount = () => {
                   );
 
                   return (
-                    <tr key={adj.id}>
+                    <tr key={adj.id || `adj-${idx}`}>
                       <td style={{ whiteSpace: 'nowrap', fontSize: '0.78rem' }}>{createdStr}</td>
                       <td>
                         <div style={{ fontWeight: 700, fontSize: '0.76rem', color: 'var(--color-primary)', fontFamily: 'monospace' }}>

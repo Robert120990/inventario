@@ -35,6 +35,10 @@ export const buildSummary2WordHtml = ({
   reportIva = 0,
   reportGrandTotal = 0
 } = {}) => {
+  const ratePounds = Number(CONTRACT_INFO.defaultStorageRatePounds ?? 0.001);
+  const rateBaskets = Number(CONTRACT_INFO.defaultStorageRateBaskets ?? 0.038);
+  const ivaPercent = Math.round(Number(CONTRACT_INFO.ivaRate ?? 0.13) * 100);
+
   const title = activeCut
     ? activeCut.title
     : `Resumen Diario ${formatDate(startDate)} al ${formatDate(endDate)}`;
@@ -70,7 +74,7 @@ export const buildSummary2WordHtml = ({
     </div>`;
 
   if (showCongelados && congeladosRows.length > 0) {
-    html += `<h2>1. ALMACENAMIENTO PRODUCTO CONGELADO (-18°C) - Tarifa: $0.001 / libra / día</h2>
+    html += `<h2>1. ALMACENAMIENTO PRODUCTO CONGELADO (-18°C) - Tarifa: $${formatPrice(ratePounds)} / libra / día</h2>
       <table>
         <thead>
           <tr><th>FECHA</th><th>DESCRIPCION</th><th>INV-INICIAL</th><th>ENTRADAS</th><th>SALIDAS</th><th>TOTAL LBS</th><th>PRECIO</th><th>TOTAL $</th></tr>
@@ -102,7 +106,7 @@ export const buildSummary2WordHtml = ({
   }
 
   if (showPreparados && preparadosRows.length > 0) {
-    html += `<h2>2. ALMACENAMIENTO PRODUCTOS PREPARADOS - Tarifa: $0.038 / cesta / día</h2>
+    html += `<h2>2. ALMACENAMIENTO PRODUCTOS PREPARADOS - Tarifa: $${formatPrice(rateBaskets)} / cesta / día</h2>
       <table>
         <thead>
           <tr><th>FECHA</th><th>DESCRIPCION</th><th>INV CESTAS</th><th>ENTRADAS</th><th>SALIDAS</th><th>TOTAL CESTAS</th><th>PRECIO</th><th>TOTAL $</th></tr>
@@ -165,7 +169,7 @@ export const buildSummary2WordHtml = ({
       ${showPreparados ? `<p>Almacenamiento Preparados: $${formatCurrency(prepTotals.totalMonto)}</p>` : ''}
       <p>Servicios Extra-ordinarios: $${formatCurrency(totalServicios)}</p>
       <p>Sub Total: $${formatCurrency(reportSubtotal)}</p>
-      <p>IVA (13%): $${formatCurrency(reportIva)}</p>
+      <p>IVA (${ivaPercent}%): $${formatCurrency(reportIva)}</p>
       <p class="main-total">TOTAL GENERAL: $${formatCurrency(reportGrandTotal)}</p>
     </div>
     </body></html>`;
@@ -186,7 +190,7 @@ export const exportSummary2Word = (params) => {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
 
 /**
@@ -217,6 +221,10 @@ export const exportSummary2PDF = async ({
   ]);
   const doc = new jsPDF('p', 'mm', 'letter');
 
+  const ratePounds = Number(CONTRACT_INFO.defaultStorageRatePounds ?? 0.001);
+  const rateBaskets = Number(CONTRACT_INFO.defaultStorageRateBaskets ?? 0.038);
+  const ivaPercent = Math.round(Number(CONTRACT_INFO.ivaRate ?? 0.13) * 100);
+
   doc.setFontSize(11);
   doc.setFont(undefined, 'bold');
   doc.text(CONTRACT_INFO.contractorName, 14, 15);
@@ -226,21 +234,23 @@ export const exportSummary2PDF = async ({
   doc.text(`Cliente: ${clientName}`, 14, 25);
   doc.text(`Período de Facturación: ${formatDate(startDate)} al ${formatDate(endDate)} (${daysCount} días)`, 14, 30);
 
+  let dividerY = 33.5;
   if (activeCut) {
     doc.setFont(undefined, 'bold');
     doc.text(`[Corte Congelado: ${activeCut.title}]`, 14, 35);
     doc.setFont(undefined, 'normal');
+    dividerY = 38.5;
   }
 
   doc.setLineWidth(0.5);
-  doc.line(14, 37, 200, 37);
+  doc.line(14, dividerY, 200, dividerY);
 
-  let currentY = 42;
+  let currentY = dividerY + 5;
 
   if (showCongelados && congeladosRows.length > 0) {
     doc.setFontSize(9);
     doc.setFont(undefined, 'bold');
-    doc.text('1. ALMACENAMIENTO PRODUCTO CONGELADO (-18°C) - Tarifa: $0.001 / libra / día', 14, currentY);
+    doc.text(`1. ALMACENAMIENTO PRODUCTO CONGELADO (-18°C) - Tarifa: $${formatPrice(ratePounds)} / libra / día`, 14, currentY);
 
     const congBody = congeladosRows.map(r => [
       formatDate(r.fecha),
@@ -280,7 +290,7 @@ export const exportSummary2PDF = async ({
 
     doc.setFontSize(9);
     doc.setFont(undefined, 'bold');
-    doc.text('2. ALMACENAMIENTO PRODUCTOS PREPARADOS - Tarifa: $0.038 / cesta / día', 14, currentY);
+    doc.text(`2. ALMACENAMIENTO PRODUCTOS PREPARADOS - Tarifa: $${formatPrice(rateBaskets)} / cesta / día`, 14, currentY);
 
     const prepBody = preparadosRows.map(r => [
       formatDate(r.fecha),
@@ -347,13 +357,22 @@ export const exportSummary2PDF = async ({
 
   doc.setFontSize(8.5);
   doc.setFont(undefined, 'normal');
-  if (showCongelados) doc.text(`Almacenamiento Congelados: $${formatCurrency(congTotals.totalMonto)}`, 130, currentY);
-  if (showPreparados) doc.text(`Almacenamiento Preparados: $${formatCurrency(prepTotals.totalMonto)}`, 130, currentY + 4);
-  doc.text(`Servicios Extra-ordinarios: $${formatCurrency(totalServicios)}`, 130, currentY + 8);
-  doc.text(`Sub Total: $${formatCurrency(reportSubtotal)}`, 130, currentY + 12);
-  doc.text(`IVA (13%): $${formatCurrency(reportIva)}`, 130, currentY + 16);
+  if (showCongelados) {
+    doc.text(`Almacenamiento Congelados: $${formatCurrency(congTotals.totalMonto)}`, 130, currentY);
+    currentY += 4.5;
+  }
+  if (showPreparados) {
+    doc.text(`Almacenamiento Preparados: $${formatCurrency(prepTotals.totalMonto)}`, 130, currentY);
+    currentY += 4.5;
+  }
+  doc.text(`Servicios Extra-ordinarios: $${formatCurrency(totalServicios)}`, 130, currentY);
+  currentY += 4.5;
+  doc.text(`Sub Total: $${formatCurrency(reportSubtotal)}`, 130, currentY);
+  currentY += 4.5;
+  doc.text(`IVA (${ivaPercent}%): $${formatCurrency(reportIva)}`, 130, currentY);
+  currentY += 5.5;
   doc.setFont(undefined, 'bold');
-  doc.text(`TOTAL GENERAL: $${formatCurrency(reportGrandTotal)}`, 130, currentY + 21);
+  doc.text(`TOTAL GENERAL: $${formatCurrency(reportGrandTotal)}`, 130, currentY);
 
   doc.save(`Cuadro_cliente_cuarto_frio_${startDate}_al_${endDate}.pdf`);
 };

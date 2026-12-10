@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useInventory } from '../../context/InventoryContext';
-import { Plus, Trash2, Home, Save, Image as ImageIcon, GitBranch, Calendar, Palette, Database } from 'lucide-react';
+import { Plus, Trash2, Home, Save, Image as ImageIcon, GitBranch, Calendar, Palette } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { formatDate } from '../../utils/formatUtils';
 import { WINDOWS_THEMES } from '../../config/themes';
@@ -8,33 +8,119 @@ import BackupRestore from './BackupRestore';
 import { confirmAction } from '../Common/ConfirmDialog';
 
 const Settings = () => {
-  const { categories, documentTypes, settings, categoryUnits, versions, addCategory, deleteCategory, addDocumentType, deleteDocumentType, updateSettings, updateCategoryUnit, addVersion, deleteVersion, theme, setTheme } = useInventory();
+  const {
+    categories,
+    documentTypes,
+    settings,
+    categoryUnits,
+    versions,
+    addCategory,
+    deleteCategory,
+    addDocumentType,
+    deleteDocumentType,
+    updateSettings,
+    updateCategoryUnit,
+    addVersion,
+    deleteVersion,
+    theme,
+    setTheme,
+    canEdit,
+    currentUser
+  } = useInventory();
+  const allowEdit = canEdit('settings');
+  const isSystemAdmin = String(currentUser?.role || '').toLowerCase() === 'admin';
   const [newCat, setNewCat] = useState('');
   const [newDocType, setNewDocType] = useState('');
-  const [systemName, setSystemName] = useState(settings.name);
-  const [systemLogo, setSystemLogo] = useState(settings.logo);
+  const [systemName, setSystemName] = useState(settings?.name || '');
+  const [systemLogo, setSystemLogo] = useState(settings?.logo || null);
   const [versionDescription, setVersionDescription] = useState('');
 
-  const handleAddCat = (e) => {
+  useEffect(() => {
+    setSystemName(settings?.name || '');
+    setSystemLogo(settings?.logo || null);
+  }, [settings?.name, settings?.logo]);
+
+  const handleAddCat = async (e) => {
     e.preventDefault();
+    if (!allowEdit) return;
     if (newCat.trim()) {
-      addCategory(newCat.trim());
-      setNewCat('');
-      toast.success('Categoría agregada');
+      try {
+        const res = await addCategory(newCat.trim());
+        if (res === undefined || res?.success) {
+          setNewCat('');
+          toast.success('Categoría agregada');
+        } else {
+          toast.error(res?.message || 'Error al agregar categoría');
+        }
+      } catch {
+        toast.error('Error al agregar categoría');
+      }
     }
   };
 
-  const handleAddDocType = (e) => {
+  const handleDeleteCategory = async (categoryName) => {
+    if (!allowEdit) return;
+    const confirmed = await confirmAction({
+      title: 'Eliminar categoría',
+      message: `¿Seguro que deseas eliminar la categoría "${categoryName}"?`,
+      confirmLabel: 'Eliminar',
+      variant: 'danger'
+    });
+    if (!confirmed) return;
+    try {
+      const res = await deleteCategory(categoryName);
+      if (res === undefined || res?.success) {
+        toast.success('Categoría eliminada');
+      } else {
+        toast.error(res?.message || 'Error al eliminar categoría');
+      }
+    } catch {
+      toast.error('Error al eliminar categoría');
+    }
+  };
+
+  const handleAddDocType = async (e) => {
     e.preventDefault();
+    if (!allowEdit) return;
     if (newDocType.trim()) {
-      addDocumentType(newDocType.trim());
-      setNewDocType('');
-      toast.success('Tipo de documento agregado');
+      try {
+        const res = await addDocumentType(newDocType.trim());
+        if (res === undefined || res?.success) {
+          setNewDocType('');
+          toast.success('Tipo de documento agregado');
+        } else {
+          toast.error(res?.message || 'Error al agregar tipo de documento');
+        }
+      } catch {
+        toast.error('Error al agregar tipo de documento');
+      }
+    }
+  };
+
+  const handleDeleteDocType = async (docTypeName) => {
+    if (!allowEdit) return;
+    const confirmed = await confirmAction({
+      title: 'Eliminar tipo de documento',
+      message: `¿Seguro que deseas eliminar el tipo de documento "${docTypeName}"?`,
+      confirmLabel: 'Eliminar',
+      variant: 'danger'
+    });
+    if (!confirmed) return;
+    try {
+      const res = await deleteDocumentType(docTypeName);
+      if (res === undefined || res?.success) {
+        toast.success('Tipo de documento eliminado');
+      } else {
+        toast.error(res?.message || 'Error al eliminar tipo de documento');
+      }
+    } catch {
+      toast.error('Error al eliminar tipo de documento');
     }
   };
 
   const handleLogoChange = (e) => {
-    const file = e.target.files[0];
+    if (!allowEdit) return;
+    const file = e.target.files?.[0];
     if (file) {
       const reader = new FileReader();
       reader.onloadend = () => {
@@ -46,36 +132,49 @@ const Settings = () => {
 
   const handleSaveSettings = async (e) => {
     e.preventDefault();
+    if (!allowEdit) return;
     try {
-      await updateSettings({ name: systemName, logo: systemLogo });
-      toast.success('Configuración del sistema guardada');
-    } catch (error) {
+      const res = await updateSettings({ name: systemName, logo: systemLogo });
+      if (res === undefined || res?.success) {
+        toast.success('Configuración del sistema guardada');
+      } else {
+        toast.error(res?.message || 'Error al guardar la configuración');
+      }
+    } catch {
       toast.error('Error al guardar la configuración');
     }
   };
 
   const handleAddVersion = async (e) => {
     e.preventDefault();
-    if (!versionDescription.trim()) return;
+    if (!allowEdit || !versionDescription.trim()) return;
     const result = await addVersion(versionDescription.trim());
-    if (result.success) {
+    if (result?.success) {
       setVersionDescription('');
       toast.success('Versión registrada');
     } else {
-      toast.error('Error al registrar la versión');
+      toast.error(result?.message || 'Error al registrar la versión');
     }
   };
 
   const handleDeleteVersion = async (id) => {
+    if (!allowEdit) return;
     const confirmed = await confirmAction({
       title: 'Eliminar versión',
       message: '¿Seguro que deseas eliminar esta versión del log?',
       confirmLabel: 'Eliminar',
       variant: 'danger'
     });
-    if (confirmed) {
-      deleteVersion(id);
-      toast.success('Versión eliminada');
+    if (!confirmed) return;
+    try {
+      const res = await deleteVersion(id);
+      if (res === undefined || res?.success) {
+        toast.success('Versión eliminada');
+      } else {
+        toast.error(res?.message || 'Error al eliminar la versión');
+      }
+    } catch {
+      toast.error('Error al eliminar la versión');
     }
   };
 
@@ -99,6 +198,7 @@ const Settings = () => {
                 value={systemName} 
                 onChange={(e) => setSystemName(e.target.value)} 
                 placeholder="Nombre de tu empresa/sistema" 
+                disabled={!allowEdit}
                 required 
               />
               <p style={{ fontSize: '0.75rem', color: 'var(--color-text-light)', marginTop: '0.5rem' }}>
@@ -108,10 +208,11 @@ const Settings = () => {
 
             <div className="form-group">
               <label className="form-label">Logotipo</label>
-              <div style={{ display: 'flex', gap: '1.5rem', alignItems: 'center' }}>
+              <div style={{ display: 'flex', gap: '1.25rem', alignItems: 'center', flexWrap: 'wrap' }}>
                 <div style={{ 
                   width: '80px', 
                   height: '80px', 
+                  flexShrink: 0,
                   border: '2px dashed var(--color-border)', 
                   borderRadius: 'var(--radius)', 
                   display: 'flex', 
@@ -126,14 +227,15 @@ const Settings = () => {
                     <ImageIcon size={32} style={{ color: 'var(--color-text-light)' }} />
                   )}
                 </div>
-                <div style={{ flex: 1 }}>
+                <div style={{ flex: '1 1 180px', minWidth: 0 }}>
                   <input 
                     type="file" 
                     accept="image/*" 
+                    disabled={!allowEdit}
                     onChange={handleLogoChange}
-                    style={{ fontSize: '0.875rem', color: 'var(--color-text-light)' }}
+                    style={{ fontSize: '0.875rem', color: 'var(--color-text-light)', maxWidth: '100%' }}
                   />
-                  {systemLogo && (
+                  {allowEdit && systemLogo && (
                     <button 
                       type="button" 
                       onClick={() => setSystemLogo(null)} 
@@ -154,17 +256,19 @@ const Settings = () => {
               </div>
             </div>
 
-            <div style={{ gridColumn: 'span 2', textAlign: 'right', marginTop: '1rem' }}>
-              <button type="submit" className="btn btn-primary">
-                <Save size={18} /> Guardar Cambios del Sistema
-              </button>
-            </div>
+            {allowEdit && (
+              <div style={{ gridColumn: '1 / -1', textAlign: 'right', marginTop: '1rem' }}>
+                <button type="submit" className="btn btn-primary">
+                  <Save size={18} /> Guardar Cambios del Sistema
+                </button>
+              </div>
+            )}
           </form>
         </div>
 
         {/* Theme Customizer Card (Windows 11 Gallery) */}
         <div className="card">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.5rem' }}>
             <h2 style={{ fontSize: '1.2rem', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: '0.5rem', margin: 0 }}>
               <Palette size={20} /> Temas de Windows 11
             </h2>
@@ -176,13 +280,22 @@ const Settings = () => {
             Selecciona un tema para aplicar a la plataforma. Cada estilo calibra los fondos, tarjetas, contraste y acentos cromáticos.
           </p>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 180px), 1fr))', gap: '1rem' }}>
             {WINDOWS_THEMES.map(t => {
               const isSelected = (theme === t.id) || (theme === 'navy' && t.id === 'dark') || (theme === 'emerald' && t.id === 'sunrise');
               return (
                 <div
                   key={t.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={isSelected}
                   onClick={() => setTheme(t.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setTheme(t.id);
+                    }
+                  }}
                   style={{
                     border: isSelected ? '2px solid var(--color-primary)' : '1px solid var(--color-border)',
                     borderRadius: 'var(--radius-lg)',
@@ -265,7 +378,7 @@ const Settings = () => {
                       <strong style={{ fontSize: '0.85rem', color: 'var(--color-text)' }}>{t.name}</strong>
                     </div>
                     {isSelected && (
-                      <span style={{ fontSize: '0.65rem', padding: '1px 6px', borderRadius: '10px', backgroundColor: 'var(--color-primary)', color: 'white', fontWeight: 'bold' }}>
+                      <span style={{ fontSize: '0.65rem', padding: '1px 6px', borderRadius: '10px', backgroundColor: 'var(--color-primary)', color: 'var(--color-on-primary, #ffffff)', fontWeight: 'bold' }}>
                         Activo
                       </span>
                     )}
@@ -284,27 +397,32 @@ const Settings = () => {
         {/* Categories */}
         <div className="card">
           <h2 style={{ fontSize: '1.2rem', marginBottom: '1rem', color: 'var(--color-primary)' }}>Categorías</h2>
-          <form onSubmit={handleAddCat} style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem' }}>
-            <input type="text" className="form-input" value={newCat} onChange={(e) => setNewCat(e.target.value)} placeholder="Nueva categoría" required />
-            <button type="submit" className="btn btn-primary"><Plus size={18} /></button>
-          </form>
+          {allowEdit && (
+            <form onSubmit={handleAddCat} style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
+              <input type="text" className="form-input" style={{ flex: '1 1 160px', minWidth: 0 }} value={newCat} onChange={(e) => setNewCat(e.target.value)} placeholder="Nueva categoría" required />
+              <button type="submit" className="btn btn-primary" aria-label="Agregar categoría"><Plus size={18} /></button>
+            </form>
+          )}
           <ul style={{ listStyle: 'none', padding: 0 }}>
             {categories.map((c, idx) => (
-              <li key={idx} style={{ padding: '0.75rem 0', borderBottom: '1px solid var(--color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem' }}>
-                <span style={{ flex: 1 }}>{c}</span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <li key={idx} style={{ padding: '0.75rem 0', borderBottom: '1px solid var(--color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                <span style={{ flex: '1 1 120px', minWidth: 0 }}>{c}</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                   <label style={{ fontSize: '0.75rem', color: 'var(--color-text-light)' }}>Métrica:</label>
                   <select 
                     className="form-select" 
                     style={{ padding: '0.25rem 0.5rem', fontSize: '0.875rem', width: 'auto' }}
                     value={categoryUnits[c] || 'units'}
+                    disabled={!allowEdit}
                     onChange={(e) => updateCategoryUnit(c, e.target.value)}
                   >
                     <option value="units">Unidades</option>
                     <option value="pounds">Libras</option>
                     <option value="baskets">Cestas</option>
                   </select>
-                  <button type="button" onClick={() => { deleteCategory(c); toast.success('Categoría eliminada'); }} className="btn btn-danger" style={{ padding: '0.25rem' }}><Trash2 size={14} /></button>
+                  {allowEdit && (
+                    <button type="button" onClick={() => handleDeleteCategory(c)} className="btn btn-danger" style={{ padding: '0.25rem' }} aria-label={`Eliminar categoría ${c}`} title="Eliminar categoría"><Trash2 size={14} /></button>
+                  )}
                 </div>
               </li>
             ))}
@@ -314,15 +432,19 @@ const Settings = () => {
         {/* Document Types */}
         <div className="card">
           <h2 style={{ fontSize: '1.2rem', marginBottom: '1rem', color: 'var(--color-primary)' }}>Tipos de Documento</h2>
-          <form onSubmit={handleAddDocType} style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem' }}>
-            <input type="text" className="form-input" value={newDocType} onChange={(e) => setNewDocType(e.target.value)} placeholder="Nuevo tipo" required />
-            <button type="submit" className="btn btn-primary"><Plus size={18} /></button>
-          </form>
+          {allowEdit && (
+            <form onSubmit={handleAddDocType} style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
+              <input type="text" className="form-input" style={{ flex: '1 1 160px', minWidth: 0 }} value={newDocType} onChange={(e) => setNewDocType(e.target.value)} placeholder="Nuevo tipo" required />
+              <button type="submit" className="btn btn-primary" aria-label="Agregar tipo de documento"><Plus size={18} /></button>
+            </form>
+          )}
           <ul style={{ listStyle: 'none', padding: 0 }}>
             {documentTypes.map((d, idx) => (
-              <li key={idx} style={{ padding: '0.5rem 0', borderBottom: '1px solid var(--color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>{d}</span>
-                <button type="button" onClick={() => { deleteDocumentType(d); toast.success('Tipo de documento eliminado'); }} className="btn btn-danger" style={{ padding: '0.25rem' }}><Trash2 size={14} /></button>
+              <li key={idx} style={{ padding: '0.5rem 0', borderBottom: '1px solid var(--color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <span style={{ minWidth: 0 }}>{d}</span>
+                {allowEdit && (
+                  <button type="button" onClick={() => handleDeleteDocType(d)} className="btn btn-danger" style={{ padding: '0.25rem' }} aria-label={`Eliminar tipo de documento ${d}`} title="Eliminar tipo de documento"><Trash2 size={14} /></button>
+                )}
               </li>
             ))}
           </ul>
@@ -330,7 +452,7 @@ const Settings = () => {
 
       </div>
 
-      <div className="grid grid-cols-1" style={{ marginBottom: '2rem' }}>
+      <div className="grid grid-cols-1" style={{ marginBottom: '2rem', marginTop: '1.5rem' }}>
         <div className="card">
           <h2 style={{ fontSize: '1.2rem', marginBottom: '0.5rem', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
             <GitBranch size={20} /> Log de Versiones
@@ -339,22 +461,24 @@ const Settings = () => {
             Registra cada versión del sistema. La numeración (V1, V2...) se asigna automáticamente y de forma única, y la versión más reciente se muestra en el menú lateral y en la pantalla de inicio.
           </p>
 
-          <form onSubmit={handleAddVersion} style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem', alignItems: 'flex-end' }}>
-            <div className="form-group" style={{ flex: 1, marginBottom: 0 }}>
-              <label className="form-label">Descripción de la versión</label>
-              <input
-                type="text"
-                className="form-input"
-                value={versionDescription}
-                onChange={(e) => setVersionDescription(e.target.value)}
-                placeholder="Ej. Corrección de bugs en captura de movimientos..."
-                required
-              />
-            </div>
-            <button type="submit" className="btn btn-primary" style={{ whiteSpace: 'nowrap' }}>
-              <Plus size={18} /> Registrar Versión
-            </button>
-          </form>
+          {allowEdit && (
+            <form onSubmit={handleAddVersion} style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem', alignItems: 'flex-end', flexWrap: 'wrap' }}>
+              <div className="form-group" style={{ flex: '1 1 220px', minWidth: 0, marginBottom: 0 }}>
+                <label className="form-label">Descripción de la versión</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  value={versionDescription}
+                  onChange={(e) => setVersionDescription(e.target.value)}
+                  placeholder="Ej. Corrección de bugs en captura de movimientos..."
+                  required
+                />
+              </div>
+              <button type="submit" className="btn btn-primary" style={{ whiteSpace: 'nowrap' }}>
+                <Plus size={18} /> Registrar Versión
+              </button>
+            </form>
+          )}
 
           {versions.length === 0 ? (
             <p style={{ color: 'var(--color-text-light)', fontSize: '0.875rem', fontStyle: 'italic' }}>No se han registrado versiones todavía.</p>
@@ -381,9 +505,11 @@ const Settings = () => {
                       </td>
                       <td style={{ fontWeight: '400' }}>{v.description}</td>
                       <td>
-                        <button type="button" onClick={() => handleDeleteVersion(v.id)} className="btn btn-danger" style={{ padding: '0.25rem' }} title="Eliminar versión">
-                          <Trash2 size={14} />
-                        </button>
+                        {allowEdit && !v.isOfficial && !v.isGitCommit && (
+                          <button type="button" onClick={() => handleDeleteVersion(v.id)} className="btn btn-danger" style={{ padding: '0.25rem' }} title="Eliminar versión" aria-label={`Eliminar versión ${v.version}`}>
+                            <Trash2 size={14} />
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -394,8 +520,8 @@ const Settings = () => {
         </div>
       </div>
 
-      {/* Backup and Restore System */}
-      <BackupRestore />
+      {/* Backup and Restore System (solo administradores) */}
+      {isSystemAdmin && <BackupRestore />}
     </div>
   );
 };

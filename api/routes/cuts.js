@@ -1,16 +1,47 @@
 import pool from '../db.js';
 import { randomUUID } from 'node:crypto';
+import { hasModulePermission } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permissions.js';
 import {
+    acquireTransaction,
     extractSeriesClosingStock,
     formatDailyCutRow,
     formatSqlDateOnly,
     resolveBackendDailyCutDates,
     logSystemEvent,
+    safeJsonParse,
     sendApiError,
     recordSyncTombstone,
     checkEntityVersionConflict
 } from '../utils/helpers.js';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const IMMUTABLE_DTE_STATUSES = new Set(['EMITTED', 'ACCEPTED', 'PRE_FACTURA', 'EMITTING', 'CONTINGENCY']);
+
+const resolveCutId = (rawId) => {
+    if (typeof rawId === 'string' && UUID_RE.test(rawId.trim())) {
+        return rawId.trim();
+    }
+    return randomUUID();
+};
+
+const isDteImmutable = (dteStatus) => IMMUTABLE_DTE_STATUSES.has(String(dteStatus || '').trim().toUpperCase());
+
+const requireAnyPermission = (moduleName, actions = []) => (req, res, next) => {
+    if (!req.user) {
+        return res.status(401).json({ error: 'No autenticado.' });
+    }
+    if (req.user.role === 'admin') {
+        return next();
+    }
+    const perms = req.user.permissions || {};
+    if (actions.some(act => hasModulePermission(perms, moduleName, act))) {
+        return next();
+    }
+    return res.status(403).json({
+        error: `Acceso denegado. No tienes permisos (${actions.join('/')}) en el módulo '${moduleName}'.`
+    });
+};
 
 export const registerCutRoutes = (router) => {
     // ==========================================
@@ -41,10 +72,10 @@ export const registerCutRoutes = (router) => {
                 return res.status(404).json({ error: 'Corte no encontrado' });
             }
             const cut = rows[0];
-            const congeladosParsed = typeof cut.congeladosData === 'string' ? JSON.parse(cut.congeladosData || '[]') : (cut.congeladosData || []);
-            const preparadosParsed = typeof cut.preparadosData === 'string' ? JSON.parse(cut.preparadosData || '[]') : (cut.preparadosData || []);
-            const servicesParsed = typeof cut.servicesData === 'string' ? JSON.parse(cut.servicesData || '[]') : (cut.servicesData || []);
-            const totalsParsed = typeof cut.totalsData === 'string' ? JSON.parse(cut.totalsData || '{}') : (cut.totalsData || {});
+            const congeladosParsed = safeJsonParse(cut.congeladosData, []) || [];
+            const preparadosParsed = safeJsonParse(cut.preparadosData, []) || [];
+            const servicesParsed = safeJsonParse(cut.servicesData, []) || [];
+            const totalsParsed = safeJsonParse(cut.totalsData, {}) || {};
 
             const { cleanStart, cleanEnd, cleanTitle } = resolveBackendDailyCutDates(
                 cut.startDate,
@@ -59,12 +90,7 @@ export const registerCutRoutes = (router) => {
                 preparadosData: extractSeriesClosingStock(preparadosParsed, cleanEnd)
             };
 
-            let dtePayload = null;
-            if (cut.dte_payload) {
-                try {
-                    dtePayload = typeof cut.dte_payload === 'string' ? JSON.parse(cut.dte_payload) : cut.dte_payload;
-                } catch { dtePayload = null; }
-            }
+            const dtePayload = cut.dte_payload ? safeJsonParse(cut.dte_payload, null) : null;
 
             res.json({
                 ...cut,
@@ -91,10 +117,10 @@ export const registerCutRoutes = (router) => {
         }
     });
 
-    router.post('/daily-cuts', requirePermission('summary2', 'edit'), async (req, res) => {
+    router.post('/daily-cuts', requireAnyPermission('summary2', ['create', 'edit']), async (req, res) => {
         try {
             const {
-                id = randomUUID(),
+                id: rawId,
                 title,
                 clientName,
                 startDate,
@@ -104,7 +130,8 @@ export const registerCutRoutes = (router) => {
                 preparadosData = [],
                 servicesData = [],
                 totalsData = {}
-            } = req.body;
+            } = req.body || {};
+            const id = resolveCutId(rawId);
             const actor = req.user?.username || 'admin';
             const actorId = req.user?.id || null;
 
@@ -149,12 +176,17 @@ export const registerCutRoutes = (router) => {
                 created_by: actor
             });
         } catch (error) {
+            if (error.code === 'ER_DUP_ENTRY' || error.errno === 1062) {
+                return res.status(409).json({ error: 'Ya existe un corte diario con el mismo identificador.' });
+            }
             console.error('Error creating daily cut:', error);
             sendApiError(res, error);
         }
     });
 
     router.put('/daily-cuts/:id', requirePermission('summary2', 'edit'), async (req, res) => {
+        let connection;
+        let txStarted = false;
         try {
             const {
                 title,
@@ -166,23 +198,39 @@ export const registerCutRoutes = (router) => {
                 preparadosData,
                 servicesData,
                 totalsData
-            } = req.body;
+            } = req.body || {};
             const actor = req.user?.username || 'Sistema';
             const actorId = req.user?.id || null;
 
-            const [existing] = await pool.query('SELECT * FROM daily_cuts WHERE id = ?', [req.params.id]);
+            ({ connection, txStarted } = await acquireTransaction());
+
+            const [existing] = await connection.query('SELECT * FROM daily_cuts WHERE id = ? FOR UPDATE', [req.params.id]);
             if (existing.length === 0) {
+                await connection.rollback();
+                txStarted = false;
                 return res.status(404).json({ error: 'Corte no encontrado para actualizar.' });
             }
 
             const current = existing[0];
-            if (Number(current.isLocked) === 1 && isLocked !== false && isLocked !== 0) {
+            if (isDteImmutable(current.dte_status)) {
+                await connection.rollback();
+                txStarted = false;
                 return res.status(409).json({
-                    error: `El corte diario "${current.title || current.id}" se encuentra cerrado y bloqueado. Debe desbloquearse antes de modificar sus datos.`
+                    error: `El corte diario "${current.title || current.id}" tiene facturación SIPE registrada (${current.dte_status}) y no puede modificarse.`
+                });
+            }
+
+            if (Number(current.isLocked) === 1) {
+                await connection.rollback();
+                txStarted = false;
+                return res.status(409).json({
+                    error: `El corte diario "${current.title || current.id}" se encuentra cerrado y bloqueado. Debe desbloquearse explícitamente vía /lock-status antes de modificar sus datos.`
                 });
             }
 
             if (checkEntityVersionConflict(req, current)) {
+                await connection.rollback();
+                txStarted = false;
                 return res.status(409).json({
                     error: 'El corte fue modificado en el servidor mientras trabajabas sin conexión.',
                     code: 'VERSION_CONFLICT',
@@ -212,7 +260,7 @@ export const registerCutRoutes = (router) => {
                 ? (typeof totalsData === 'string' ? totalsData : JSON.stringify(totalsData))
                 : current.totalsData;
 
-            await pool.query(
+            await connection.query(
                 `UPDATE daily_cuts 
                 SET title = ?, clientName = ?, startDate = ?, endDate = ?, isLocked = ?,
                     congeladosData = ?, preparadosData = ?, servicesData = ?, totalsData = ?
@@ -225,8 +273,12 @@ export const registerCutRoutes = (router) => {
                 username: actor,
                 action: 'UPDATE_DAILY_CUT',
                 module: 'summary2',
-                details: `Actualización de corte diario '${newTitle}' (ID ${req.params.id})`
+                details: `Actualización de corte diario '${newTitle}' (ID ${req.params.id})`,
+                connection
             });
+
+            await connection.commit();
+            txStarted = false;
 
             res.json({
                 success: true,
@@ -235,24 +287,38 @@ export const registerCutRoutes = (router) => {
                 isLocked: Boolean(newIsLocked)
             });
         } catch (error) {
+            if (connection && txStarted) {
+                try { await connection.rollback(); } catch {}
+            }
             console.error('Error updating daily cut:', error);
             sendApiError(res, error);
+        } finally {
+            if (connection) connection.release();
         }
     });
 
     router.put('/daily-cuts/:id/lock-status', requirePermission('summary2', 'edit'), async (req, res) => {
         try {
-            const { isLocked, reason } = req.body;
+            const { isLocked, reason } = req.body || {};
             const actor = req.user?.username || 'Sistema';
             const actorId = req.user?.id || null;
 
-            const [existing] = await pool.query('SELECT id, title, isLocked FROM daily_cuts WHERE id = ?', [req.params.id]);
+            const [existing] = await pool.query(
+                'SELECT id, title, isLocked, dte_status, dte_numero_control FROM daily_cuts WHERE id = ?',
+                [req.params.id]
+            );
             if (existing.length === 0) {
                 return res.status(404).json({ error: 'Corte diario no encontrado.' });
             }
 
             const current = existing[0];
             const newLockState = isLocked ? 1 : 0;
+
+            if (newLockState === 0 && isDteImmutable(current.dte_status)) {
+                return res.status(409).json({
+                    error: `No se puede desbloquear el corte diario '${current.title}' porque ya cuenta con facturación SIPE (${current.dte_numero_control || current.dte_status}).`
+                });
+            }
 
             await pool.query('UPDATE daily_cuts SET isLocked = ? WHERE id = ?', [newLockState, req.params.id]);
 
@@ -287,13 +353,13 @@ export const registerCutRoutes = (router) => {
                 return res.status(404).json({ error: 'Corte no encontrado.' });
             }
 
-            if (existing[0].dte_status === 'EMITTED') {
-                return res.status(400).json({
-                    error: `No se puede eliminar el corte diario '${existing[0].title}' porque ya tiene un DTE emitido (${existing[0].dte_numero_control || 'EMITTED'}).`
+            if (isDteImmutable(existing[0].dte_status)) {
+                return res.status(409).json({
+                    error: `No se puede eliminar el corte diario '${existing[0].title}' porque ya tiene facturación SIPE (${existing[0].dte_numero_control || existing[0].dte_status}).`
                 });
             }
 
-            if (existing[0].isLocked === 1) {
+            if (Number(existing[0].isLocked) === 1) {
                 return res.status(409).json({ error: 'No se puede eliminar un corte diario bloqueado. Debe desbloquearse primero.' });
             }
 
@@ -327,14 +393,8 @@ export const registerCutRoutes = (router) => {
             `);
 
             const cuts = rows.map(r => {
-                let totals = {};
-                let rowsData = [];
-                try {
-                    totals = typeof r.totalsData === 'string' ? JSON.parse(r.totalsData) : (r.totalsData || {});
-                } catch { totals = {}; }
-                try {
-                    rowsData = typeof r.rowsData === 'string' ? JSON.parse(r.rowsData) : (r.rowsData || []);
-                } catch { rowsData = []; }
+                const totals = safeJsonParse(r.totalsData, {}) || {};
+                const rowsData = safeJsonParse(r.rowsData, []) || [];
 
                 const cleanStart = formatSqlDateOnly(r.startDate);
                 const cleanCutoff = formatSqlDateOnly(r.cutoffDate) || '';
@@ -372,13 +432,7 @@ export const registerCutRoutes = (router) => {
             const cut = rows[0];
             const cleanStart = formatSqlDateOnly(cut.startDate);
             const cleanCutoff = formatSqlDateOnly(cut.cutoffDate) || '';
-
-            let dtePayload = null;
-            if (cut.dte_payload) {
-                try {
-                    dtePayload = typeof cut.dte_payload === 'string' ? JSON.parse(cut.dte_payload) : cut.dte_payload;
-                } catch { dtePayload = null; }
-            }
+            const dtePayload = cut.dte_payload ? safeJsonParse(cut.dte_payload, null) : null;
 
             res.json({
                 ...cut,
@@ -386,8 +440,8 @@ export const registerCutRoutes = (router) => {
                 cutoffDate: cleanCutoff,
                 premiumRate: Number(cut.premiumRate || 0.10),
                 isLocked: Boolean(cut.isLocked),
-                rowsData: typeof cut.rowsData === 'string' ? JSON.parse(cut.rowsData || '[]') : cut.rowsData,
-                totalsData: typeof cut.totalsData === 'string' ? JSON.parse(cut.totalsData || '{}') : cut.totalsData,
+                rowsData: safeJsonParse(cut.rowsData, []) || [],
+                totalsData: safeJsonParse(cut.totalsData, {}) || {},
                 sipeSaleId: cut.sipe_sale_id ?? null,
                 dteCodigoGeneracion: cut.dte_codigo_generacion ?? null,
                 dteNumeroControl: cut.dte_numero_control ?? null,
@@ -402,10 +456,10 @@ export const registerCutRoutes = (router) => {
         }
     });
 
-    router.post('/insurance-cuts', requirePermission('insurance', 'edit'), async (req, res) => {
+    router.post('/insurance-cuts', requireAnyPermission('insurance', ['create', 'edit']), async (req, res) => {
         try {
             const {
-                id = randomUUID(),
+                id: rawId,
                 title,
                 customerName = 'AVICOLA SALVADOREÑA S.A. DE C.V.',
                 warehouseName = 'ALMACENADORA LIL',
@@ -415,7 +469,8 @@ export const registerCutRoutes = (router) => {
                 isLocked = 1,
                 rowsData = [],
                 totalsData = {}
-            } = req.body;
+            } = req.body || {};
+            const id = resolveCutId(rawId);
             const actor = req.user?.username || 'admin';
             const actorId = req.user?.id || null;
 
@@ -458,12 +513,17 @@ export const registerCutRoutes = (router) => {
                 created_by: actor
             });
         } catch (error) {
+            if (error.code === 'ER_DUP_ENTRY' || error.errno === 1062) {
+                return res.status(409).json({ error: 'Ya existe un corte de seguro con el mismo identificador.' });
+            }
             console.error('Error creating insurance cut:', error);
             sendApiError(res, error);
         }
     });
 
     router.put('/insurance-cuts/:id', requirePermission('insurance', 'edit'), async (req, res) => {
+        let connection;
+        let txStarted = false;
         try {
             const {
                 title,
@@ -475,23 +535,39 @@ export const registerCutRoutes = (router) => {
                 isLocked,
                 rowsData,
                 totalsData
-            } = req.body;
+            } = req.body || {};
             const actor = req.user?.username || 'Sistema';
             const actorId = req.user?.id || null;
 
-            const [existing] = await pool.query('SELECT * FROM insurance_cuts WHERE id = ?', [req.params.id]);
+            ({ connection, txStarted } = await acquireTransaction());
+
+            const [existing] = await connection.query('SELECT * FROM insurance_cuts WHERE id = ? FOR UPDATE', [req.params.id]);
             if (existing.length === 0) {
+                await connection.rollback();
+                txStarted = false;
                 return res.status(404).json({ error: 'Corte de seguro no encontrado para actualizar.' });
             }
 
             const current = existing[0];
-            if (Number(current.isLocked) === 1 && isLocked !== false && isLocked !== 0) {
+            if (isDteImmutable(current.dte_status)) {
+                await connection.rollback();
+                txStarted = false;
                 return res.status(409).json({
-                    error: `El corte de seguro "${current.title || current.id}" se encuentra cerrado y bloqueado. Debe desbloquearse antes de modificar sus datos.`
+                    error: `El corte de seguro "${current.title || current.id}" tiene facturación SIPE registrada (${current.dte_status}) y no puede modificarse.`
+                });
+            }
+
+            if (Number(current.isLocked) === 1) {
+                await connection.rollback();
+                txStarted = false;
+                return res.status(409).json({
+                    error: `El corte de seguro "${current.title || current.id}" se encuentra cerrado y bloqueado. Debe desbloquearse explícitamente vía /lock-status antes de modificar sus datos.`
                 });
             }
 
             if (checkEntityVersionConflict(req, current)) {
+                await connection.rollback();
+                txStarted = false;
                 return res.status(409).json({
                     error: 'El corte fue modificado en el servidor mientras trabajabas sin conexión.',
                     code: 'VERSION_CONFLICT',
@@ -515,7 +591,7 @@ export const registerCutRoutes = (router) => {
                 ? (typeof totalsData === 'string' ? totalsData : JSON.stringify(totalsData))
                 : current.totalsData;
 
-            await pool.query(
+            await connection.query(
                 `UPDATE insurance_cuts 
                 SET title = ?, customerName = ?, warehouseName = ?, startDate = ?, cutoffDate = ?, 
                     premiumRate = ?, isLocked = ?, rowsData = ?, totalsData = ?
@@ -528,8 +604,12 @@ export const registerCutRoutes = (router) => {
                 username: actor,
                 action: 'UPDATE_INSURANCE_CUT',
                 module: 'insurance',
-                details: `Actualización de corte de seguro '${newTitle}' (ID ${req.params.id})`
+                details: `Actualización de corte de seguro '${newTitle}' (ID ${req.params.id})`,
+                connection
             });
+
+            await connection.commit();
+            txStarted = false;
 
             res.json({
                 success: true,
@@ -538,24 +618,38 @@ export const registerCutRoutes = (router) => {
                 isLocked: Boolean(newIsLocked)
             });
         } catch (error) {
+            if (connection && txStarted) {
+                try { await connection.rollback(); } catch {}
+            }
             console.error('Error updating insurance cut:', error);
             sendApiError(res, error);
+        } finally {
+            if (connection) connection.release();
         }
     });
 
     router.put('/insurance-cuts/:id/lock-status', requirePermission('insurance', 'edit'), async (req, res) => {
         try {
-            const { isLocked, reason } = req.body;
+            const { isLocked, reason } = req.body || {};
             const actor = req.user?.username || 'Sistema';
             const actorId = req.user?.id || null;
 
-            const [existing] = await pool.query('SELECT id, title, isLocked FROM insurance_cuts WHERE id = ?', [req.params.id]);
+            const [existing] = await pool.query(
+                'SELECT id, title, isLocked, dte_status, dte_numero_control FROM insurance_cuts WHERE id = ?',
+                [req.params.id]
+            );
             if (existing.length === 0) {
                 return res.status(404).json({ error: 'Corte de seguro no encontrado.' });
             }
 
             const current = existing[0];
             const newLockState = isLocked ? 1 : 0;
+
+            if (newLockState === 0 && isDteImmutable(current.dte_status)) {
+                return res.status(409).json({
+                    error: `No se puede desbloquear el corte de seguro '${current.title}' porque ya cuenta con facturación SIPE (${current.dte_numero_control || current.dte_status}).`
+                });
+            }
 
             await pool.query('UPDATE insurance_cuts SET isLocked = ? WHERE id = ?', [newLockState, req.params.id]);
 
@@ -590,13 +684,13 @@ export const registerCutRoutes = (router) => {
                 return res.status(404).json({ error: 'Corte de seguro no encontrado.' });
             }
 
-            if (existing[0].dte_status === 'EMITTED') {
-                return res.status(400).json({
-                    error: `No se puede eliminar el corte de seguro '${existing[0].title}' porque ya tiene un DTE emitido (${existing[0].dte_numero_control || 'EMITTED'}).`
+            if (isDteImmutable(existing[0].dte_status)) {
+                return res.status(409).json({
+                    error: `No se puede eliminar el corte de seguro '${existing[0].title}' porque ya tiene facturación SIPE (${existing[0].dte_numero_control || existing[0].dte_status}).`
                 });
             }
 
-            if (existing[0].isLocked === 1) {
+            if (Number(existing[0].isLocked) === 1) {
                 return res.status(409).json({ error: 'No se puede eliminar un corte de seguro bloqueado. Debe desbloquearse primero.' });
             }
 

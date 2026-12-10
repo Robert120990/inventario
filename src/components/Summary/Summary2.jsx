@@ -26,12 +26,15 @@ const Summary2 = ({ openHistoryOnLoad }) => {
     movements, 
     categoryUnits, 
     canExport, 
+    canCreate,
     canEdit,
     dailyCuts,
+    contractRates,
     fetchDailyCuts, 
     fetchDailyCutById, 
     createDailyCut, 
     updateDailyCut, 
+    setDailyCutLockStatus,
     openCutHistoryModal,
     selectedCutForSummary,
     setSelectedCutForSummary,
@@ -39,7 +42,16 @@ const Summary2 = ({ openHistoryOnLoad }) => {
   } = useInventory();
   
   const allowExport = canExport('summary2');
+  const allowCreateCut = Boolean((canCreate && canCreate('summary2')) || (canEdit && canEdit('summary2')));
+  const allowEditCut = Boolean(canEdit && canEdit('summary2'));
   const allowEditMovement = canEdit ? canEdit('movements') : true;
+
+  const ratePounds = Number(contractRates?.defaultStorageRatePounds ?? CONTRACT_INFO.defaultStorageRatePounds ?? 0.001);
+  const rateBaskets = Number(contractRates?.defaultStorageRateBaskets ?? CONTRACT_INFO.defaultStorageRateBaskets ?? 0.038);
+  const palletCapacity = Number(contractRates?.palletBasketCapacity ?? CONTRACT_INFO.palletBasketCapacity ?? 35);
+  const palletDailyRate = Number((rateBaskets * palletCapacity).toFixed(2));
+  const ivaRate = Number(contractRates?.ivaRate ?? CONTRACT_INFO.ivaRate ?? 0.13);
+  const ivaPercent = Math.round(ivaRate * 100);
   
   // Rango de fechas inicial inteligente:
   // - Si viene cargando un corte desde el historial, adopta de inmediato su período congelado real.
@@ -82,6 +94,8 @@ const Summary2 = ({ openHistoryOnLoad }) => {
   const autoSaveTimerRef = useRef(null);
   const pendingDateSyncRef = useRef(false);
   const activeCutRef = useRef(selectedCutForSummary || null);
+  const isLockedRef = useRef(true);
+  const hasInitialCutsRef = useRef(Array.isArray(dailyCuts) && dailyCuts.length > 0);
   const userModifiedLiveDatesRef = useRef(false);
   const isFreezingCutRef = useRef(false);
   const latestStateRef = useRef({
@@ -93,6 +107,10 @@ const Summary2 = ({ openHistoryOnLoad }) => {
     endDate: '',
     clientName: CONTRACT_INFO.clientName
   });
+
+  useEffect(() => {
+    isLockedRef.current = isLocked;
+  }, [isLocked]);
 
   // Sincronizar referencia inmediata del corte activo e identificador global para el modal de historial
   useEffect(() => {
@@ -109,8 +127,9 @@ const Summary2 = ({ openHistoryOnLoad }) => {
     };
   }, [setActiveDailyCutId]);
 
-  // Cargar cortes registrados al iniciar (sin sobrescribir las fechas si hay un corte histórico cargado)
+  // Cargar cortes registrados al iniciar solo si aún no se hidrataron desde el contexto/módulo
   useEffect(() => {
+    if (hasInitialCutsRef.current) return undefined;
     let cancelled = false;
     fetchDailyCuts().then(cuts => {
       if (cancelled || !Array.isArray(cuts)) return;
@@ -122,7 +141,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
       }
     });
     return () => { cancelled = true; };
-  }, []);
+  }, [fetchDailyCuts]);
 
   // Sincronización reactiva cuando cambia dailyCuts en el contexto (ej. al eliminar un corte o hidratar bootstrap)
   useEffect(() => {
@@ -132,7 +151,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
     // Si el corte que se estaba viendo fue eliminado desde el historial, volver a Modo en Vivo
     if (activeCutRef.current && !isFreezingCutRef.current && !activeCutRef.current.offlinePending) {
       const stillExists = dailyCuts.some(c => String(c.id) === String(activeCutRef.current.id));
-      if (!stillExists && dailyCuts.length >= 0) {
+      if (!stillExists) {
         if (autoSaveTimerRef.current) {
           clearTimeout(autoSaveTimerRef.current);
           autoSaveTimerRef.current = null;
@@ -358,33 +377,45 @@ const Summary2 = ({ openHistoryOnLoad }) => {
     return resultRows;
   }, [dateList, dailyCuts, cutsList, movements, activeCut]);
 
+  // Clasificación mutuamente excluyente: prioriza categoryUnits configurado y hace fallback por nombre
+  const classifyStorageBucket = useCallback((product) => {
+    if (!product) return null;
+    const configuredUnit = categoryUnits?.[product.category];
+    if (configuredUnit === 'pounds') return 'congelados';
+    if (configuredUnit === 'baskets') return 'preparados';
+    const normalizedCat = String(product.category || '').trim().toLowerCase();
+    if (normalizedCat === 'congelados') return 'congelados';
+    if (normalizedCat === 'preparados') return 'preparados';
+    return null;
+  }, [categoryUnits]);
+
   // Cálculo en vivo: 1. PRODUCTOS CONGELADOS
   const liveCongeladosRows = useMemo(() => {
     if (products.length === 0 || dateList.length === 0) return [];
-    const congProducts = products.filter(p => p.category === 'Congelados' || categoryUnits[p.category] === 'pounds');
+    const congProducts = products.filter(p => classifyStorageBucket(p) === 'congelados');
     return calculateDailySeries(
       congProducts,
       'qtyPounds',
       'stockPounds',
-      CONTRACT_INFO.defaultStorageRatePounds || 0.001,
+      ratePounds,
       'Lbs',
       'Mantenimiento congelado (-18°)'
     );
-  }, [products, dateList, categoryUnits, calculateDailySeries]);
+  }, [products, dateList, ratePounds, classifyStorageBucket, calculateDailySeries]);
 
   // Cálculo en vivo: 2. PRODUCTOS PREPARADOS
   const livePreparadosRows = useMemo(() => {
     if (products.length === 0 || dateList.length === 0) return [];
-    const prepProducts = products.filter(p => p.category === 'Preparados' || categoryUnits[p.category] === 'baskets');
+    const prepProducts = products.filter(p => classifyStorageBucket(p) === 'preparados');
     return calculateDailySeries(
       prepProducts,
       'qtyBaskets',
       'stockBaskets',
-      CONTRACT_INFO.defaultStorageRateBaskets || 0.038,
+      rateBaskets,
       'Cst',
       'Mantenimiento congelado (Preparados)'
     );
-  }, [products, dateList, categoryUnits, calculateDailySeries]);
+  }, [products, dateList, rateBaskets, classifyStorageBucket, calculateDailySeries]);
 
 
   // Cálculo en vivo: 3. SERVICIOS EXTRAORDINARIOS (Resueltos con libras y tarifas reales)
@@ -457,10 +488,57 @@ const Summary2 = ({ openHistoryOnLoad }) => {
   const showCongelados = selectedCategory === 'all' || selectedCategory === 'Congelados';
   const showPreparados = selectedCategory === 'all' || selectedCategory === 'Preparados';
 
+  // Totales visibles (respetan filtro de categoría para pantalla/exportación filtrada)
   const reportTotalAlmacenaje = (showCongelados ? congTotals.totalMonto : 0) + (showPreparados ? prepTotals.totalMonto : 0);
   const reportSubtotal = reportTotalAlmacenaje + totalServicios;
-  const reportIva = reportSubtotal * CONTRACT_INFO.ivaRate;
+  const reportIva = reportSubtotal * ivaRate;
   const reportGrandTotal = reportSubtotal + reportIva;
+
+  // Totales completos del corte (siempre sin filtro para congelar, persistir y facturar en SIPE)
+  const fullTotalAlmacenaje = congTotals.totalMonto + prepTotals.totalMonto;
+  const fullSubtotal = fullTotalAlmacenaje + totalServicios;
+  const fullIva = fullSubtotal * ivaRate;
+  const fullGrandTotal = fullSubtotal + fullIva;
+
+  const billingCutData = useMemo(() => {
+    if (!activeCut) return null;
+    const totalsObj = {
+      ...(activeCut.totalsData || activeCut.totals || {}),
+      congeladosMonto: congTotals.totalMonto,
+      preparadosMonto: prepTotals.totalMonto,
+      serviciosMonto: totalServicios,
+      totalAlmacenaje: fullTotalAlmacenaje,
+      subtotal: fullSubtotal,
+      iva: fullIva,
+      totalGeneral: fullGrandTotal
+    };
+    return {
+      ...activeCut,
+      startDate,
+      endDate,
+      clientName,
+      congeladosData: customCongelados || activeCut.congeladosData,
+      preparadosData: customPreparados || activeCut.preparadosData,
+      servicesData: customServices || activeCut.servicesData,
+      totals: totalsObj,
+      totalsData: totalsObj
+    };
+  }, [
+    activeCut,
+    startDate,
+    endDate,
+    clientName,
+    customCongelados,
+    customPreparados,
+    customServices,
+    congTotals.totalMonto,
+    prepTotals.totalMonto,
+    totalServicios,
+    fullTotalAlmacenaje,
+    fullSubtotal,
+    fullIva,
+    fullGrandTotal
+  ]);
 
   // Mantener snapshot actualizado de lecturas y fechas para evitar cierres obsoletos (stale closures) en autoguardado
   useEffect(() => {
@@ -481,6 +559,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
 
   // Disparador de autoguardado con debounce cuando se edita un corte activo
   const triggerAutoSave = useCallback((updatedCong, updatedPrep, updatedServ, customStart, customEnd) => {
+    if (isLocked || isLockedRef.current) return;
     const currentCutImmediate = activeCutRef.current || latestStateRef.current.activeCut;
     if (!currentCutImmediate) return;
 
@@ -507,6 +586,10 @@ const Summary2 = ({ openHistoryOnLoad }) => {
 
     autoSaveTimerRef.current = setTimeout(async () => {
       autoSaveTimerRef.current = null;
+      if (isLockedRef.current) {
+        setSaveStatus(null);
+        return;
+      }
       const snap = latestStateRef.current;
       const targetCut = activeCutRef.current || snap.activeCut;
       if (!targetCut) return;
@@ -540,7 +623,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
       const calcPrepTotal = prep.reduce((acc, r) => acc + (Number(r.totalMonto) || 0), 0);
       const calcServTotal = serv.reduce((acc, s) => acc + (Number(s.value) || 0), 0);
       const calcSub = calcCongTotal + calcPrepTotal + calcServTotal;
-      const calcIva = calcSub * CONTRACT_INFO.ivaRate;
+      const calcIva = calcSub * ivaRate;
       const calcGrand = calcSub + calcIva;
 
       const totalsPayload = {
@@ -589,7 +672,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
         toast.error('Error al autoguardar cambios en el corte');
       }
     }, 600);
-  }, [updateDailyCut, fetchDailyCuts]);
+  }, [isLocked, ivaRate, updateDailyCut, fetchDailyCuts]);
 
   // Edición en línea de celdas (INV-INICIAL, ENTRADA, SALIDA, TOTAL) con encadenamiento automático
   const handleCellEdit = (tableType, index, field, rawValue) => {
@@ -599,17 +682,29 @@ const Summary2 = ({ openHistoryOnLoad }) => {
     }
 
     const numVal = rawValue === '' ? 0 : Number(rawValue);
+    const isManualStockFinal = field === 'stockFinal';
+    const cascadeOptions = isManualStockFinal ? { preserveStockFinalAtIndex: true } : {};
 
     if (tableType === 'congelados') {
       const updated = congeladosRows.map(r => ({ ...r }));
       updated[index][field] = numVal;
-      const newRows = ensureCascadingIntegrity(updated, 0.001, index);
+      if (isManualStockFinal) {
+        updated[index]._manualStockFinal = true;
+      } else {
+        delete updated[index]._manualStockFinal;
+      }
+      const newRows = ensureCascadingIntegrity(updated, ratePounds, index, cascadeOptions);
       setCustomCongelados(newRows);
       triggerAutoSave(newRows, null, null);
     } else if (tableType === 'preparados') {
       const updated = preparadosRows.map(r => ({ ...r }));
       updated[index][field] = numVal;
-      const newRows = ensureCascadingIntegrity(updated, 0.038, index);
+      if (isManualStockFinal) {
+        updated[index]._manualStockFinal = true;
+      } else {
+        delete updated[index]._manualStockFinal;
+      }
+      const newRows = ensureCascadingIntegrity(updated, rateBaskets, index, cascadeOptions);
       setCustomPreparados(newRows);
       triggerAutoSave(null, newRows, null);
     }
@@ -732,12 +827,15 @@ const Summary2 = ({ openHistoryOnLoad }) => {
             (it.sku && (String(p.sku) === String(it.sku) || String(p.id) === String(it.sku)))
           );
 
+          const bucket = classifyStorageBucket(prod);
           let belongs = false;
 
-          if (isCong) {
-            belongs = prod?.category === 'Congelados' || categoryUnits[prod?.category] === 'pounds' || (Number(it.qtyPounds) > 0 && !Number(it.qtyBaskets));
+          if (bucket) {
+            belongs = isCong ? bucket === 'congelados' : bucket === 'preparados';
+          } else if (isCong) {
+            belongs = Number(it.qtyPounds) > 0 && !Number(it.qtyBaskets);
           } else {
-            belongs = prod?.category === 'Preparados' || categoryUnits[prod?.category] === 'baskets' || (Number(it.qtyBaskets) > 0 && !Number(it.qtyPounds));
+            belongs = Number(it.qtyBaskets) > 0 && !Number(it.qtyPounds);
           }
 
           if (belongs) {
@@ -779,7 +877,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
       items: itemRows,
       movementCount: new Set(relevantMovements.map(m => m.id)).size
     };
-  }, [movementModalParams, movements, products, categoryUnits, startDate, endDate]);
+  }, [movementModalParams, movements, products, classifyStorageBucket, startDate, endDate]);
 
   // Abrir edición del movimiento vinculado desde el visor
   const handleEditMovementById = (movementId) => {
@@ -814,13 +912,21 @@ const Summary2 = ({ openHistoryOnLoad }) => {
 
   // Abrir modal para congelar corte actual
   const handleOpenFreezeModal = () => {
+    if (!allowCreateCut) {
+      toast.error('No tienes permiso para congelar cortes.');
+      return;
+    }
     setFreezeTitle(`Corte ${formatDate(startDate)} al ${formatDate(endDate)}`);
     setFreezeModalOpen(true);
   };
 
-  // Confirmar y congelar el período actual
+  // Confirmar y congelar el período actual (siempre con totales completos sin filtro de categoría)
   const handleConfirmFreeze = async (e) => {
     e.preventDefault();
+    if (!allowCreateCut) {
+      toast.error('No tienes permiso para congelar cortes.');
+      return;
+    }
     if (!freezeTitle.trim()) {
       toast.error('Ingresa un título o identificador para el corte.');
       return;
@@ -830,10 +936,10 @@ const Summary2 = ({ openHistoryOnLoad }) => {
     isFreezingCutRef.current = true;
     try {
       const totalsPayload = {
-        totalAlmacenaje: reportTotalAlmacenaje,
-        subtotal: reportSubtotal,
-        iva: reportIva,
-        totalGeneral: reportGrandTotal,
+        totalAlmacenaje: fullTotalAlmacenaje,
+        subtotal: fullSubtotal,
+        iva: fullIva,
+        totalGeneral: fullGrandTotal,
         congeladosMonto: congTotals.totalMonto,
         preparadosMonto: prepTotals.totalMonto,
         serviciosMonto: totalServicios
@@ -874,8 +980,8 @@ const Summary2 = ({ openHistoryOnLoad }) => {
           setStartDate(normalizedCut.startDate);
           setEndDate(normalizedCut.endDate);
           setActiveCut(normalizedCut);
-          setCustomCongelados(ensureCascadingIntegrity(normalizedCut.congeladosData, 0.001));
-          setCustomPreparados(ensureCascadingIntegrity(normalizedCut.preparadosData, 0.038));
+          setCustomCongelados(ensureCascadingIntegrity(normalizedCut.congeladosData, ratePounds));
+          setCustomPreparados(ensureCascadingIntegrity(normalizedCut.preparadosData, rateBaskets));
           setCustomServices(normalizedCut.servicesData);
           setIsLocked(true);
         }
@@ -891,11 +997,15 @@ const Summary2 = ({ openHistoryOnLoad }) => {
     }
   };
 
-  // Alternar Bloqueo / Desbloqueo del corte activo (Guardando fechas y datos actualizados al cerrar)
+  // Alternar Bloqueo / Desbloqueo del corte activo mediante /lock-status (exige conexión online + auditoría)
   const handleToggleLock = async () => {
     if (!activeCut) return;
+    if (!allowEditCut) {
+      toast.error('No tienes permiso para bloquear o desbloquear cortes.');
+      return;
+    }
 
-    // Cancelar cualquier autoguardado pendiente para evitar condición de carrera (409 Conflict o pérdida de edición)
+    // Cancelar cualquier autoguardado pendiente para evitar condición de carrera
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
@@ -903,52 +1013,67 @@ const Summary2 = ({ openHistoryOnLoad }) => {
     setSaveStatus(null);
 
     const prevLockState = isLocked;
-    const newLockState = !prevLockState;
-    setIsLocked(newLockState);
-
-    const snap = latestStateRef.current;
-    const cong = snap.congeladosRows?.length ? snap.congeladosRows : congeladosRows;
-    const prep = snap.preparadosRows?.length ? snap.preparadosRows : preparadosRows;
-    const rawServ = snap.servicesData ?? servicesData;
-    const serv = (rawServ || []).map(resolveServiceDetails);
-    const currentStart = snap.startDate || startDate;
-    const currentEnd = snap.endDate || endDate;
-    const currentClient = snap.clientName || clientName;
-
-    const calcCongTotal = cong.reduce((acc, r) => acc + (Number(r.totalMonto) || 0), 0);
-    const calcPrepTotal = prep.reduce((acc, r) => acc + (Number(r.totalMonto) || 0), 0);
-    const calcServTotal = serv.reduce((acc, s) => acc + (Number(s.value) || 0), 0);
-    const calcSub = calcCongTotal + calcPrepTotal + calcServTotal;
-    const calcIva = calcSub * CONTRACT_INFO.ivaRate;
-    const calcGrand = calcSub + calcIva;
-
-    const totalsPayload = {
-      totalAlmacenaje: calcCongTotal + calcPrepTotal,
-      subtotal: calcSub,
-      iva: calcIva,
-      totalGeneral: calcGrand,
-      congeladosMonto: calcCongTotal,
-      preparadosMonto: calcPrepTotal,
-      serviciosMonto: calcServTotal
-    };
-
-    const periodInfo = resolveCutPeriod({
-      startDate: currentStart || activeCut.startDate,
-      endDate: currentEnd || activeCut.endDate,
-      title: activeCut.title,
-      congeladosData: cong,
-      preparadosData: prep
-    });
-    const effectiveStart = currentStart || periodInfo.startDate || normalizeDateOnly(activeCut.startDate);
-    const effectiveEnd = currentEnd || periodInfo.endDate || normalizeDateOnly(activeCut.endDate);
-
-    const newTitle = activeCut.title?.startsWith('Corte ') 
-      ? `Corte ${formatDate(effectiveStart)} al ${formatDate(effectiveEnd)}`
-      : (activeCut.title || `Corte ${formatDate(effectiveStart)} al ${formatDate(effectiveEnd)}`);
+    const nextLocked = !prevLockState;
 
     try {
-      const res = await updateDailyCut(activeCut.id, {
-        isLocked: newLockState ? 1 : 0,
+      // Al DESBLOQUEAR: llamar directamente a setDailyCutLockStatus(activeCut.id, false)
+      if (!nextLocked) {
+        const unlockRes = await setDailyCutLockStatus(activeCut.id, false);
+        if (unlockRes.success) {
+          setIsLocked(false);
+          setActiveCut(prev => prev ? ({ ...prev, isLocked: false }) : prev);
+          fetchDailyCuts().then(cuts => {
+            if (Array.isArray(cuts)) setCutsList(cuts);
+          });
+          toast('Corte desbloqueado. Ahora puedes editar fechas y lecturas.', { icon: '🔓' });
+        } else {
+          toast.error(unlockRes.message || 'No se pudo desbloquear el corte.');
+        }
+        return;
+      }
+
+      // Al BLOQUEAR: primero persistir los cambios pendientes y solo si tiene éxito bloquear en servidor
+      const snap = latestStateRef.current;
+      const cong = snap.congeladosRows?.length ? snap.congeladosRows : congeladosRows;
+      const prep = snap.preparadosRows?.length ? snap.preparadosRows : preparadosRows;
+      const rawServ = snap.servicesData ?? servicesData;
+      const serv = (rawServ || []).map(resolveServiceDetails);
+      const currentStart = snap.startDate || startDate;
+      const currentEnd = snap.endDate || endDate;
+      const currentClient = snap.clientName || clientName;
+
+      const calcCongTotal = cong.reduce((acc, r) => acc + (Number(r.totalMonto) || 0), 0);
+      const calcPrepTotal = prep.reduce((acc, r) => acc + (Number(r.totalMonto) || 0), 0);
+      const calcServTotal = serv.reduce((acc, s) => acc + (Number(s.value) || 0), 0);
+      const calcSub = calcCongTotal + calcPrepTotal + calcServTotal;
+      const calcIva = calcSub * ivaRate;
+      const calcGrand = calcSub + calcIva;
+
+      const totalsPayload = {
+        totalAlmacenaje: calcCongTotal + calcPrepTotal,
+        subtotal: calcSub,
+        iva: calcIva,
+        totalGeneral: calcGrand,
+        congeladosMonto: calcCongTotal,
+        preparadosMonto: calcPrepTotal,
+        serviciosMonto: calcServTotal
+      };
+
+      const periodInfo = resolveCutPeriod({
+        startDate: currentStart || activeCut.startDate,
+        endDate: currentEnd || activeCut.endDate,
+        title: activeCut.title,
+        congeladosData: cong,
+        preparadosData: prep
+      });
+      const effectiveStart = currentStart || periodInfo.startDate || normalizeDateOnly(activeCut.startDate);
+      const effectiveEnd = currentEnd || periodInfo.endDate || normalizeDateOnly(activeCut.endDate);
+
+      const newTitle = activeCut.title?.startsWith('Corte ')
+        ? `Corte ${formatDate(effectiveStart)} al ${formatDate(effectiveEnd)}`
+        : (activeCut.title || `Corte ${formatDate(effectiveStart)} al ${formatDate(effectiveEnd)}`);
+
+      const saveRes = await updateDailyCut(activeCut.id, {
         title: newTitle,
         startDate: effectiveStart,
         endDate: effectiveEnd,
@@ -959,12 +1084,24 @@ const Summary2 = ({ openHistoryOnLoad }) => {
         totalsData: totalsPayload
       });
 
-      if (res.success) {
+      if (!saveRes.success) {
+        toast.error(saveRes.message || 'No se pudieron guardar los cambios antes de bloquear el corte.');
+        return;
+      }
+
+      if (saveRes.offlineQueued) {
+        toast.error('Los cambios se guardaron offline, pero bloquear un corte requiere conexión activa con el servidor.');
+        return;
+      }
+
+      const lockRes = await setDailyCutLockStatus(activeCut.id, true);
+      if (lockRes.success) {
+        setIsLocked(true);
         setStartDate(effectiveStart);
         setEndDate(effectiveEnd);
         setActiveCut(prev => prev ? ({
           ...prev,
-          isLocked: newLockState,
+          isLocked: true,
           title: newTitle,
           startDate: effectiveStart,
           endDate: effectiveEnd,
@@ -975,19 +1112,13 @@ const Summary2 = ({ openHistoryOnLoad }) => {
           totalsData: totalsPayload
         }) : prev);
 
-        // Actualizar lista en el historial
         fetchDailyCuts().then(cuts => {
           if (Array.isArray(cuts)) setCutsList(cuts);
         });
 
-        if (newLockState) {
-          toast.success('Corte cerrado y bloqueado. Fechas y datos sincronizados con éxito.');
-        } else {
-          toast('Corte desbloqueado. Ahora puedes editar fechas y lecturas.', { icon: '🔓' });
-        }
+        toast.success('Corte cerrado y bloqueado. Fechas y datos sincronizados con éxito.');
       } else {
-        setIsLocked(prevLockState);
-        toast.error(res.message || 'No se pudo actualizar el estado de bloqueo.');
+        toast.error(lockRes.message || 'Cambios guardados, pero no se pudo bloquear el corte.');
       }
     } catch {
       setIsLocked(prevLockState);
@@ -1034,7 +1165,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
 
   // Sincronizar Servicios Extraordinarios del corte con los movimientos reales del período
   const handleSyncServicesFromLive = () => {
-    if (!activeCut) return;
+    if (!activeCut || isLocked) return;
     const syncedServices = liveServicesData.map(resolveServiceDetails);
     setCustomServices(syncedServices);
     triggerAutoSave(null, null, syncedServices);
@@ -1043,9 +1174,9 @@ const Summary2 = ({ openHistoryOnLoad }) => {
 
   // Sincronizar todo el corte (lecturas diarias + servicios extraordinarios) con los movimientos reales
   const handleSyncCutFromLive = () => {
-    if (!activeCut) return;
-    const syncedCong = ensureCascadingIntegrity(liveCongeladosRows, 0.001);
-    const syncedPrep = ensureCascadingIntegrity(livePreparadosRows, 0.038);
+    if (!activeCut || isLocked) return;
+    const syncedCong = ensureCascadingIntegrity(liveCongeladosRows, ratePounds);
+    const syncedPrep = ensureCascadingIntegrity(livePreparadosRows, rateBaskets);
     const syncedServ = liveServicesData.map(resolveServiceDetails);
     setCustomCongelados(syncedCong);
     setCustomPreparados(syncedPrep);
@@ -1059,15 +1190,15 @@ const Summary2 = ({ openHistoryOnLoad }) => {
     if (activeCut && !isLocked && pendingDateSyncRef.current) {
       const { start, end } = pendingDateSyncRef.current;
       pendingDateSyncRef.current = false;
-      const syncedCong = ensureCascadingIntegrity(liveCongeladosRows, 0.001);
-      const syncedPrep = ensureCascadingIntegrity(livePreparadosRows, 0.038);
+      const syncedCong = ensureCascadingIntegrity(liveCongeladosRows, ratePounds);
+      const syncedPrep = ensureCascadingIntegrity(livePreparadosRows, rateBaskets);
       const syncedServ = liveServicesData.map(resolveServiceDetails);
       setCustomCongelados(syncedCong);
       setCustomPreparados(syncedPrep);
       setCustomServices(syncedServ);
       triggerAutoSave(syncedCong, syncedPrep, syncedServ, start, end);
     }
-  }, [startDate, endDate, liveCongeladosRows, livePreparadosRows, liveServicesData, activeCut, isLocked]);
+  }, [startDate, endDate, liveCongeladosRows, livePreparadosRows, liveServicesData, activeCut, isLocked, ratePounds, rateBaskets, triggerAutoSave]);
 
   useEffect(() => {
     if (selectedCutForSummary) {
@@ -1088,21 +1219,21 @@ const Summary2 = ({ openHistoryOnLoad }) => {
       setEndDate(normalizedCut.endDate);
       setClientName(normalizedCut.clientName || CONTRACT_INFO.clientName);
       setActiveCut(normalizedCut);
-      setCustomCongelados(ensureCascadingIntegrity(normalizedCut.congeladosData, 0.001));
-      setCustomPreparados(ensureCascadingIntegrity(normalizedCut.preparadosData, 0.038));
+      setCustomCongelados(ensureCascadingIntegrity(normalizedCut.congeladosData, ratePounds));
+      setCustomPreparados(ensureCascadingIntegrity(normalizedCut.preparadosData, rateBaskets));
       setCustomServices(normalizedCut.servicesData);
       setIsLocked(Boolean(normalizedCut.isLocked));
       setSaveStatus(null);
       toast.success(`Corte '${normalizedCut.title}' cargado.`);
       setSelectedCutForSummary(null);
     }
-  }, [selectedCutForSummary, setSelectedCutForSummary]);
+  }, [selectedCutForSummary, setSelectedCutForSummary, ratePounds, rateBaskets]);
 
   useEffect(() => {
     if (openHistoryOnLoad) {
       openCutHistoryModal();
     }
-  }, [openHistoryOnLoad]);
+  }, [openHistoryOnLoad, openCutHistoryModal]);
 
   // =========================================================================
   // EXPORTACIONES
@@ -1220,30 +1351,34 @@ const Summary2 = ({ openHistoryOnLoad }) => {
             Cuadro Cliente Cuarto Frío (Resumen Diario)
           </h1>
           <p style={{ color: 'var(--color-text-light)', fontSize: '0.875rem' }}>
-            Liquidación diaria por almacenamiento congelado (-18°C) con tarifas oficiales: <strong>Preparados ($0.038 / cesta)</strong> y <strong>Congelados ($0.001 / libra)</strong> más servicios extraordinarios.
+            Liquidación diaria por almacenamiento congelado (-18°C) con tarifas oficiales: <strong>Preparados (${formatPrice(rateBaskets)} / cesta)</strong> y <strong>Congelados (${formatPrice(ratePounds)} / libra)</strong> más servicios extraordinarios.
           </p>
         </div>
 
         {/* Acciones de Cabecera: Congelar, Desbloquear, Facturar SIPE, Historial, Exportar */}
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
           {!activeCut ? (
-            <button 
-              className="btn btn-primary" 
-              onClick={handleOpenFreezeModal}
-              title="Congelar y guardar el estado de este período en la base de datos"
-            >
-              <Snowflake size={18} /> Congelar Período
-            </button>
+            allowCreateCut && (
+              <button 
+                className="btn btn-primary" 
+                onClick={handleOpenFreezeModal}
+                title="Congelar y guardar el estado de este período en la base de datos"
+              >
+                <Snowflake size={18} /> Congelar Período
+              </button>
+            )
           ) : (
             <>
-              <button 
-                className={`btn ${isLocked ? 'btn-outline' : 'btn-primary'}`}
-                onClick={handleToggleLock}
-                title={isLocked ? 'Desbloquear corte para editar fechas o lecturas' : 'Bloquear y cerrar corte guardando fechas y datos'}
-              >
-                {isLocked ? <Unlock size={18} /> : <Lock size={18} />}
-                {isLocked ? 'Desbloquear Corte' : 'Bloquear / Cerrar Corte'}
-              </button>
+              {allowEditCut && (
+                <button 
+                  className={`btn ${isLocked ? 'btn-outline' : 'btn-primary'}`}
+                  onClick={handleToggleLock}
+                  title={isLocked ? 'Desbloquear corte para editar fechas o lecturas' : 'Bloquear y cerrar corte guardando fechas y datos'}
+                >
+                  {isLocked ? <Unlock size={18} /> : <Lock size={18} />}
+                  {isLocked ? 'Desbloquear Corte' : 'Bloquear / Cerrar Corte'}
+                </button>
+              )}
 
               {(() => {
                 const isBilled = Boolean(
@@ -1252,6 +1387,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
                   activeCut.dteNumeroControl ||
                   activeCut.dte_numero_control
                 );
+                if (!isBilled && !allowEditCut) return null;
                 return (
                   <button
                     className="btn btn-primary"
@@ -1378,7 +1514,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
           </div>
 
           <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-            {!isLocked && (
+            {!isLocked && allowEditCut && (
               <button
                 className="btn btn-outline"
                 style={{
@@ -1393,19 +1529,25 @@ const Summary2 = ({ openHistoryOnLoad }) => {
                 <RefreshCw size={14} /> Sincronizar con Movimientos
               </button>
             )}
-            <button
-              className="btn btn-outline"
-              style={{
-                fontSize: '0.8rem',
-                padding: '0.4rem 0.75rem',
-                borderColor: 'rgba(16, 185, 129, 0.45)',
-                color: '#059669'
-              }}
-              onClick={() => setBillingModalOpen(true)}
-              title="Abrir módulo de Facturación Electrónica SIPE (DTE-03)"
-            >
-              <Receipt size={14} /> Facturación SIPE
-            </button>
+            {(allowEditCut ||
+              (activeCut.dteStatus && activeCut.dteStatus !== 'UNBILLED') ||
+              (activeCut.dte_status && activeCut.dte_status !== 'UNBILLED') ||
+              activeCut.dteNumeroControl ||
+              activeCut.dte_numero_control) && (
+              <button
+                className="btn btn-outline"
+                style={{
+                  fontSize: '0.8rem',
+                  padding: '0.4rem 0.75rem',
+                  borderColor: 'rgba(16, 185, 129, 0.45)',
+                  color: '#059669'
+                }}
+                onClick={() => setBillingModalOpen(true)}
+                title="Abrir módulo de Facturación Electrónica SIPE (DTE-03)"
+              >
+                <Receipt size={14} /> Facturación SIPE
+              </button>
+            )}
             <button 
               className="btn btn-outline" 
               style={{ fontSize: '0.8rem', padding: '0.4rem 0.75rem' }} 
@@ -1522,7 +1664,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
 
         <div className="card" style={{ padding: '1.25rem', borderLeft: '4px solid var(--color-primary)', backgroundColor: 'rgba(79, 70, 229, 0.03)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-            <span style={{ fontSize: '0.8rem', color: 'var(--color-primary)', fontWeight: 700 }}>TOTAL + IVA (13%)</span>
+            <span style={{ fontSize: '0.8rem', color: 'var(--color-primary)', fontWeight: 700 }}>TOTAL + IVA ({ivaPercent}%)</span>
             <CheckCircle2 size={16} style={{ color: 'var(--color-primary)' }} />
           </div>
           <div style={{ fontSize: '1.45rem', fontWeight: 'bold', color: 'var(--color-primary)' }}>
@@ -1546,7 +1688,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
                 ALMACENAMIENTO PRODUCTO CONGELADO (-18°C)
               </h2>
               <span className="badge badge-outline" style={{ fontSize: '0.75rem', borderColor: '#2980b9', color: '#2980b9' }}>
-                Tarifa: $0.001 / libra / día
+                Tarifa: ${formatPrice(ratePounds)} / libra / día
               </span>
               {activeCut && !isLocked && (
                 <span className="badge badge-warning" style={{ fontSize: '0.7rem' }}>
@@ -1804,7 +1946,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
                 ALMACENAMIENTO PRODUCTOS PREPARADOS
               </h2>
               <span className="badge badge-outline" style={{ fontSize: '0.75rem', borderColor: '#27ae60', color: '#27ae60' }}>
-                Tarifa: $0.038 / cesta / día ($1.33 / pallet / día)
+                Tarifa: ${formatPrice(rateBaskets)} / cesta / día (${formatCurrency(palletDailyRate)} / pallet / día)
               </span>
               {activeCut && !isLocked && (
                 <span className="badge badge-warning" style={{ fontSize: '0.7rem' }}>
@@ -2070,7 +2212,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
             )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-            {activeCut && (
+            {activeCut && !isLocked && (
               <button
                 type="button"
                 className="btn btn-outline"
@@ -2136,14 +2278,14 @@ const Summary2 = ({ openHistoryOnLoad }) => {
                     <tr key={idx}>
                       <td style={{ fontWeight: '500' }}>
                         {activeCut && !isLocked ? (
-                          <input
-                            type="date"
-                            className="form-input"
-                            style={{ width: '145px', margin: 0, padding: '0.35rem 0.5rem' }}
-                            value={String(s.date || endDate || startDate).split('T')[0]}
-                            onChange={(e) => handleServiceCellEdit(idx, 'date', e.target.value)}
-                            title="Fecha del servicio extraordinario"
-                          />
+                          <div style={{ minWidth: '155px' }}>
+                            <DatePicker
+                              value={String(s.date || endDate || startDate).split('T')[0]}
+                              onChange={(val) => handleServiceCellEdit(idx, 'date', val)}
+                              min={startDate}
+                              max={endDate}
+                            />
+                          </div>
                         ) : (
                           formatDate(s.date)
                         )}
@@ -2327,13 +2469,13 @@ const Summary2 = ({ openHistoryOnLoad }) => {
           </h3>
           {showCongelados && (
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.6rem' }}>
-              <span style={{ color: 'var(--color-text-light)' }}>Almacenamiento Congelados ($0.001/lb):</span>
+              <span style={{ color: 'var(--color-text-light)' }}>Almacenamiento Congelados (${formatPrice(ratePounds)}/lb):</span>
               <strong>${formatCurrency(congTotals.totalMonto)}</strong>
             </div>
           )}
           {showPreparados && (
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.6rem' }}>
-              <span style={{ color: 'var(--color-text-light)' }}>Almacenamiento Preparados ($0.038/cst):</span>
+              <span style={{ color: 'var(--color-text-light)' }}>Almacenamiento Preparados (${formatPrice(rateBaskets)}/cst):</span>
               <strong>${formatCurrency(prepTotals.totalMonto)}</strong>
             </div>
           )}
@@ -2346,7 +2488,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
             <strong>${formatCurrency(reportSubtotal)}</strong>
           </div>
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.6rem' }}>
-            <span style={{ color: 'var(--color-text-light)' }}>IVA ({CONTRACT_INFO.ivaRate * 100}%):</span>
+            <span style={{ color: 'var(--color-text-light)' }}>IVA ({ivaPercent}%):</span>
             <strong>${formatCurrency(reportIva)}</strong>
           </div>
           <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '2px solid var(--color-primary)', fontSize: '1.15rem' }}>
@@ -2418,10 +2560,10 @@ const Summary2 = ({ openHistoryOnLoad }) => {
                 }}>
                   <div><strong>Período:</strong> {formatDate(startDate)} al {formatDate(endDate)} ({daysCount} días)</div>
                   <div><strong>Cliente:</strong> {clientName}</div>
-                  <div><strong>Total Almacenaje:</strong> ${formatCurrency(reportTotalAlmacenaje)}</div>
+                  <div><strong>Total Almacenaje (Completo):</strong> ${formatCurrency(fullTotalAlmacenaje)}</div>
                   <div><strong>Servicios:</strong> ${formatCurrency(totalServicios)}</div>
                   <div style={{ marginTop: '0.25rem', paddingTop: '0.25rem', borderTop: '1px dashed var(--color-border)', color: 'var(--color-primary)', fontWeight: 'bold', fontSize: '0.95rem' }}>
-                    Total Liquidación: ${formatCurrency(reportGrandTotal)}
+                    Total Liquidación (con IVA): ${formatCurrency(fullGrandTotal)}
                   </div>
                 </div>
 
@@ -2512,8 +2654,8 @@ const Summary2 = ({ openHistoryOnLoad }) => {
                 </div>
                 <p style={{ fontSize: '0.8rem', color: 'var(--color-text-light)', margin: '0.25rem 0 0 0' }}>
                   {movementModalData.category === 'congelados'
-                    ? 'Almacenamiento Producto Congelado (-18°C) · Tarifa: $0.001 / libra / día'
-                    : 'Almacenamiento Productos Preparados · Tarifa: $0.038 / cesta / día'}
+                    ? `Almacenamiento Producto Congelado (-18°C) · Tarifa: $${formatPrice(ratePounds)} / libra / día`
+                    : `Almacenamiento Productos Preparados · Tarifa: $${formatPrice(rateBaskets)} / cesta / día`}
                 </p>
               </div>
               <button 
@@ -2774,33 +2916,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
         isOpen={billingModalOpen}
         onClose={() => setBillingModalOpen(false)}
         cutType="daily_cut"
-        cutData={activeCut ? {
-          ...activeCut,
-          startDate,
-          endDate,
-          clientName,
-          congeladosData: customCongelados || activeCut.congeladosData,
-          preparadosData: customPreparados || activeCut.preparadosData,
-          servicesData: customServices || activeCut.servicesData,
-          totals: {
-            ...(activeCut.totals || {}),
-            totalCongeladosMonto: congTotals.totalMonto,
-            totalPreparadosMonto: prepTotals.totalMonto,
-            totalServicios,
-            subtotal: reportSubtotal,
-            iva: reportIva,
-            granTotalFacturar: reportGrandTotal
-          },
-          totalsData: {
-            ...(activeCut.totalsData || {}),
-            totalCongeladosMonto: congTotals.totalMonto,
-            totalPreparadosMonto: prepTotals.totalMonto,
-            totalServicios,
-            subtotal: reportSubtotal,
-            iva: reportIva,
-            granTotalFacturar: reportGrandTotal
-          }
-        } : null}
+        cutData={billingCutData}
         onBillingSuccess={(updatedCut) => {
           setActiveCut(prev => prev ? ({ ...prev, ...updatedCut }) : prev);
           fetchDailyCuts().then(cuts => {

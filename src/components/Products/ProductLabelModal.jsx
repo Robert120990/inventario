@@ -25,6 +25,16 @@ const ProductLabelModal = ({ product, onClose }) => {
   
   const barcodeSvgRef = useRef(null);
 
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
   // Renderizar código de barras reactivamente adaptado a 72mm
   useEffect(() => {
     if (barcodeSvgRef.current && customSku) {
@@ -66,6 +76,7 @@ const ProductLabelModal = ({ product, onClose }) => {
       toast.error('Por favor permite las ventanas emergentes (pop-ups) para imprimir');
       return;
     }
+    printWindow.opener = null;
 
     const svgContent = barcodeSvgRef.current ? barcodeSvgRef.current.outerHTML : '';
     const numCopies = Math.max(1, parseInt(copies, 10) || 1);
@@ -357,7 +368,16 @@ const ProductLabelModal = ({ product, onClose }) => {
         toast.success('Etiquetas exportadas a PDF exitosamente');
       };
 
-      img.src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svgData)));
+      img.onerror = () => {
+        toast.error('No se pudo renderizar el código de barras para exportar a PDF');
+      };
+
+      const utf8Bytes = new TextEncoder().encode(svgData);
+      let binary = '';
+      for (let i = 0; i < utf8Bytes.length; i += 1) {
+        binary += String.fromCharCode(utf8Bytes[i]);
+      }
+      img.src = 'data:image/svg+xml;base64,' + btoa(binary);
     } catch (err) {
       console.error(err);
       toast.error('Error al generar PDF de etiquetas: ' + err.message);
@@ -375,23 +395,34 @@ const ProductLabelModal = ({ product, onClose }) => {
   };
 
   return (
-    <div className="modal-overlay">
-      <div className="modal-content" style={{ maxWidth: '720px', width: '95%' }}>
+    <div
+      className="modal-overlay"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className="modal-content"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="product-label-modal-title"
+        style={{ maxWidth: '720px', width: '95%' }}
+      >
         <div className="topbar" style={{ marginBottom: '1.25rem', borderBottom: 'none' }}>
           <div>
-            <h2 style={{ fontSize: '1.25rem', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <h2 id="product-label-modal-title" style={{ fontSize: '1.25rem', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
               <Printer size={22} /> Imprimir Etiqueta Térmica (72mm)
             </h2>
             <p style={{ color: 'var(--color-text-light)', fontSize: '0.8rem', margin: '0.2rem 0 0 0' }}>
               Configurada para impresoras térmicas de ticket de 72mm (rollo de 80mm) con contorno de corte e información de producto.
             </p>
           </div>
-          <button type="button" className="btn btn-outline" onClick={onClose} style={{ padding: '0.25rem' }}>
+          <button type="button" className="btn btn-outline" onClick={onClose} aria-label="Cerrar impresor de etiquetas" style={{ padding: '0.25rem' }}>
             <X size={18} />
           </button>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1.5rem', alignItems: 'start' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: '1.5rem', alignItems: 'start' }}>
           {/* Panel de Configuración */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
             <div className="form-group" style={{ marginBottom: 0 }}>
@@ -406,7 +437,7 @@ const ProductLabelModal = ({ product, onClose }) => {
               />
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 140px), 1fr))', gap: '0.75rem' }}>
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label className="form-label" style={{ fontSize: '0.8rem' }}>Categoría / Detalle</label>
                 <input
@@ -432,7 +463,7 @@ const ProductLabelModal = ({ product, onClose }) => {
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 140px), 1fr))', gap: '0.75rem' }}>
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label className="form-label" style={{ fontSize: '0.8rem' }}>Código / SKU</label>
                 <input
@@ -459,7 +490,7 @@ const ProductLabelModal = ({ product, onClose }) => {
               </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 140px), 1fr))', gap: '0.75rem' }}>
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label className="form-label" style={{ fontSize: '0.8rem' }}>Formato de Impresora</label>
                 <select

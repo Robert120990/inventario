@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { useInventory } from '../../context/InventoryContext';
 import { Plus, Download, Search, SlidersHorizontal, X, FileSpreadsheet, Printer } from 'lucide-react';
 import { toast } from 'react-hot-toast';
@@ -51,6 +51,18 @@ const ProductList = () => {
   const allowExport = canExport('products');
   const showActions = true;
 
+  useEffect(() => {
+    if (!isAdding) return undefined;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setIsAdding(false);
+        setEditingProduct(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isAdding]);
+
   const filteredProducts = useMemo(() => {
     const minimum = minPrice === '' ? null : Number(minPrice);
     const maximum = maxPrice === '' ? null : Number(maxPrice);
@@ -70,8 +82,8 @@ const ProductList = () => {
         && (minimum === null || price >= minimum)
         && (maximum === null || price <= maximum);
     }).sort((a, b) => {
-      if (sortBy === 'sku-asc') return a.sku.localeCompare(b.sku, undefined, { numeric: true });
-      if (sortBy === 'sku-desc') return b.sku.localeCompare(a.sku, undefined, { numeric: true });
+      if (sortBy === 'sku-asc') return String(a.sku || '').localeCompare(String(b.sku || ''), undefined, { numeric: true });
+      if (sortBy === 'sku-desc') return String(b.sku || '').localeCompare(String(a.sku || ''), undefined, { numeric: true });
       if (sortBy === 'description-asc') return (a.description || '').localeCompare(b.description || '');
       if (sortBy === 'price-asc') return number(a.price) - number(b.price);
       if (sortBy === 'price-desc') return number(b.price) - number(a.price);
@@ -262,8 +274,8 @@ const ProductList = () => {
                             fontSize: '0.65rem',
                             padding: '0.08rem 0.4rem',
                             borderRadius: '999px',
-                            backgroundColor: 'rgba(239, 68, 68, 0.14)',
-                            color: '#dc2626',
+                            backgroundColor: 'var(--color-danger-bg)',
+                            color: 'var(--color-danger)',
                             fontWeight: 700
                           }}
                         >
@@ -276,8 +288,8 @@ const ProductList = () => {
                             fontSize: '0.65rem',
                             padding: '0.08rem 0.4rem',
                             borderRadius: '999px',
-                            backgroundColor: 'rgba(245, 158, 11, 0.16)',
-                            color: '#b45309',
+                            backgroundColor: 'var(--color-warning-bg)',
+                            color: 'var(--color-warning)',
                             fontWeight: 700
                           }}
                         >
@@ -290,8 +302,8 @@ const ProductList = () => {
                             fontSize: '0.63rem',
                             padding: '0.06rem 0.36rem',
                             borderRadius: '999px',
-                            backgroundColor: 'rgba(16, 185, 129, 0.12)',
-                            color: '#059669',
+                            backgroundColor: 'var(--color-success-bg)',
+                            color: 'var(--color-success)',
                             fontWeight: 600
                           }}
                         >
@@ -349,8 +361,21 @@ const ProductList = () => {
       </div>
 
       {isAdding && (
-        <div className="modal-overlay">
-          <div className="modal-content">
+        <div
+          className="modal-overlay"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setIsAdding(false);
+              setEditingProduct(null);
+            }
+          }}
+        >
+          <div
+            className="modal-content"
+            role="dialog"
+            aria-modal="true"
+            aria-label={editingProduct ? 'Editar Producto' : 'Nuevo Producto'}
+          >
             <ProductForm onCancel={() => { setIsAdding(false); setEditingProduct(null); }} initialData={editingProduct} />
           </div>
         </div>

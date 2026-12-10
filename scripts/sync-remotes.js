@@ -1,11 +1,21 @@
-import { execSync } from 'child_process';
-import https from 'https';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import https from 'node:https';
+
+const runGit = (args, options = {}) =>
+  execFileSync('git', args, { encoding: 'utf8', ...options });
+
+const runNpmBuild = () => {
+  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  execFileSync(npmCmd, ['run', 'build'], { stdio: 'inherit', shell: process.platform === 'win32' });
+};
 
 /**
  * Automates multi-remote synchronization for Inventario Pro:
- * 1. Runs build to increment semantic version and sync changelog
- * 2. Pushes main and master branches to origin (Raul) and upstream (Robert)
- * 3. Verifies production deployment on Vercel
+ * 1. Fetches remotes to prevent out-of-date pushes
+ * 2. Commits ONLY explicitly staged changes (never runs `git add .`)
+ * 3. Pushes HEAD to main and master on origin and upstream, failing on any push error
+ * 4. Verifies production deployment on Vercel
  */
 async function syncRemotes() {
   console.log('\n======================================================');
@@ -13,48 +23,75 @@ async function syncRemotes() {
   console.log('======================================================\n');
 
   try {
-    // 1. Verificar cambios locales
-    const status = execSync('git status --porcelain', { encoding: 'utf8' }).trim();
-    if (status) {
-      console.log('📦 Cambios detectados. Generando compilación y versionado semántico...');
-      execSync('npm run build', { stdio: 'inherit' });
-      execSync('git add .', { stdio: 'inherit' });
-      
-      const commitMsg = process.argv.slice(2).join(' ') || 'chore: automated multi-remote sync and version bump';
-      execSync(`git commit -m "${commitMsg}"`, { stdio: 'inherit' });
+    // 1. Actualizar referencias remotas antes de cualquier operación
+    console.log('🔄 Ejecutando git fetch --all --prune...');
+    runGit(['fetch', '--all', '--prune'], { stdio: 'inherit' });
+
+    // 2. Verificar cambios en el árbol y en el índice (staged)
+    const stagedFiles = runGit(['diff', '--cached', '--name-only']).trim();
+    const status = runGit(['status', '--porcelain']).trim();
+
+    if (stagedFiles) {
+      console.log('📦 Cambios preparados (staged) detectados. Generando compilación y versionado semántico...');
+      runNpmBuild();
+
+      const generatedFiles = [
+        'src/config/version.json',
+        'public/version.json',
+        'public/changelog.json'
+      ].filter((filePath) => fs.existsSync(filePath));
+
+      if (generatedFiles.length > 0) {
+        runGit(['add', '--', ...generatedFiles], { stdio: 'inherit' });
+      }
+
+      const commitMsg = process.argv.slice(2).join(' ').trim() || 'chore: automated multi-remote sync and version bump';
+      runGit(['commit', '-m', commitMsg], { stdio: 'inherit' });
       console.log(`✅ Commit creado: "${commitMsg}"\n`);
+    } else if (status) {
+      console.error('⚠️ Se detectaron cambios sin preparar (unstaged) y ningún archivo en staging.');
+      console.error('   Por seguridad este script no ejecuta "git add .".');
+      console.error('   Prepara explícitamente los archivos con "git add <rutas>" y vuelve a ejecutar.');
+      process.exit(1);
     } else {
       console.log('ℹ️ No hay cambios pendientes por commitear. Procediendo con el push...\n');
     }
 
-    // 2. Empujar a origin y upstream en main y master
-    console.log('🔄 Enviando a origin (Raúl) y upstream (Roberto)...');
+    // 3. Empujar HEAD a origin y upstream en master y main
+    console.log('🔄 Enviando HEAD a origin y upstream...');
 
     const pushTargets = [
-      { remote: 'origin', spec: 'main:master' },
-      { remote: 'upstream', spec: 'main:master' },
-      { remote: 'origin', spec: 'main:main' },
-      { remote: 'upstream', spec: 'main:main' }
+      { remote: 'origin', spec: 'HEAD:master' },
+      { remote: 'upstream', spec: 'HEAD:master' },
+      { remote: 'origin', spec: 'HEAD:main' },
+      { remote: 'upstream', spec: 'HEAD:main' }
     ];
 
+    const failedTargets = [];
     for (const target of pushTargets) {
       try {
         console.log(`  -> git push ${target.remote} ${target.spec}`);
-        execSync(`git push ${target.remote} ${target.spec}`, { stdio: 'inherit' });
+        runGit(['push', target.remote, target.spec], { stdio: 'inherit' });
       } catch (pushErr) {
-        console.warn(`  ⚠️ Advertencia al empujar a ${target.remote} (${target.spec}):`, pushErr.message);
+        failedTargets.push(`${target.remote} (${target.spec})`);
+        console.error(`  ❌ Error al empujar a ${target.remote} (${target.spec}):`, pushErr.message);
       }
+    }
+
+    if (failedTargets.length > 0) {
+      console.error(`\n❌ Falló la sincronización en ${failedTargets.length} destino(s): ${failedTargets.join(', ')}`);
+      process.exit(1);
     }
 
     console.log('\n✨ Todos los repositorios han sido sincronizados exitosamente.');
 
-    // 3. Verificar estado en Vercel
+    // 4. Verificar estado en Vercel
     console.log('⏳ Esperando 12s para consultar el despliegue en Vercel...');
     await new Promise(resolve => setTimeout(resolve, 12000));
 
     https.get('https://inventario-coldroom.vercel.app/version.json', (res) => {
       let data = '';
-      res.on('data', chunk => data += chunk);
+      res.on('data', chunk => { data += chunk; });
       res.on('end', () => {
         try {
           const v = JSON.parse(data);
@@ -72,7 +109,6 @@ async function syncRemotes() {
     }).on('error', (err) => {
       console.log('⚠️ No se pudo verificar Vercel:', err.message);
     });
-
   } catch (err) {
     console.error('\n❌ Error durante la sincronización:', err.message);
     process.exit(1);

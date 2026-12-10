@@ -1,4 +1,5 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, HelpCircle, X } from 'lucide-react';
 
 let listener = null;
@@ -50,6 +51,10 @@ export const confirmAction = ({
 
 export const ConfirmDialogHost = () => {
   const [request, setRequest] = useState(activeRequest);
+  const dialogRef = useRef(null);
+  const cancelBtnRef = useRef(null);
+  const confirmBtnRef = useRef(null);
+  const previousFocusRef = useRef(null);
 
   useEffect(() => {
     listener = (nextReq) => {
@@ -61,42 +66,97 @@ export const ConfirmDialogHost = () => {
     };
   }, []);
 
+  const restoreFocus = useCallback(() => {
+    const prevEl = previousFocusRef.current;
+    previousFocusRef.current = null;
+    if (prevEl && typeof prevEl.focus === 'function' && document.contains(prevEl)) {
+      try {
+        prevEl.focus();
+      } catch {
+        // Ignorar si el elemento ya no es enfocable
+      }
+    }
+  }, []);
+
   const finish = useCallback((accepted) => {
     if (!activeRequest) return;
     const current = activeRequest;
     activeRequest = null;
     setRequest(null);
+    if (pendingQueue.length === 0) {
+      restoreFocus();
+    }
     current.resolve(Boolean(accepted));
     flushNextRequest();
-  }, []);
+  }, [restoreFocus]);
 
   useEffect(() => {
     if (!request) return undefined;
+
+    if (!previousFocusRef.current && typeof document !== 'undefined') {
+      previousFocusRef.current = document.activeElement;
+    }
+
+    const isDangerReq = request.variant !== 'primary';
+    const targetBtn = isDangerReq ? cancelBtnRef.current : confirmBtnRef.current;
+    if (targetBtn && typeof targetBtn.focus === 'function') {
+      targetBtn.focus();
+    }
+
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
         finish(false);
+        return;
+      }
+
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusable = Array.from(
+          dialogRef.current.querySelectorAll(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        );
+        if (focusable.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey) {
+          if (document.activeElement === first || !dialogRef.current.contains(document.activeElement)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (document.activeElement === last || !dialogRef.current.contains(document.activeElement)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [request, finish]);
 
-  if (!request) return null;
+  if (!request || typeof document === 'undefined') return null;
 
   const isDanger = request.variant !== 'primary';
 
-  return (
+  return createPortal(
     <div
-      className="modal-overlay"
+      className="modal-overlay confirm-dialog-overlay"
       onClick={() => finish(false)}
-      style={{ zIndex: 1400, padding: '1rem' }}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="confirm-dialog-title"
+      style={{ zIndex: 1500, padding: '1rem' }}
     >
       <div
-        className="modal-content"
+        ref={dialogRef}
+        className="modal-content confirm-dialog-content"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="confirm-dialog-title"
+        aria-describedby="confirm-dialog-message"
         onClick={(e) => e.stopPropagation()}
         style={{
           maxWidth: '460px',
@@ -156,11 +216,12 @@ export const ConfirmDialogHost = () => {
             onClick={() => finish(false)}
             aria-label="Cerrar confirmación"
             style={{
-              width: '32px',
-              height: '32px',
+              width: '36px',
+              height: '36px',
               padding: 0,
               borderRadius: '50%',
-              border: '1px solid var(--color-border)'
+              border: '1px solid var(--color-border)',
+              flexShrink: 0
             }}
           >
             <X size={16} />
@@ -169,6 +230,7 @@ export const ConfirmDialogHost = () => {
 
         {/* Body */}
         <div
+          id="confirm-dialog-message"
           style={{
             padding: '1.15rem 1.35rem',
             fontSize: '0.9rem',
@@ -193,23 +255,27 @@ export const ConfirmDialogHost = () => {
           }}
         >
           <button
+            ref={cancelBtnRef}
             type="button"
             className="btn btn-outline"
             onClick={() => finish(false)}
+            autoFocus={isDanger}
           >
             {request.cancelLabel}
           </button>
           <button
+            ref={confirmBtnRef}
             type="button"
             className={`btn ${isDanger ? 'btn-danger' : 'btn-primary'}`}
             onClick={() => finish(true)}
-            autoFocus
+            autoFocus={!isDanger}
           >
             {request.confirmLabel}
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
 

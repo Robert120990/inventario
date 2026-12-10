@@ -24,6 +24,37 @@ const FULL_LOCALSTORAGE_MIRROR_KEYS = new Set([
   'insuranceCuts'
 ]);
 
+const SENSITIVE_SNAPSHOT_KEYS = new Set([
+  'users',
+  'roles',
+  'dailyCuts',
+  'insuranceCuts',
+  'movements',
+  'notifications',
+  'systemLogs',
+  'activeSessions',
+  'lastAuthUser'
+]);
+
+const SENSITIVE_SNAPSHOT_PREFIXES = ['dailyCut_', 'insuranceCut_'];
+
+const isSensitiveSnapshotKey = (key) => {
+  if (!key) return false;
+  if (SENSITIVE_SNAPSHOT_KEYS.has(key)) return true;
+  return SENSITIVE_SNAPSHOT_PREFIXES.some((prefix) => String(key).startsWith(prefix));
+};
+
+/**
+ * Devuelve el factor de impacto en stock según el tipo de movimiento:
+ * +1 para 'in' / 'entrada' (case-insensitive), -1 para 'out' / 'salida'.
+ */
+export const getMovementStockFactor = (type) => {
+  const normalized = String(type || '').trim().toLowerCase();
+  if (normalized === 'in' || normalized === 'entrada') return 1;
+  if (normalized === 'out' || normalized === 'salida') return -1;
+  return 0;
+};
+
 const isBrowserOnline = () =>
   typeof navigator === 'undefined' || navigator.onLine !== false;
 
@@ -183,6 +214,105 @@ const idbGetAll = async (storeName) => {
       resolve([]);
     }
   });
+};
+
+const idbDeleteSnapshots = async (predicate) => {
+  const db = await openOnDemandDB();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction('snapshots', 'readwrite');
+      const store = tx.objectStore('snapshots');
+      const req = typeof store.getAllKeys === 'function' ? store.getAllKeys() : store.getAll();
+      req.onsuccess = () => {
+        const entries = Array.isArray(req.result) ? req.result : [];
+        entries.forEach((entry) => {
+          const key = typeof entry === 'string' ? entry : entry?.key;
+          if (key && predicate(key)) {
+            store.delete(key);
+          }
+        });
+      };
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
+};
+
+/**
+ * Elimina snapshots sensibles en memoria, localStorage e IndexedDB,
+ * borra el espejo legacy de cola y lastAuthUser, preservando intactas
+ * las colas aisladas por cuenta de usuario (inv_ondemand_queue_u_* / inv_ondemand_queue_v2_u_*).
+ */
+export const clearSensitiveOfflineSnapshots = () => {
+  ensureStorageCoherence();
+
+  for (const key of Array.from(_memorySnapshots.keys())) {
+    if (isSensitiveSnapshotKey(key)) {
+      _memorySnapshots.delete(key);
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.removeItem(`${SNAPSHOT_PREFIX}${key}`);
+        } catch {
+          // Ignorar
+        }
+      }
+    }
+  }
+
+  if (typeof localStorage !== 'undefined') {
+    SENSITIVE_SNAPSHOT_KEYS.forEach((key) => {
+      try {
+        localStorage.removeItem(`${SNAPSHOT_PREFIX}${key}`);
+      } catch {
+        // Ignorar
+      }
+    });
+
+    try {
+      localStorage.removeItem(QUEUE_STORAGE_KEY);
+    } catch {
+      // Ignorar
+    }
+
+    try {
+      Object.keys(localStorage).forEach((storageKey) => {
+        if (!storageKey.startsWith(SNAPSHOT_PREFIX)) return;
+        const snapKey = storageKey.slice(SNAPSHOT_PREFIX.length);
+        if (isSensitiveSnapshotKey(snapKey)) {
+          localStorage.removeItem(storageKey);
+        }
+      });
+    } catch {
+      // Ignorar si localStorage mock no soporta Object.keys
+    }
+  }
+
+  // Limpiar cursor y contadores de snapshots sensibles en metadatos sin afectar colas de usuario
+  const currentMeta = getOnDemandMeta();
+  const nextBounded = { ...(currentMeta.boundedSnapshots || {}) };
+  Object.keys(nextBounded).forEach((k) => {
+    if (isSensitiveSnapshotKey(k)) {
+      delete nextBounded[k];
+    }
+  });
+  _memoryMeta = {
+    ...currentMeta,
+    syncCursor: null,
+    boundedSnapshots: nextBounded
+  };
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(META_STORAGE_KEY, JSON.stringify(_memoryMeta));
+    } catch {
+      // Ignorar
+    }
+  }
+  idbPut('meta', { key: 'global', data: _memoryMeta, updatedAt: new Date().toISOString() });
+
+  return idbDeleteSnapshots(isSensitiveSnapshotKey);
 };
 
 /**
@@ -376,6 +506,13 @@ export const setActiveOfflineUser = (user, options = {}) => {
   // Logout o sesión expirada: proteger la cola del usuario saliente sin eliminarla
   _activeUser = { id: null, username: null };
   _loggedOut = options.reset ? false : true;
+  if ((options.loggedOut || options.sessionExpired) && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(QUEUE_STORAGE_KEY);
+    } catch {
+      // Ignorar
+    }
+  }
   if (options.sessionExpired) {
     setOnDemandConnectivity({
       waitingAuth: true,
@@ -1178,11 +1315,24 @@ export const syncOfflineQueueWithServer = async ({
         (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429)
       ) {
         const errData = await res.json().catch(() => ({}));
+        const errText = String(errData.error || '');
+        const inferredCode = errData.code || (
+          res.status === 409
+            ? (/(bloqueado|cerrado|locked)/i.test(errText)
+                ? 'LOCKED_CUT'
+                : (errData.serverRecord ? 'VERSION_CONFLICT' : 'CONFLICT'))
+            : res.status === 403
+              ? 'FORBIDDEN'
+              : res.status === 404
+                ? 'NOT_FOUND'
+                : 'VALIDATION_ERROR'
+        );
         failedCount++;
         remainingQueue.push({
           ...item,
           status: 'conflict',
-          conflictCode: errData.code || (res.status === 409 ? 'CONFLICT' : 'VALIDATION_ERROR'),
+          conflictCode: inferredCode,
+          httpStatus: res.status,
           serverRecord: errData.serverRecord || null,
           attempts: (item.attempts || 0) + 1,
           error: errData.error || `Requiere revisión (HTTP ${res.status})`

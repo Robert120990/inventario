@@ -532,7 +532,7 @@ const MovementList = () => {
                   borderRadius: '5px',
                   border: 'none',
                   background: typeFilter === 'all' ? 'var(--color-primary)' : 'transparent',
-                  color: typeFilter === 'all' ? 'white' : 'var(--color-text-light)',
+                  color: typeFilter === 'all' ? 'var(--color-on-primary, #ffffff)' : 'var(--color-text-light)',
                   cursor: 'pointer',
                   fontWeight: typeFilter === 'all' ? '600' : 'normal'
                 }}
@@ -580,7 +580,7 @@ const MovementList = () => {
             </div>
 
             {/* Date Range Filter */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap', flex: '1 1 260px', minWidth: 0 }}>
               <label style={{ fontSize: '0.75rem', color: 'var(--color-text-light)', whiteSpace: 'nowrap' }}>
                 Desde:
               </label>
@@ -597,7 +597,7 @@ const MovementList = () => {
                   }
                 }}
                 className="form-input"
-                style={{ width: '130px', padding: '0.28rem 0.45rem', fontSize: '0.76rem', marginBottom: 0 }}
+                style={{ width: 'auto', minWidth: '140px', maxWidth: '175px', flex: '1 1 140px', padding: '0.28rem 0.45rem', fontSize: '0.76rem', marginBottom: 0 }}
               />
               <label style={{ fontSize: '0.75rem', color: 'var(--color-text-light)', whiteSpace: 'nowrap' }}>
                 Hasta:
@@ -615,7 +615,7 @@ const MovementList = () => {
                   }
                 }}
                 className="form-input"
-                style={{ width: '130px', padding: '0.28rem 0.45rem', fontSize: '0.76rem', marginBottom: 0 }}
+                style={{ width: 'auto', minWidth: '140px', maxWidth: '175px', flex: '1 1 140px', padding: '0.28rem 0.45rem', fontSize: '0.76rem', marginBottom: 0 }}
               />
               {(startDateFilter || endDateFilter) && (
                 <button
@@ -971,7 +971,7 @@ const MovementList = () => {
               Página <strong>{validCurrentPage}</strong> de <strong>{totalPages}</strong> ({totalItems} movimientos)
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className="btn btn-outline"
@@ -1004,7 +1004,7 @@ const MovementList = () => {
                     borderRadius: 'var(--radius)',
                     border: pageNum === validCurrentPage ? '1px solid var(--color-primary)' : '1px solid var(--color-border)',
                     background: pageNum === validCurrentPage ? 'var(--color-primary)' : 'transparent',
-                    color: pageNum === validCurrentPage ? 'white' : 'var(--color-text)',
+                    color: pageNum === validCurrentPage ? 'var(--color-on-primary, #ffffff)' : 'var(--color-text)',
                     cursor: 'pointer',
                     fontWeight: pageNum === validCurrentPage ? '700' : '500',
                     minWidth: '30px'

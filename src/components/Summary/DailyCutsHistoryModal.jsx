@@ -127,7 +127,7 @@ export default function DailyCutsHistoryModal({ isOpen, onClose, onSelectCut, ac
       return;
     }
 
-    const res = await deleteDailyCut(cut.id, cut.title);
+    const res = await deleteDailyCut(cut.id);
     if (res && res.success) {
       toast.success('Corte eliminado con éxito.');
       loadHistory();

@@ -21,6 +21,18 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
     }
   }, [isSecurityView]);
 
+  // Close mobile drawer when pressing Escape
+  React.useEffect(() => {
+    if (!isMobileOpen) return undefined;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        closeMobileMenu();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isMobileOpen, closeMobileMenu]);
+
   const hasAnySecurityAccess =
     canView('security-users') ||
     canView('security-access') ||
@@ -182,6 +194,8 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
         {hasAnySecurityAccess && (
           <div style={{ marginTop: '0.6rem', borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '0.6rem' }}>
             <button
+              type="button"
+              aria-expanded={!isCollapsed && isSecurityOpen}
               onClick={() => {
                 if (isCollapsed) setIsCollapsed(false);
                 setIsSecurityOpen(!isSecurityOpen);
@@ -401,15 +415,25 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
 
         {!isCollapsed && (
           <div style={{ display: 'flex', justifyContent: 'center', marginTop: '0.35rem' }}>
-            <button
-              onClick={() => setCurrentView('security-changelog')}
-              className="version-pill-badge"
-              style={{ padding: '0.2rem 0.75rem', border: '1px solid rgba(255, 255, 255, 0.12)' }}
-              title="Ver Historial de Cambios y Novedades"
-              type="button"
-            >
-              <span className="version-pill-number" style={{ fontSize: '0.75rem' }}>{APP_DISPLAY_VERSION}</span>
-            </button>
+            {canView('security-changelog') ? (
+              <button
+                onClick={() => setCurrentView('security-changelog')}
+                className="version-pill-badge"
+                style={{ padding: '0.2rem 0.75rem', border: '1px solid rgba(255, 255, 255, 0.12)' }}
+                title="Ver Historial de Cambios y Novedades"
+                type="button"
+              >
+                <span className="version-pill-number" style={{ fontSize: '0.75rem' }}>{APP_DISPLAY_VERSION}</span>
+              </button>
+            ) : (
+              <div
+                className="version-pill-badge"
+                style={{ padding: '0.2rem 0.75rem', border: '1px solid rgba(255, 255, 255, 0.12)', cursor: 'default' }}
+                aria-label={`Versión ${APP_DISPLAY_VERSION}`}
+              >
+                <span className="version-pill-number" style={{ fontSize: '0.75rem' }}>{APP_DISPLAY_VERSION}</span>
+              </div>
+            )}
           </div>
         )}
 

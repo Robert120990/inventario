@@ -157,8 +157,8 @@ const ProductForm = ({ onCancel, initialData }) => {
               </div>
             </>
           ) : (
-            <div style={{ marginTop: '1.5rem', padding: '1rem', backgroundColor: 'var(--color-bg-secondary, #f8fafc)', borderRadius: '8px', border: '1px solid var(--color-border)' }}>
-              <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--color-text-muted)' }}>
+            <div style={{ marginTop: '1.5rem', padding: '1rem', backgroundColor: 'var(--color-surface)', borderRadius: '8px', border: '1px solid var(--color-border)' }}>
+              <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--color-text-light)' }}>
                 ℹ️ <strong>Control de Existencias:</strong> Las existencias físicas de este producto están protegidas contra modificaciones directas. Para registrar entradas, salidas o ajustes físicos, utilice los módulos de <strong>Movimientos</strong> o <strong>Conteo de Inventario</strong>.
               </p>
             </div>

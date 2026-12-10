@@ -5,7 +5,8 @@ import { toast } from 'react-hot-toast';
 import { SYSTEM_MODULES, GROUPS_ORDER } from '../../../config/modules';
 
 const UserAccess = ({ initialSelectedUserId }) => {
-  const { users, roles, fetchUsers, updateUserPermissions, currentUser } = useInventory();
+  const { users, roles, fetchUsers, updateUserPermissions, currentUser, canEdit } = useInventory();
+  const allowEdit = canEdit('security-access');
   const [selectedUserId, setSelectedUserId] = useState(initialSelectedUserId ? String(initialSelectedUserId) : '');
   const [permissions, setPermissions] = useState({});
   const [saving, setSaving] = useState(false);
@@ -63,6 +64,7 @@ const UserAccess = ({ initialSelectedUserId }) => {
   }, [selectedUserId, selectedUser, roles]);
 
   const handleToggle = (moduleId, action) => {
+    if (!allowEdit) return;
     setPermissions(prev => {
       const currentMod = prev[moduleId] || {};
       const nextVal = !currentMod[action];
@@ -88,6 +90,7 @@ const UserAccess = ({ initialSelectedUserId }) => {
   };
 
   const handleSetAll = (enable) => {
+    if (!allowEdit) return;
     const next = {};
     SYSTEM_MODULES.forEach(m => {
       next[m.id] = {
@@ -102,6 +105,7 @@ const UserAccess = ({ initialSelectedUserId }) => {
   };
 
   const handleSetReadOnly = () => {
+    if (!allowEdit) return;
     const next = {};
     SYSTEM_MODULES.forEach(m => {
       next[m.id] = {
@@ -116,6 +120,7 @@ const UserAccess = ({ initialSelectedUserId }) => {
   };
 
   const handleToggleGroup = (groupName, enable) => {
+    if (!allowEdit) return;
     setPermissions(prev => {
       const updated = { ...prev };
       SYSTEM_MODULES.filter(m => m.group === groupName).forEach(m => {
@@ -132,7 +137,7 @@ const UserAccess = ({ initialSelectedUserId }) => {
   };
 
   const handleSave = async () => {
-    if (!selectedUserId) return;
+    if (!allowEdit || !selectedUserId) return;
     setSaving(true);
     try {
       const res = await updateUserPermissions(Number(selectedUserId), permissions);
@@ -167,9 +172,11 @@ const UserAccess = ({ initialSelectedUserId }) => {
             Cada pantalla del sistema cuenta con su respectivo permiso de visualización, edición y descarga de archivos.
           </p>
         </div>
-        <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
-          <Save size={18} /> {saving ? 'Guardando...' : 'Guardar Cambios'}
-        </button>
+        {allowEdit && (
+          <button type="button" className="btn btn-primary" onClick={handleSave} disabled={saving}>
+            <Save size={18} /> {saving ? 'Guardando...' : 'Guardar Cambios'}
+          </button>
+        )}
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', marginBottom: '2rem' }}>
@@ -199,18 +206,20 @@ const UserAccess = ({ initialSelectedUserId }) => {
               </div>
             </div>
 
-            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
-              <span style={{ fontSize: '0.75rem', color: 'var(--color-text-light)', marginRight: '0.25rem' }}>Plantillas Rápidas:</span>
-              <button type="button" className="btn btn-outline" onClick={() => handleSetAll(true)} style={{ fontSize: '0.75rem', padding: '0.35rem 0.75rem' }}>
-                <Sparkles size={13} style={{ color: 'var(--color-success)' }} /> Acceso Total
-              </button>
-              <button type="button" className="btn btn-outline" onClick={handleSetReadOnly} style={{ fontSize: '0.75rem', padding: '0.35rem 0.75rem' }}>
-                <Eye size={13} style={{ color: 'var(--color-primary)' }} /> Solo Lectura
-              </button>
-              <button type="button" className="btn btn-outline" onClick={() => handleSetAll(false)} style={{ fontSize: '0.75rem', padding: '0.35rem 0.75rem', color: 'var(--color-danger)' }}>
-                <X size={13} /> Denegar Todo
-              </button>
-            </div>
+            {allowEdit && (
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                <span style={{ fontSize: '0.75rem', color: 'var(--color-text-light)', marginRight: '0.25rem' }}>Plantillas Rápidas:</span>
+                <button type="button" className="btn btn-outline" onClick={() => handleSetAll(true)} style={{ fontSize: '0.75rem', padding: '0.35rem 0.75rem' }}>
+                  <Sparkles size={13} style={{ color: 'var(--color-success)' }} /> Acceso Total
+                </button>
+                <button type="button" className="btn btn-outline" onClick={handleSetReadOnly} style={{ fontSize: '0.75rem', padding: '0.35rem 0.75rem' }}>
+                  <Eye size={13} style={{ color: 'var(--color-primary)' }} /> Solo Lectura
+                </button>
+                <button type="button" className="btn btn-outline" onClick={() => handleSetAll(false)} style={{ fontSize: '0.75rem', padding: '0.35rem 0.75rem', color: 'var(--color-danger)' }}>
+                  <X size={13} /> Denegar Todo
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -283,23 +292,25 @@ const UserAccess = ({ initialSelectedUserId }) => {
                           <span style={{ fontWeight: '700', fontSize: '0.85rem', color: 'var(--color-primary)', textTransform: 'uppercase', letterSpacing: '0.06em', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                             <Layers size={14} /> {groupObj.group}
                           </span>
-                          <div style={{ display: 'flex', gap: '0.4rem' }}>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleGroup(groupObj.group, true)}
-                              style={{ background: 'none', border: 'none', color: 'var(--color-success)', fontSize: '0.7rem', cursor: 'pointer', fontWeight: '600' }}
-                            >
-                              + Activar Grupo
-                            </button>
-                            <span style={{ color: 'var(--color-border)' }}>|</span>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleGroup(groupObj.group, false)}
-                              style={{ background: 'none', border: 'none', color: 'var(--color-danger)', fontSize: '0.7rem', cursor: 'pointer', fontWeight: '600' }}
-                            >
-                              - Desactivar Grupo
-                            </button>
-                          </div>
+                          {allowEdit && (
+                            <div style={{ display: 'flex', gap: '0.4rem' }}>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleGroup(groupObj.group, true)}
+                                style={{ background: 'none', border: 'none', color: 'var(--color-success)', fontSize: '0.7rem', cursor: 'pointer', fontWeight: '600' }}
+                              >
+                                + Activar Grupo
+                              </button>
+                              <span style={{ color: 'var(--color-border)' }}>|</span>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleGroup(groupObj.group, false)}
+                                style={{ background: 'none', border: 'none', color: 'var(--color-danger)', fontSize: '0.7rem', cursor: 'pointer', fontWeight: '600' }}
+                              >
+                                - Desactivar Grupo
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -324,9 +335,13 @@ const UserAccess = ({ initialSelectedUserId }) => {
                           <td style={{ textAlign: 'center' }}>
                             <button
                               type="button"
+                              disabled={!allowEdit}
                               className={`perm-toggle-btn ${modPerms.view ? 'active view-act' : ''}`}
                               onClick={() => handleToggle(mod.id, 'view')}
                               title={modPerms.view ? 'Acceso habilitado' : 'Acceso deshabilitado'}
+                              aria-label={`Permiso Ver para ${mod.name}`}
+                              aria-pressed={Boolean(modPerms.view)}
+                              style={!allowEdit ? { opacity: 0.65, cursor: 'not-allowed' } : undefined}
                             >
                               {modPerms.view ? <Check size={18} /> : <X size={18} />}
                             </button>
@@ -337,9 +352,13 @@ const UserAccess = ({ initialSelectedUserId }) => {
                             {mod.actions.includes('create') ? (
                               <button
                                 type="button"
+                                disabled={!allowEdit}
                                 className={`perm-toggle-btn ${modPerms.create ? 'active' : ''}`}
                                 onClick={() => handleToggle(mod.id, 'create')}
                                 title={modPerms.create ? 'Permiso para crear' : 'Sin permiso de creación'}
+                                aria-label={`Permiso Crear para ${mod.name}`}
+                                aria-pressed={Boolean(modPerms.create)}
+                                style={!allowEdit ? { opacity: 0.65, cursor: 'not-allowed' } : undefined}
                               >
                                 {modPerms.create ? <Check size={18} /> : <X size={18} />}
                               </button>
@@ -353,9 +372,13 @@ const UserAccess = ({ initialSelectedUserId }) => {
                             {mod.actions.includes('edit') ? (
                               <button
                                 type="button"
+                                disabled={!allowEdit}
                                 className={`perm-toggle-btn ${modPerms.edit ? 'active' : ''}`}
                                 onClick={() => handleToggle(mod.id, 'edit')}
                                 title={modPerms.edit ? 'Permiso para editar' : 'Sin permiso de edición'}
+                                aria-label={`Permiso Editar para ${mod.name}`}
+                                aria-pressed={Boolean(modPerms.edit)}
+                                style={!allowEdit ? { opacity: 0.65, cursor: 'not-allowed' } : undefined}
                               >
                                 {modPerms.edit ? <Check size={18} /> : <X size={18} />}
                               </button>
@@ -369,9 +392,13 @@ const UserAccess = ({ initialSelectedUserId }) => {
                             {mod.actions.includes('delete') ? (
                               <button
                                 type="button"
+                                disabled={!allowEdit}
                                 className={`perm-toggle-btn ${modPerms.delete ? 'active del-act' : ''}`}
                                 onClick={() => handleToggle(mod.id, 'delete')}
                                 title={modPerms.delete ? 'Permiso para eliminar' : 'Sin permiso de eliminación'}
+                                aria-label={`Permiso Eliminar para ${mod.name}`}
+                                aria-pressed={Boolean(modPerms.delete)}
+                                style={!allowEdit ? { opacity: 0.65, cursor: 'not-allowed' } : undefined}
                               >
                                 {modPerms.delete ? <Check size={18} /> : <X size={18} />}
                               </button>
@@ -385,9 +412,13 @@ const UserAccess = ({ initialSelectedUserId }) => {
                             {mod.actions.includes('export') ? (
                               <button
                                 type="button"
+                                disabled={!allowEdit}
                                 className={`perm-toggle-btn ${modPerms.export ? 'active view-act' : ''}`}
                                 onClick={() => handleToggle(mod.id, 'export')}
                                 title={modPerms.export ? 'Permiso para exportar' : 'Sin permiso de exportación'}
+                                aria-label={`Permiso Exportar para ${mod.name}`}
+                                aria-pressed={Boolean(modPerms.export)}
+                                style={!allowEdit ? { opacity: 0.65, cursor: 'not-allowed' } : undefined}
                               >
                                 {modPerms.export ? <Check size={18} /> : <X size={18} />}
                               </button>
@@ -408,9 +439,11 @@ const UserAccess = ({ initialSelectedUserId }) => {
             <span style={{ fontSize: '0.8rem', color: 'var(--color-text-light)' }}>
               * Al desmarcar <strong>Ver (Acceso)</strong>, la pantalla y su opción en el menú quedarán completamente bloqueadas para este usuario.
             </span>
-            <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
-              <Save size={18} /> {saving ? 'Guardando...' : 'Guardar Cambios de Permisos'}
-            </button>
+            {allowEdit && (
+              <button type="button" className="btn btn-primary" onClick={handleSave} disabled={saving}>
+                <Save size={18} /> {saving ? 'Guardando...' : 'Guardar Cambios de Permisos'}
+              </button>
+            )}
           </div>
         </div>
       </div>

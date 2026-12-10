@@ -63,6 +63,17 @@ export function OnDemand() {
   const [recentSyncBanner, setRecentSyncBanner] = useState(null);
   const [refreshingDelta, setRefreshingDelta] = useState(false);
   const fileInputRef = useRef(null);
+  const syncBannerTimerRef = useRef(null);
+
+  const scheduleClearSyncBanner = () => {
+    if (syncBannerTimerRef.current) {
+      clearTimeout(syncBannerTimerRef.current);
+    }
+    syncBannerTimerRef.current = setTimeout(() => {
+      syncBannerTimerRef.current = null;
+      setRecentSyncBanner(null);
+    }, 7000);
+  };
 
   const isOnline = onDemandStatus?.isOnline !== false;
   const isAccessible = onDemandStatus?.isPageAccessible !== false;
@@ -99,12 +110,17 @@ export function OnDemand() {
           count: doneCount,
           timestamp: new Date().toLocaleTimeString()
         });
-        const timer = setTimeout(() => setRecentSyncBanner(null), 7000);
-        return () => clearTimeout(timer);
+        scheduleClearSyncBanner();
       }
     };
     window.addEventListener('ondemand:sync-complete', handleSyncDone);
-    return () => window.removeEventListener('ondemand:sync-complete', handleSyncDone);
+    return () => {
+      window.removeEventListener('ondemand:sync-complete', handleSyncDone);
+      if (syncBannerTimerRef.current) {
+        clearTimeout(syncBannerTimerRef.current);
+        syncBannerTimerRef.current = null;
+      }
+    };
   }, []);
 
   const handleManualSync = async () => {
@@ -121,7 +137,7 @@ export function OnDemand() {
           count: res.syncedCount,
           timestamp: new Date().toLocaleTimeString()
         });
-        setTimeout(() => setRecentSyncBanner(null), 7000);
+        scheduleClearSyncBanner();
       } else if (res?.failedCount > 0) {
         toast.error(`Se encontraron ${res.failedCount} operación(es) que requieren revisión.`);
         setDetailsOpen(true);
@@ -300,12 +316,12 @@ export function OnDemand() {
             justifyContent: 'space-between',
             gap: '0.75rem',
             boxShadow: '0 4px 12px rgba(0, 0, 0, 0.18)',
-            zIndex: 999,
+            zIndex: 35,
             position: 'sticky',
             top: 0
           }}
         >
-          <div style={{ display: 'flex', alignItems: ' flex-start', gap: '0.75rem', flex: '1 1 340px' }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem', flex: '1 1 260px', minWidth: 0 }}>
             <div
               style={{
                 width: '36px',
@@ -497,7 +513,7 @@ export function OnDemand() {
                 alignItems: 'center',
                 gap: '0.35rem',
                 fontWeight: 600,
-                color: '#059669'
+                color: 'var(--color-success)'
               }}
             >
               <Wifi size={13} /> En línea · Sincronización incremental activa
@@ -514,9 +530,9 @@ export function OnDemand() {
               <span
                 title="Operaciones capturadas sin internet por otro usuario en este equipo; se sincronizarán cuando ese usuario inicie sesión."
                 style={{
-                  backgroundColor: 'rgba(245, 158, 11, 0.14)',
-                  color: '#b45309',
-                  border: '1px solid rgba(245, 158, 11, 0.35)',
+                  backgroundColor: 'var(--color-warning-bg)',
+                  color: 'var(--color-warning)',
+                  border: '1px solid var(--color-warning)',
                   padding: '0.1rem 0.5rem',
                   borderRadius: '999px',
                   fontSize: '0.7rem',
@@ -536,8 +552,8 @@ export function OnDemand() {
               style={{
                 padding: '0.1rem 0.45rem',
                 borderRadius: '999px',
-                backgroundColor: 'rgba(16, 185, 129, 0.12)',
-                color: '#059669',
+                backgroundColor: 'var(--color-success-bg)',
+                color: 'var(--color-success)',
                 fontWeight: 600,
                 fontSize: '0.7rem'
               }}
@@ -651,9 +667,9 @@ export function OnDemand() {
                   </div>
                 </div>
 
-                <div className="card" style={{ padding: '0.65rem 0.75rem', borderLeft: '4px solid #059669' }}>
+                <div className="card" style={{ padding: '0.65rem 0.75rem', borderLeft: '4px solid var(--color-success)' }}>
                   <div style={{ fontSize: '0.7rem', color: 'var(--color-text-light)' }}>Sincronizados Recientes</div>
-                  <div style={{ fontWeight: 700, fontSize: '0.9rem', marginTop: '0.15rem', color: '#059669' }}>
+                  <div style={{ fontWeight: 700, fontSize: '0.9rem', marginTop: '0.15rem', color: 'var(--color-success)' }}>
                     {syncedCount} operación(es)
                   </div>
                 </div>
@@ -664,13 +680,13 @@ export function OnDemand() {
                 {otherAccountsCount > 0 && (
                   <div
                     style={{
-                      backgroundColor: 'rgba(245, 158, 11, 0.12)',
-                      border: '1px solid rgba(245, 158, 11, 0.4)',
+                      backgroundColor: 'var(--color-warning-bg)',
+                      border: '1px solid var(--color-warning)',
                       borderRadius: 'var(--radius)',
                       padding: '0.55rem 0.85rem',
                       marginBottom: '0.75rem',
                       fontSize: '0.76rem',
-                      color: '#b45309',
+                      color: 'var(--color-warning)',
                       display: 'flex',
                       alignItems: 'center',
                       gap: '0.5rem'
@@ -785,7 +801,7 @@ export function OnDemand() {
                                     ? 'Esperando sesión'
                                     : 'Pendiente'}
                               </span>
-                              <span className="badge badge-outline" style={{ fontSize: '0.67rem' }}>
+                              <span className="badge badge-gray" style={{ fontSize: '0.67rem' }}>
                                 {item.method} · {item.module}
                               </span>
                               <strong style={{ fontSize: '0.84rem', color: 'var(--color-text)' }}>{item.label}</strong>
@@ -801,6 +817,53 @@ export function OnDemand() {
                                 {item.error}
                               </div>
                             )}
+                            {item.conflictCode === 'VERSION_CONFLICT' && item.serverRecord && typeof item.serverRecord === 'object' && (() => {
+                              const localData = item.body && typeof item.body === 'object' ? item.body : (item.payload && typeof item.payload === 'object' ? item.payload : {});
+                              const serverData = item.serverRecord;
+                              const ignoreKeys = new Set(['password', 'token', 'items', 'services', 'totalsData', 'entriesData', 'rowsData', 'snapshots', 'baseVersion', 'forceOverwrite', 'idempotencyKey']);
+                              const candidateKeys = Array.from(new Set([...Object.keys(serverData), ...Object.keys(localData)]))
+                                .filter((k) => !ignoreKeys.has(k) && (typeof serverData[k] !== 'object' || serverData[k] === null) && (typeof localData[k] !== 'object' || localData[k] === null));
+                              const diffKeys = candidateKeys.filter((k) => String(localData[k] ?? '') !== String(serverData[k] ?? ''));
+                              const displayKeys = (diffKeys.length > 0 ? diffKeys : candidateKeys).slice(0, 8);
+                              return (
+                                <div
+                                  style={{
+                                    marginTop: '0.5rem',
+                                    padding: '0.55rem 0.7rem',
+                                    borderRadius: '6px',
+                                    backgroundColor: 'var(--color-surface)',
+                                    border: '1px solid var(--color-border)',
+                                    fontSize: '0.72rem'
+                                  }}
+                                >
+                                  <div style={{ fontWeight: 700, color: 'var(--color-text)', marginBottom: '0.35rem' }}>
+                                    Comparativa de Conflicto de Versión (Local vs Servidor)
+                                  </div>
+                                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 190px), 1fr))', gap: '0.5rem' }}>
+                                    <div style={{ padding: '0.4rem 0.5rem', borderRadius: '4px', backgroundColor: 'var(--color-bg)', border: '1px solid var(--color-border-subtle)' }}>
+                                      <div style={{ fontWeight: 700, color: 'var(--color-primary)', marginBottom: '0.2rem' }}>Tus cambios locales</div>
+                                      {displayKeys.length > 0 ? displayKeys.map((k) => (
+                                        <div key={`local-${k}`} style={{ color: 'var(--color-text-light)', wordBreak: 'break-word' }}>
+                                          <strong style={{ color: 'var(--color-text)' }}>{k}:</strong> {localData[k] !== undefined && localData[k] !== null ? String(localData[k]) : '—'}
+                                        </div>
+                                      )) : (
+                                        <div style={{ color: 'var(--color-text-muted)' }}>Sin campos escalares para comparar</div>
+                                      )}
+                                    </div>
+                                    <div style={{ padding: '0.4rem 0.5rem', borderRadius: '4px', backgroundColor: 'var(--color-bg)', border: '1px solid var(--color-border-subtle)' }}>
+                                      <div style={{ fontWeight: 700, color: 'var(--color-warning)', marginBottom: '0.2rem' }}>Versión actual en servidor</div>
+                                      {displayKeys.length > 0 ? displayKeys.map((k) => (
+                                        <div key={`srv-${k}`} style={{ color: 'var(--color-text-light)', wordBreak: 'break-word' }}>
+                                          <strong style={{ color: 'var(--color-text)' }}>{k}:</strong> {serverData[k] !== undefined && serverData[k] !== null ? String(serverData[k]) : '—'}
+                                        </div>
+                                      )) : (
+                                        <div style={{ color: 'var(--color-text-muted)' }}>Registro actualizado en servidor</div>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })()}
                           </div>
 
                           <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
@@ -815,15 +878,17 @@ export function OnDemand() {
                                 >
                                   <RotateCcw size={13} /> Reintentar
                                 </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-primary"
-                                  onClick={() => handleRetryItem(item.id, true)}
-                                  title="Forzar aplicación de este cambio sobre la versión del servidor"
-                                  style={{ padding: '0.28rem 0.55rem', fontSize: '0.73rem' }}
-                                >
-                                  Forzar envío
-                                </button>
+                                {item.conflictCode === 'VERSION_CONFLICT' && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-primary"
+                                    onClick={() => handleRetryItem(item.id, true)}
+                                    title="Forzar aplicación de este cambio sobre la versión del servidor"
+                                    style={{ padding: '0.28rem 0.55rem', fontSize: '0.73rem' }}
+                                  >
+                                    Forzar envío
+                                  </button>
+                                )}
                               </>
                             )}
                             <button
@@ -868,7 +933,7 @@ export function OnDemand() {
                           <span className="badge badge-success" style={{ fontSize: '0.68rem' }}>
                             Sincronizado
                           </span>
-                          <span className="badge badge-outline" style={{ fontSize: '0.67rem' }}>
+                          <span className="badge badge-gray" style={{ fontSize: '0.67rem' }}>
                             {item.method} · {item.module}
                           </span>
                           <strong style={{ fontSize: '0.83rem', color: 'var(--color-text)' }}>{item.label}</strong>

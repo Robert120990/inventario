@@ -49,10 +49,11 @@ async function runHealthCheck() {
   console.log('🩺 INVENTARIO PRO: Monitoreo de Salud de Servicios Web');
   console.log('======================================================\n');
 
+  const localPort = process.env.PORT || 3001;
   const targets = [
     'https://inventario-coldroom.vercel.app/version.json',
     'https://inventario-coldroom.vercel.app/api/health',
-    'http://localhost:3000/api/health'
+    `http://localhost:${localPort}/api/health`
   ];
 
   for (const url of targets) {

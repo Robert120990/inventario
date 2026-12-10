@@ -131,7 +131,6 @@ export const resolveServiceDetails = (s) => {
       value: val
     };
   }
-  if (!s) return { description: '', quantity: 1, unitPrice: 0, value: 0 };
   
   let qty = Number(s.quantity);
   let price = Number(s.unitPrice);

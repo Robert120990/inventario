@@ -10,6 +10,21 @@ import { formatDate } from '../../../utils/formatUtils';
 import { toast } from 'react-hot-toast';
 import { loadLocalSnapshot } from '../../../utils/onDemandOffline';
 import { confirmAction } from '../../Common/ConfirmDialog';
+import { APP_BUILD_NUMBER } from '../../../config/version';
+
+const formatLocalDateAndTime = (isoDate) => {
+  const d = isoDate ? new Date(isoDate) : new Date();
+  const valid = !Number.isNaN(d.getTime()) ? d : new Date();
+  const year = valid.getFullYear();
+  const month = String(valid.getMonth() + 1).padStart(2, '0');
+  const day = String(valid.getDate()).padStart(2, '0');
+  const hours = String(valid.getHours()).padStart(2, '0');
+  const minutes = String(valid.getMinutes()).padStart(2, '0');
+  return {
+    dateStr: `${year}-${month}-${day}`,
+    timeStr: `${hours}:${minutes}`
+  };
+};
 
 const TYPE_CONFIG = {
   feature: { label: 'Nueva Función', color: '#10b981', bg: 'rgba(16, 185, 129, 0.12)', border: 'rgba(16, 185, 129, 0.3)' },
@@ -75,8 +90,19 @@ const ChangeHistory = () => {
   const allowCreate = canCreate('security-changelog');
   const allowDelete = canDelete('security-changelog');
 
-  // Sincronizar automáticamente con GitHub API para traer commits recientes
-  const syncWithGitHub = async (showToast = false) => {
+  useEffect(() => {
+    if (!isModalOpen) return undefined;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape' && !saving) {
+        setIsModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isModalOpen, saving]);
+
+  // Sincronización manual con GitHub API bajo solicitud del usuario
+  const syncWithGitHub = async (showToast = true) => {
     setSyncingGithub(true);
     try {
       // Intentar primero con el repositorio principal y luego upstream
@@ -102,7 +128,7 @@ const ChangeHistory = () => {
       }
 
       if (rawCommits.length > 0) {
-        const parsed = rawCommits.map((item, idx) => {
+        const parsed = rawCommits.map((item) => {
           const sha = (item.sha || '').slice(0, 7);
           const fullMsg = item.commit?.message || '';
           const [subject, ...bodyLines] = fullMsg.split('\n');
@@ -110,17 +136,7 @@ const ChangeHistory = () => {
           const authorEmail = item.commit?.author?.email || '';
           const authorFormatted = authorEmail?.toLowerCase()?.includes('raul') ? 'Ing. Raúl Sosa' : authorName;
           const isoDate = item.commit?.author?.date || new Date().toISOString();
-          
-          let dateStr = '';
-          let timeStr = '';
-          try {
-            const d = new Date(isoDate);
-            dateStr = d.toISOString().slice(0, 10);
-            timeStr = d.toTimeString().slice(0, 5);
-          } catch {
-            dateStr = new Date().toISOString().slice(0, 10);
-            timeStr = '12:00';
-          }
+          const { dateStr, timeStr } = formatLocalDateAndTime(isoDate);
 
           const rawSegments = (subject || '').split(/,\s*(?=(?:feat|fix|perf|security|refactor|chore)(?:\([a-z0-9_-]+\))?:)/i);
           const changes = [];
@@ -152,7 +168,8 @@ const ChangeHistory = () => {
 
           return {
             id: sha,
-            version: `v2.7.${rawCommits.length - idx}`,
+            version: `GitHub #${sha}`,
+            buildHint: APP_BUILD_NUMBER,
             commit: sha,
             fullCommit: item.sha,
             description: formatCommitTitle(subject),
@@ -160,8 +177,9 @@ const ChangeHistory = () => {
             authorAvatar: item.author?.avatar_url,
             date: dateStr,
             time: timeStr,
-            isOfficial: idx < 10,
+            isOfficial: false,
             isGitCommit: true,
+            isGithubSync: true,
             htmlUrl: item.html_url || `https://github.com/raulrafael/inventario/commit/${item.sha}`,
             changes
           };
@@ -185,23 +203,39 @@ const ChangeHistory = () => {
     }
   };
 
-  useEffect(() => {
-    syncWithGitHub(false);
-  }, []);
-
-  // Combinar commits de GitHub con contextVersions / SYSTEM_CHANGELOG
+  // Combinar changelog local (/changelog.json), commits manuales de GitHub y versiones en BD
+  // sin sobrescribir las versiones semánticas oficiales de localChangelog
   const allReleases = useMemo(() => {
     const map = new Map();
+    const localByKey = new Map();
 
-    // 1. Usar commits sincronizados de GitHub si existen
-    if (githubCommits.length > 0) {
-      githubCommits.forEach(v => {
+    if (Array.isArray(localChangelog)) {
+      localChangelog.forEach(v => {
         const key = (v.commit || v.version || v.id || '').toLowerCase();
-        if (key) map.set(key, v);
+        if (key) localByKey.set(key, v);
       });
     }
 
-    // 2. Usar changelog local (/changelog.json)
+    // 1. Si hubo sincronización manual con GitHub, conservar la versión oficial local cuando el commit coincida
+    if (githubCommits.length > 0) {
+      githubCommits.forEach(gh => {
+        const key = (gh.commit || gh.id || '').toLowerCase();
+        if (!key) return;
+        const localMatch = localByKey.get(key);
+        if (localMatch) {
+          map.set(key, {
+            ...gh,
+            ...localMatch,
+            authorAvatar: gh.authorAvatar || localMatch.authorAvatar,
+            htmlUrl: gh.htmlUrl || localMatch.htmlUrl
+          });
+        } else {
+          map.set(key, gh);
+        }
+      });
+    }
+
+    // 2. Garantizar que todas las entradas del changelog local (/changelog.json) estén presentes
     if (Array.isArray(localChangelog)) {
       localChangelog.forEach(v => {
         const key = (v.commit || v.version || v.id || '').toLowerCase();
@@ -315,8 +349,16 @@ const ChangeHistory = () => {
       variant: 'danger'
     });
     if (confirmed) {
-      deleteVersion(id);
-      toast.success('Versión eliminada del historial');
+      try {
+        const res = await deleteVersion(id);
+        if (res === undefined || res?.success) {
+          toast.success('Versión eliminada del historial');
+        } else {
+          toast.error(res?.message || 'Error al eliminar la versión');
+        }
+      } catch {
+        toast.error('Error al eliminar la versión');
+      }
     }
   };
 
@@ -335,7 +377,7 @@ const ChangeHistory = () => {
           </p>
         </div>
 
-        <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
           <button 
             type="button" 
             className="btn btn-outline" 
@@ -343,7 +385,7 @@ const ChangeHistory = () => {
             disabled={syncingGithub}
             title="Sincronizar commits en vivo desde GitHub"
           >
-            <RefreshCw size={16} className={syncingGithub ? 'animate-spin' : ''} />
+            <RefreshCw size={16} className={syncingGithub ? 'spin' : ''} />
             <span>{syncingGithub ? 'Sincronizando...' : 'Sincronizar GitHub'}</span>
           </button>
 
@@ -591,13 +633,24 @@ const ChangeHistory = () => {
 
       {/* Modal para Registrar Nueva Versión */}
       {isModalOpen && (
-        <div className="modal-overlay">
-          <div className="modal-content" style={{ maxWidth: '680px', width: '95%' }}>
+        <div
+          className="modal-overlay"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !saving) setIsModalOpen(false);
+          }}
+        >
+          <div
+            className="modal-content"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="changelog-modal-title"
+            style={{ maxWidth: '680px', width: '95%' }}
+          >
             <div className="topbar" style={{ marginBottom: '1.5rem', borderBottom: 'none' }}>
-              <h2 style={{ fontSize: '1.25rem', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <h2 id="changelog-modal-title" style={{ fontSize: '1.25rem', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                 <History size={20} /> Publicar Nueva Versión
               </h2>
-              <button type="button" className="btn btn-outline" onClick={() => setIsModalOpen(false)} style={{ padding: '0.25rem' }}>
+              <button type="button" className="btn btn-outline" onClick={() => setIsModalOpen(false)} aria-label="Cerrar modal de versión" style={{ padding: '0.25rem' }}>
                 <X size={18} />
               </button>
             </div>
@@ -624,7 +677,7 @@ const ChangeHistory = () => {
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', maxHeight: '280px', overflowY: 'auto', marginBottom: '1.5rem' }}>
                 {changesList.map((row, idx) => (
-                  <div key={idx} style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                  <div key={idx} style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
                     <select
                       className="form-select"
                       value={row.type}

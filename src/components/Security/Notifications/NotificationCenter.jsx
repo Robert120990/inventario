@@ -23,6 +23,17 @@ const NotificationCenter = () => {
     fetchNotifications();
   }, []);
 
+  useEffect(() => {
+    if (!isModalOpen) return undefined;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape' && !saving) {
+        setIsModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isModalOpen, saving]);
+
   const filtered = notifications.filter(n => {
     if (filter === 'unread') return !n.isRead;
     return true;
@@ -70,12 +81,12 @@ const NotificationCenter = () => {
             Avisos del sistema, alertas automáticas de inventario y comunicados de administración.
           </p>
         </div>
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
-          <button className="btn btn-outline" onClick={handleMarkAll}>
+        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-outline" onClick={handleMarkAll}>
             <CheckCheck size={16} /> Marcar Todas Leídas
           </button>
           {allowCreate && (
-            <button className="btn btn-primary" onClick={() => setIsModalOpen(true)}>
+            <button type="button" className="btn btn-primary" onClick={() => setIsModalOpen(true)}>
               <Plus size={16} /> Nueva Notificación
             </button>
           )}
@@ -83,7 +94,7 @@ const NotificationCenter = () => {
       </div>
 
 
-      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem' }}>
+      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
         <button
           className={`btn ${filter === 'all' ? 'btn-primary' : 'btn-outline'}`}
           onClick={() => setFilter('all')}
@@ -110,16 +121,16 @@ const NotificationCenter = () => {
               gap: '1rem',
               alignItems: 'flex-start',
               padding: '1.25rem',
-              backgroundColor: notif.isRead ? 'var(--color-surface)' : 'rgba(30, 58, 138, 0.03)',
+              backgroundColor: notif.isRead ? 'var(--color-surface)' : 'rgba(var(--color-primary-rgb, 0, 103, 192), 0.12)',
               borderLeft: notif.isRead ? '1px solid var(--color-border)' : '4px solid var(--color-primary)'
             }}
           >
-            <div style={{ padding: '0.5rem', borderRadius: '50%', backgroundColor: 'var(--color-bg)' }}>
+            <div style={{ padding: '0.5rem', borderRadius: '50%', backgroundColor: 'var(--color-bg)', flexShrink: 0 }}>
               {NOTIF_ICONS[notif.type] || NOTIF_ICONS.info}
             </div>
 
-            <div style={{ flex: 1 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.25rem' }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.4rem', marginBottom: '0.25rem' }}>
                 <h3 style={{ fontSize: '1rem', fontWeight: '600', margin: 0, color: 'var(--color-text)' }}>
                   {notif.title}
                 </h3>
@@ -164,11 +175,22 @@ const NotificationCenter = () => {
       </div>
 
       {isModalOpen && (
-        <div className="modal-overlay">
-          <div className="modal-content" style={{ maxWidth: '500px', width: '95%' }}>
+        <div
+          className="modal-overlay"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !saving) setIsModalOpen(false);
+          }}
+        >
+          <div
+            className="modal-content"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="notification-modal-title"
+            style={{ maxWidth: '500px', width: '95%' }}
+          >
             <div className="topbar" style={{ marginBottom: '1.5rem', borderBottom: 'none' }}>
-              <h2 style={{ fontSize: '1.25rem', color: 'var(--color-primary)' }}>Crear Notificación del Sistema</h2>
-              <button type="button" className="btn btn-outline" onClick={() => setIsModalOpen(false)} style={{ padding: '0.25rem' }}>
+              <h2 id="notification-modal-title" style={{ fontSize: '1.25rem', color: 'var(--color-primary)' }}>Crear Notificación del Sistema</h2>
+              <button type="button" className="btn btn-outline" onClick={() => setIsModalOpen(false)} aria-label="Cerrar modal de notificación" style={{ padding: '0.25rem' }}>
                 <X size={18} />
               </button>
             </div>

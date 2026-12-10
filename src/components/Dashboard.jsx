@@ -8,10 +8,15 @@ import {
 import { formatDate } from '../utils/formatUtils';
 
 const Dashboard = ({ onNavigate }) => {
-  const { totalStock, products, movements, refreshData } = useInventory();
+  const { totalStock, products, movements, refreshData, canView } = useInventory();
   const [filterType, setFilterType] = useState('all'); // 'all', 'in', 'out'
   const [searchQuery, setSearchQuery] = useState('');
   const [isRefreshing, setIsRefreshing] = useState(false);
+
+  const allowProducts = canView('products');
+  const allowMovements = canView('movements');
+  const allowInventoryCount = canView('inventory-count');
+  const allowChangelog = canView('security-changelog');
 
   // Current local date
   const now = new Date();
@@ -137,8 +142,9 @@ const Dashboard = ({ onNavigate }) => {
               <RefreshCw size={16} className={isRefreshing ? 'spin-icon' : ''} style={{ transition: 'transform 0.5s' }} />
               <span>{isRefreshing ? 'Actualizando...' : 'Sincronizar'}</span>
             </button>
-            {onNavigate && (
+            {onNavigate && allowMovements && (
               <button
+                type="button"
                 onClick={() => onNavigate('movements')}
                 className="btn btn-primary"
                 style={{ padding: '0.65rem 1.25rem', fontSize: '0.875rem', fontWeight: '600' }}
@@ -270,41 +276,65 @@ const Dashboard = ({ onNavigate }) => {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
               {onNavigate && (
                 <>
-                  <button
-                    onClick={() => onNavigate('products')}
-                    className="btn btn-outline"
-                    style={{ justifyContent: 'space-between', width: '100%', padding: '0.75rem 1rem', borderRadius: 'var(--radius)' }}
-                  >
-                    <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontWeight: '600' }}>
-                      <Package size={17} style={{ color: 'var(--color-primary)' }} />
-                      <span>Catálogo de Productos</span>
-                    </span>
-                    <span className="badge badge-gray">{products.length}</span>
-                  </button>
+                  {allowProducts && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('products')}
+                      className="btn btn-outline"
+                      style={{ justifyContent: 'space-between', width: '100%', padding: '0.75rem 1rem', borderRadius: 'var(--radius)' }}
+                    >
+                      <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontWeight: '600' }}>
+                        <Package size={17} style={{ color: 'var(--color-primary)' }} />
+                        <span>Catálogo de Productos</span>
+                      </span>
+                      <span className="badge badge-gray">{products.length}</span>
+                    </button>
+                  )}
 
-                  <button
-                    onClick={() => onNavigate('movements')}
-                    className="btn btn-outline"
-                    style={{ justifyContent: 'space-between', width: '100%', padding: '0.75rem 1rem', borderRadius: 'var(--radius)' }}
-                  >
-                    <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontWeight: '600' }}>
-                      <ArrowRightLeft size={17} style={{ color: 'var(--color-secondary)' }} />
-                      <span>Historial de Movimientos</span>
-                    </span>
-                    <span className="badge badge-gray">{movements.length}</span>
-                  </button>
+                  {allowMovements && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('movements')}
+                      className="btn btn-outline"
+                      style={{ justifyContent: 'space-between', width: '100%', padding: '0.75rem 1rem', borderRadius: 'var(--radius)' }}
+                    >
+                      <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontWeight: '600' }}>
+                        <ArrowRightLeft size={17} style={{ color: 'var(--color-secondary)' }} />
+                        <span>Historial de Movimientos</span>
+                      </span>
+                      <span className="badge badge-gray">{movements.length}</span>
+                    </button>
+                  )}
 
-                  <button
-                    onClick={() => onNavigate('inventory-count')}
-                    className="btn btn-outline"
-                    style={{ justifyContent: 'space-between', width: '100%', padding: '0.75rem 1rem', borderRadius: 'var(--radius)' }}
-                  >
-                    <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontWeight: '600' }}>
-                      <CheckCircle2 size={17} style={{ color: 'var(--color-success)' }} />
-                      <span>Toma de Inventario Físico</span>
-                    </span>
-                    <span className="badge badge-primary" style={{ fontSize: '0.7rem' }}>Auditoría</span>
-                  </button>
+                  {allowInventoryCount && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('inventory-count')}
+                      className="btn btn-outline"
+                      style={{ justifyContent: 'space-between', width: '100%', padding: '0.75rem 1rem', borderRadius: 'var(--radius)' }}
+                    >
+                      <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontWeight: '600' }}>
+                        <CheckCircle2 size={17} style={{ color: 'var(--color-success)' }} />
+                        <span>Toma de Inventario Físico</span>
+                      </span>
+                      <span className="badge badge-primary" style={{ fontSize: '0.7rem' }}>Auditoría</span>
+                    </button>
+                  )}
+
+                  {allowChangelog && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('security-changelog')}
+                      className="btn btn-outline"
+                      style={{ justifyContent: 'space-between', width: '100%', padding: '0.75rem 1rem', borderRadius: 'var(--radius)' }}
+                    >
+                      <span style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontWeight: '600' }}>
+                        <Layers size={17} style={{ color: 'var(--color-primary)' }} />
+                        <span>Historial de Cambios</span>
+                      </span>
+                      <span className="badge badge-gray">Novedades</span>
+                    </button>
+                  )}
                 </>
               )}
             </div>
@@ -387,7 +417,7 @@ const Dashboard = ({ onNavigate }) => {
                   border: 'none',
                   borderRadius: 'calc(var(--radius) - 4px)',
                   background: filterType === 'all' ? 'var(--color-primary)' : 'transparent',
-                  color: filterType === 'all' ? '#ffffff' : 'var(--color-text-light)',
+                  color: filterType === 'all' ? 'var(--color-on-primary, #ffffff)' : 'var(--color-text-light)',
                   cursor: 'pointer',
                   whiteSpace: 'nowrap',
                   transition: 'var(--transition)'
@@ -405,7 +435,7 @@ const Dashboard = ({ onNavigate }) => {
                   border: 'none',
                   borderRadius: 'calc(var(--radius) - 4px)',
                   background: filterType === 'in' ? 'var(--color-success)' : 'transparent',
-                  color: filterType === 'in' ? '#ffffff' : 'var(--color-text-light)',
+                  color: filterType === 'in' ? 'var(--color-on-success, #ffffff)' : 'var(--color-text-light)',
                   cursor: 'pointer',
                   whiteSpace: 'nowrap',
                   transition: 'var(--transition)'
@@ -423,7 +453,7 @@ const Dashboard = ({ onNavigate }) => {
                   border: 'none',
                   borderRadius: 'calc(var(--radius) - 4px)',
                   background: filterType === 'out' ? 'var(--color-danger)' : 'transparent',
-                  color: filterType === 'out' ? '#ffffff' : 'var(--color-text-light)',
+                  color: filterType === 'out' ? 'var(--color-on-danger, #ffffff)' : 'var(--color-text-light)',
                   cursor: 'pointer',
                   whiteSpace: 'nowrap',
                   transition: 'var(--transition)'
@@ -435,20 +465,19 @@ const Dashboard = ({ onNavigate }) => {
 
             {/* Quick Search Input */}
             <div style={{ position: 'relative', minWidth: '160px', flex: '1 1 180px', maxWidth: '100%' }}>
-              <Search size={15} style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-muted)' }} />
+              <Search size={15} style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-muted)', pointerEvents: 'none' }} />
               <input
                 type="text"
+                className="form-input"
+                aria-label="Buscar en la actividad del día"
                 placeholder="Buscar en el día..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 style={{
                   width: '100%',
                   padding: '0.45rem 0.75rem 0.45rem 2.2rem',
-                  fontSize: '0.8rem',
-                  borderRadius: 'var(--radius)',
-                  border: '1px solid var(--color-border)',
                   background: 'var(--color-card)',
-                  color: 'var(--color-text)'
+                  marginBottom: 0
                 }}
               />
             </div>
@@ -551,7 +580,7 @@ const Dashboard = ({ onNavigate }) => {
                     </td>
                     <td style={{ whiteSpace: 'nowrap' }}>
                       <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', padding: '0.2rem 0.5rem', background: 'var(--color-surface)', borderRadius: '999px', fontSize: '0.75rem', fontWeight: '500', whiteSpace: 'nowrap' }}>
-                        <span style={{ width: '18px', height: '18px', borderRadius: '50%', background: 'var(--color-primary)', color: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.65rem', fontWeight: '700', flexShrink: 0 }}>
+                        <span style={{ width: '18px', height: '18px', borderRadius: '50%', background: 'var(--color-primary)', color: 'var(--color-on-primary, #ffffff)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.65rem', fontWeight: '700', flexShrink: 0 }}>
                           {(item.user || 'U').charAt(0).toUpperCase()}
                         </span>
                         <span>{item.user}</span>

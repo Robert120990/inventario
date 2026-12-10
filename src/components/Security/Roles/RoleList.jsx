@@ -4,15 +4,33 @@ import { Shield, Plus, Edit2, Trash2, ShieldCheck, Users } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import RoleForm from './RoleForm';
 import { confirmAction } from '../../Common/ConfirmDialog';
+import { SYSTEM_MODULES } from '../../../config/modules';
 
 const RoleList = () => {
-  const { roles, users, fetchRoles, deleteRole } = useInventory();
+  const { roles, users, fetchRoles, deleteRole, canCreate, canEdit, canDelete } = useInventory();
   const [isAdding, setIsAdding] = useState(false);
   const [editingRole, setEditingRole] = useState(null);
+
+  const allowCreate = canCreate('security-roles');
+  const allowEdit = canEdit('security-roles');
+  const allowDelete = canDelete('security-roles');
+  const totalModulesCount = SYSTEM_MODULES.length;
 
   useEffect(() => {
     fetchRoles();
   }, []);
+
+  useEffect(() => {
+    if (!isAdding) return undefined;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setIsAdding(false);
+        setEditingRole(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isAdding]);
 
   const handleDelete = async (role) => {
     if (role.name.toLowerCase() === 'administrador') {
@@ -51,9 +69,11 @@ const RoleList = () => {
             Define perfiles con paquetes de permisos preconfigurados para asignar a los usuarios.
           </p>
         </div>
-        <button className="btn btn-primary" onClick={() => { setEditingRole(null); setIsAdding(true); }}>
-          <Plus size={18} /> Nuevo Rol
-        </button>
+        {allowCreate && (
+          <button type="button" className="btn btn-primary" onClick={() => { setEditingRole(null); setIsAdding(true); }}>
+            <Plus size={18} /> Nuevo Rol
+          </button>
+        )}
       </div>
 
       <div className="grid grid-cols-2" style={{ gap: '1.5rem', alignItems: 'stretch' }}>
@@ -85,40 +105,59 @@ const RoleList = () => {
                 <div style={{ padding: '0.75rem', backgroundColor: 'var(--color-bg)', borderRadius: 'var(--radius)', marginBottom: '1rem', fontSize: '0.8rem' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.25rem' }}>
                     <span style={{ color: 'var(--color-text-light)' }}>Módulos habilitados:</span>
-                    <strong>{isAdmin ? 'Acceso Total (9/9)' : `${enabledModulesCount} / 9`}</strong>
+                    <strong>{isAdmin ? `Acceso Total (${totalModulesCount}/${totalModulesCount})` : `${enabledModulesCount} / ${totalModulesCount}`}</strong>
                   </div>
                 </div>
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', borderTop: '1px solid var(--color-border)', paddingTop: '1rem', marginTop: '0.5rem' }}>
-                <button
-                  type="button"
-                  className="btn btn-outline"
-                  onClick={() => { setEditingRole(role); setIsAdding(true); }}
-                  style={{ padding: '0.35rem 0.75rem', fontSize: '0.8rem' }}
-                >
-                  <Edit2 size={14} /> Editar Permisos
-                </button>
-                {!isAdmin && (
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    onClick={() => handleDelete(role)}
-                    style={{ padding: '0.35rem 0.75rem', fontSize: '0.8rem' }}
-                    title="Eliminar rol"
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                )}
-              </div>
+              {(allowEdit || (allowDelete && !isAdmin)) && (
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', borderTop: '1px solid var(--color-border)', paddingTop: '1rem', marginTop: '0.5rem', flexWrap: 'wrap' }}>
+                  {allowEdit && (
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      onClick={() => { setEditingRole(role); setIsAdding(true); }}
+                      style={{ padding: '0.35rem 0.75rem', fontSize: '0.8rem' }}
+                    >
+                      <Edit2 size={14} /> Editar Permisos
+                    </button>
+                  )}
+                  {allowDelete && !isAdmin && (
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      onClick={() => handleDelete(role)}
+                      style={{ padding: '0.35rem 0.75rem', fontSize: '0.8rem' }}
+                      title="Eliminar rol"
+                      aria-label={`Eliminar rol ${role.name}`}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}
       </div>
 
       {isAdding && (
-        <div className="modal-overlay">
-          <div className="modal-content" style={{ maxWidth: '650px', width: '95%' }}>
+        <div
+          className="modal-overlay"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setIsAdding(false);
+              setEditingRole(null);
+            }
+          }}
+        >
+          <div
+            className="modal-content"
+            role="dialog"
+            aria-modal="true"
+            aria-label={editingRole ? 'Editar Rol y Perfil' : 'Nuevo Rol de Usuario'}
+            style={{ maxWidth: '650px', width: '95%' }}
+          >
             <RoleForm
               initialData={editingRole}
               onCancel={() => { setIsAdding(false); setEditingRole(null); }}

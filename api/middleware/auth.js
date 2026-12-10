@@ -1,22 +1,20 @@
 import jwt from 'jsonwebtoken';
-import crypto from 'crypto';
 import pool from '../db.js';
+import { safeJsonParse } from '../utils/helpers.js';
 
 const DEFAULT_SECRET = 'inventario_secure_dev_jwt_secret_key_2026';
 
 const INSECURE_SECRET_PATTERNS = ['defecto', 'tu_clave', 'secret', '123456', 'cambiame'];
 let resolvedSecret = process.env.JWT_SECRET || DEFAULT_SECRET;
 if (process.env.NODE_ENV === 'production') {
-    const s = process.env.JWT_SECRET || '';
-    if (!s) {
-        console.warn('WARNING: JWT_SECRET no est\u00e1 definido en producci\u00f3n. Usando clave determinista derivada para mantener sesi\u00f3n entre instancias Serverless.');
-        resolvedSecret = crypto
-            .createHmac('sha256', DEFAULT_SECRET)
-            .update(`${process.env.DB_HOST || ''}:${process.env.DB_USER || ''}:${process.env.DB_PASS || ''}:${process.env.DB_NAME || ''}`)
-            .digest('hex');
-    } else if (s.length < 32 || INSECURE_SECRET_PATTERNS.some(p => s.toLowerCase().includes(p))) {
-        console.warn('WARNING: JWT_SECRET debe tener al menos 32 caracteres y no contener palabras clave de plantilla en entorno de producci\u00f3n. Configura esta variable en Vercel.');
+    const s = String(process.env.JWT_SECRET || '').trim();
+    if (!s || s.length < 32) {
+        throw new Error('CRITICAL: JWT_SECRET debe estar definido y tener al menos 32 caracteres en entorno de producción.');
     }
+    if (INSECURE_SECRET_PATTERNS.some(p => s.toLowerCase().includes(p))) {
+        console.warn('WARNING: JWT_SECRET contiene palabras clave de plantilla en entorno de producción. Rota esta variable en Vercel.');
+    }
+    resolvedSecret = s;
 }
 
 export const JWT_SECRET = resolvedSecret;
@@ -29,6 +27,8 @@ const isTestEnv =
     process.env.NODE_ENV === 'test' ||
     process.execArgv.includes('--test') ||
     process.argv.some(a => a.includes('.test.js'));
+
+const isAuthCacheEnabled = () => !isTestEnv && !process.env.VERCEL;
 
 export const invalidateAuthCache = (userId = null, sessionId = null) => {
     if (userId === null && sessionId === null) {
@@ -53,24 +53,28 @@ export const verifyToken = async (req, res, next) => {
     }
 
     const authHeader = req.headers['authorization'];
-    if (!authHeader) {
+    if (!authHeader || typeof authHeader !== 'string') {
         return res.status(401).json({ error: 'Un token de acceso es requerido para la autenticación.' });
     }
 
-    const token = authHeader.split(' ')[1]; // Formato: "Bearer <token>"
+    if (!authHeader.startsWith('Bearer ')) {
+        return res.status(401).json({ error: 'Formato de token inválido. Se requiere el esquema Bearer.' });
+    }
+
+    const token = authHeader.slice(7).trim();
     if (!token) {
         return res.status(401).json({ error: 'Formato de token inválido.' });
     }
 
     let decoded;
     try {
-        decoded = jwt.verify(token, JWT_SECRET);
+        decoded = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
     } catch {
         return res.status(401).json({ error: 'Token inválido o expirado.' });
     }
 
     const cacheKey = decoded?.sessionId ? `${decoded.id}:${decoded.sessionId}` : null;
-    if (!isTestEnv && cacheKey) {
+    if (isAuthCacheEnabled() && cacheKey) {
         const cached = authCache.get(cacheKey);
         if (cached) {
             if (cached.expiresAt > Date.now()) {
@@ -115,16 +119,9 @@ export const verifyToken = async (req, res, next) => {
         }
 
         // 3. Resolver matriz de permisos (prioridad: permisos personalizados del usuario -> permisos del rol)
-        let permissions = {};
-        if (user.permissions) {
-            try {
-                permissions = typeof user.permissions === 'string' ? JSON.parse(user.permissions) : user.permissions;
-            } catch { permissions = {}; }
-        } else if (user.rolePermissions) {
-            try {
-                permissions = typeof user.rolePermissions === 'string' ? JSON.parse(user.rolePermissions) : user.rolePermissions;
-            } catch { permissions = {}; }
-        }
+        let permissions = user.permissions
+            ? safeJsonParse(user.permissions, {})
+            : (user.rolePermissions ? safeJsonParse(user.rolePermissions, {}) : {});
         if (!permissions || typeof permissions !== 'object') {
             permissions = {};
         }
@@ -139,7 +136,7 @@ export const verifyToken = async (req, res, next) => {
             sessionId: decoded.sessionId || null
         };
 
-        if (cacheKey) {
+        if (isAuthCacheEnabled() && cacheKey) {
             if (authCache.size >= AUTH_CACHE_MAX_ENTRIES && !authCache.has(cacheKey)) {
                 const oldestKey = authCache.keys().next().value;
                 if (oldestKey !== undefined) {
@@ -162,8 +159,8 @@ export const verifyToken = async (req, res, next) => {
 };
 
 export const generateToken = (userPayload) => {
-    // Generamos el token con validez de 24 horas
-    return jwt.sign(userPayload, JWT_SECRET, { expiresIn: '24h' });
+    // Generamos el token con validez de 24 horas y algoritmo HS256 explícito
+    return jwt.sign(userPayload, JWT_SECRET, { expiresIn: '24h', algorithm: 'HS256' });
 };
 
 export const requireAdmin = (req, res, next) => {
@@ -173,24 +170,44 @@ export const requireAdmin = (req, res, next) => {
     next();
 };
 
-const hasModulePermission = (permissions, moduleName, action) => {
+const SENSITIVE_SECURITY_SUBMODULES = new Set(['security-users', 'security-roles', 'security-access']);
+
+export const hasModulePermission = (permissions, moduleName, action) => {
     if (!permissions || typeof permissions !== 'object') return false;
 
-    // 1. Verificación directa en el módulo solicitado
     const mod = permissions[moduleName];
+
+    // 1. Respetar siempre denegaciones explícitas en el módulo solicitado (sin caer a fallbacks)
+    if (mod && mod[action] === false) {
+        return false;
+    }
+
+    // 2. Verificación directa en el módulo solicitado
     if (mod && (mod[action] === true || mod.all === true)) {
         return true;
     }
 
-    // 2. Fallback para submódulos de seguridad (ej. 'security-users' hereda de 'security')
+    // 3. Fallback para submódulos de seguridad (ej. 'security-logs' hereda de 'security')
+    // No heredar 'security.view' hacia 'security-users'/'security-roles'/'security-access' cuando
+    // la matriz ya define submódulos granulares de seguridad (ej. rol Auditor), salvo 'security.all'.
     if (moduleName.startsWith('security-')) {
         const baseSecurity = permissions['security'];
-        if (baseSecurity && (baseSecurity[action] === true || baseSecurity.all === true)) {
-            return true;
+        if (baseSecurity) {
+            if (baseSecurity.all === true) {
+                return true;
+            }
+            if (SENSITIVE_SECURITY_SUBMODULES.has(moduleName)) {
+                const hasGranularSecurityKeys = Object.keys(permissions).some(k => k.startsWith('security-'));
+                if (!hasGranularSecurityKeys && action === 'view' && baseSecurity.view === true) {
+                    return true;
+                }
+            } else if (baseSecurity[action] === true) {
+                return true;
+            }
         }
     }
 
-    // 3. Fallback de cortes: 'summary2' puede heredar de 'summary'
+    // 4. Fallback de cortes: 'summary2' puede heredar de 'summary' si no tiene denegación explícita
     if (moduleName === 'summary2') {
         const baseSummary = permissions['summary'];
         if (baseSummary && (baseSummary[action] === true || baseSummary.all === true)) {
@@ -198,7 +215,7 @@ const hasModulePermission = (permissions, moduleName, action) => {
         }
     }
 
-    // 4. Equivalencia operativa en toma física de inventario ('create' y 'edit' permiten registrar conteo)
+    // 5. Equivalencia operativa en toma física de inventario ('create' y 'edit' permiten registrar conteo)
     if (moduleName === 'inventory-count' && (action === 'create' || action === 'edit')) {
         if (mod && (mod.create === true || mod.edit === true)) {
             return true;

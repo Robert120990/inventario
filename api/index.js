@@ -18,6 +18,7 @@ import {
     formatSqlDateOnly,
     formatDailyCutRow,
     maybePruneSyncTables,
+    safeJsonParse,
     sendApiError
 } from './utils/helpers.js';
 import { registerBootstrapRoutes } from './routes/bootstrap.js';
@@ -53,12 +54,22 @@ app.use(cors({
         if (isAllowedCorsOrigin(origin)) {
             return callback(null, true);
         }
-        return callback(new Error('Bloqueado por política CORS'));
+        const corsErr = new Error('Bloqueado por política CORS');
+        corsErr.status = 403;
+        return callback(corsErr);
     },
     credentials: true
 }));
 
-app.use(express.json({ limit: '15mb' }));
+// 3b. Límite JSON de 2MB global y 15MB únicamente para restauración de respaldos y logotipo en settings
+const defaultJsonParser = express.json({ limit: '2mb' });
+const largeJsonParser = express.json({ limit: '15mb' });
+app.use((req, res, next) => {
+    if (req.path === '/api/system/restore' || req.path === '/api/settings') {
+        return largeJsonParser(req, res, next);
+    }
+    return defaultJsonParser(req, res, next);
+});
 
 // 4. Rate Limiting: protección contra fuerza bruta y DoS
 export const authLimiter = rateLimit({
@@ -90,18 +101,25 @@ const initializeApp = async () => {
     }
     if (!initPromise) {
         initPromise = (async () => {
+            let timer;
             try {
-                await Promise.race([
+                const ok = await Promise.race([
                     (async () => {
                         await ensureSchema();
-                        await ensureTableColumns();
+                        const colsOk = await ensureTableColumns();
+                        return colsOk !== false;
                     })(),
-                    new Promise((_, reject) => setTimeout(() => reject(new Error('Init timeout')), 6000))
+                    new Promise((_, reject) => {
+                        timer = setTimeout(() => reject(new Error('Init timeout')), 6000);
+                    })
                 ]);
+                if (ok) {
+                    isInitialized = true;
+                }
             } catch (err) {
                 console.warn('[Backend] Schema initialization warning:', err.message);
             } finally {
-                isInitialized = true;
+                if (timer) clearTimeout(timer);
                 initPromise = null;
             }
         })();
@@ -116,7 +134,36 @@ app.use(async (req, res, next) => {
     next();
 });
 
-// Middleware de Idempotencia Server-Side y Protección contra Mezcla de Cuentas Offline
+const respondExistingIdempotencyKey = (row, req, res, method, endpoint) => {
+    if (String(row.user_id) !== String(req.user.id)) {
+        return res.status(403).json({
+            error: 'El identificador de operación pertenece a otro usuario.',
+            code: 'USER_MISMATCH'
+        });
+    }
+    if (
+        (row.method && String(row.method).toUpperCase() !== method) ||
+        (row.endpoint && String(row.endpoint) !== endpoint)
+    ) {
+        return res.status(409).json({
+            error: 'La llave de idempotencia ya fue utilizada en otro endpoint o método HTTP.',
+            code: 'IDEMPOTENCY_CONFLICT'
+        });
+    }
+    if (Number(row.status_code) === 0) {
+        return res.status(409).json({
+            error: 'Esta operación ya se encuentra en procesamiento. Intenta nuevamente en unos segundos.',
+            code: 'IDEMPOTENCY_IN_PROGRESS'
+        });
+    }
+    const parsed = safeJsonParse(row.response_body, { success: true });
+    return res.status(row.status_code || 200).json({
+        ...(typeof parsed === 'object' && parsed !== null ? parsed : { success: true }),
+        idempotentReplay: true
+    });
+};
+
+// Middleware de Idempotencia Server-Side con reserva atómica y protección contra mezcla de cuentas Offline
 export const idempotencyMiddleware = async (req, res, next) => {
     const method = String(req.method || '').toUpperCase();
     if (!['POST', 'PUT', 'DELETE'].includes(method)) {
@@ -141,30 +188,50 @@ export const idempotencyMiddleware = async (req, res, next) => {
         return next();
     }
 
+    const endpoint = String(req.originalUrl || req.url || req.path || '').slice(0, 255);
+    let reservedInDb = false;
+
     try {
-        const [rows] = await pool.query(
-            'SELECT user_id, status_code, response_body FROM idempotency_keys WHERE idempotency_key = ? LIMIT 1',
-            [idempKey]
+        const [insertRes] = await pool.query(
+            'INSERT INTO idempotency_keys (idempotency_key, user_id, method, endpoint, status_code, response_body) VALUES (?, ?, ?, ?, 0, NULL)',
+            [idempKey, req.user.id, method, endpoint]
         );
-        if (rows && rows.length > 0) {
-            const row = rows[0];
-            if (String(row.user_id) !== String(req.user.id)) {
-                return res.status(403).json({
-                    error: 'El identificador de operación pertenece a otro usuario.',
-                    code: 'USER_MISMATCH'
-                });
+        if (insertRes && Number(insertRes.affectedRows) === 1) {
+            reservedInDb = true;
+        }
+    } catch (insertErr) {
+        if (insertErr?.code === 'ER_DUP_ENTRY' || insertErr?.errno === 1062) {
+            try {
+                const [rows] = await pool.query(
+                    'SELECT user_id, method, endpoint, status_code, response_body FROM idempotency_keys WHERE idempotency_key = ? LIMIT 1',
+                    [idempKey]
+                );
+                if (rows && rows.length > 0) {
+                    return respondExistingIdempotencyKey(rows[0], req, res, method, endpoint);
+                }
+            } catch {
+                // Continuar si no se pudo leer la fila duplicada
             }
-            let parsed = row.response_body;
-            if (typeof parsed === 'string') {
-                try { parsed = JSON.parse(parsed); } catch { parsed = { success: true }; }
-            }
-            return res.status(row.status_code || 200).json({
-                ...(typeof parsed === 'object' && parsed !== null ? parsed : { success: true }),
-                idempotentReplay: true
+            return res.status(409).json({
+                error: 'Operación duplicada detectada en procesamiento.',
+                code: 'IDEMPOTENCY_IN_PROGRESS'
             });
         }
-    } catch {
-        // Si la tabla aún no existe o el mock no la contempla, continuar normalmente
+        // Si la tabla aún no existe o el entorno de pruebas usa un mock sin INSERT, continuar con SELECT de respaldo
+    }
+
+    if (!reservedInDb) {
+        try {
+            const [rows] = await pool.query(
+                'SELECT user_id, method, endpoint, status_code, response_body FROM idempotency_keys WHERE idempotency_key = ? LIMIT 1',
+                [idempKey]
+            );
+            if (rows && rows.length > 0) {
+                return respondExistingIdempotencyKey(rows[0], req, res, method, endpoint);
+            }
+        } catch {
+            // Si la tabla aún no existe o el mock no la contempla, continuar normalmente
+        }
     }
 
     if (typeof res.status === 'function') {
@@ -176,16 +243,57 @@ export const idempotencyMiddleware = async (req, res, next) => {
     }
 
     const origJson = res.json.bind(res);
-    res.json = (body) => {
-        const statusCode = res.statusCode || 200;
-        if (statusCode >= 200 && statusCode < 300) {
-            pool.query(
-                'INSERT IGNORE INTO idempotency_keys (idempotency_key, user_id, method, endpoint, status_code, response_body) VALUES (?, ?, ?, ?, ?, ?)',
-                [idempKey, req.user.id, method, req.originalUrl || req.url || req.path || '', statusCode, JSON.stringify(body ?? { success: true })]
-            ).catch(() => {});
+    if (reservedInDb) {
+        let finalized = false;
+        const releasePendingReservation = () => {
+            if (!finalized) {
+                finalized = true;
+                pool.query(
+                    'DELETE FROM idempotency_keys WHERE idempotency_key = ? AND user_id = ? AND status_code = 0',
+                    [idempKey, req.user.id]
+                ).catch(() => {});
+            }
+        };
+        if (typeof res.on === 'function') {
+            res.on('close', releasePendingReservation);
+            res.on('finish', releasePendingReservation);
         }
-        return origJson(body);
-    };
+
+        res.json = (body) => {
+            finalized = true;
+            const statusCode = res.statusCode || 200;
+            const persistAndRespond = async () => {
+                try {
+                    if (statusCode >= 200 && statusCode < 300) {
+                        await pool.query(
+                            'UPDATE idempotency_keys SET status_code = ?, response_body = ? WHERE idempotency_key = ? AND user_id = ?',
+                            [statusCode, JSON.stringify(body ?? { success: true }), idempKey, req.user.id]
+                        );
+                    } else {
+                        await pool.query(
+                            'DELETE FROM idempotency_keys WHERE idempotency_key = ? AND user_id = ? AND status_code = 0',
+                            [idempKey, req.user.id]
+                        );
+                    }
+                } catch {
+                    // No bloquear respuesta si falla actualización de idempotencia
+                }
+                return origJson(body);
+            };
+            return persistAndRespond();
+        };
+    } else {
+        res.json = (body) => {
+            const statusCode = res.statusCode || 200;
+            if (statusCode >= 200 && statusCode < 300) {
+                pool.query(
+                    'INSERT IGNORE INTO idempotency_keys (idempotency_key, user_id, method, endpoint, status_code, response_body) VALUES (?, ?, ?, ?, ?, ?)',
+                    [idempKey, req.user.id, method, endpoint, statusCode, JSON.stringify(body ?? { success: true })]
+                ).catch(() => {});
+            }
+            return origJson(body);
+        };
+    }
 
     return next();
 };
@@ -213,9 +321,18 @@ app.use('/api', apiLimiter, (req, res, next) => {
     verifyToken(req, res, next);
 }, router);
 
-// Middleware centralizado de manejo de errores (captura excepciones no controladas y sanitiza en producción)
+// Middleware centralizado de manejo de errores (respeta códigos HTTP 4xx reales y sanitiza 5xx en producción)
 app.use((err, req, res, _next) => {
-    sendApiError(res, err, 'Error interno en el servidor');
+    if (err?.type === 'entity.too.large' || err?.status === 413 || err?.statusCode === 413) {
+        return res.status(413).json({ error: 'El tamaño de la solicitud excede el límite permitido.' });
+    }
+    if (err?.type === 'entity.parse.failed' || (err instanceof SyntaxError && err?.status === 400)) {
+        return res.status(400).json({ error: 'Cuerpo JSON malformado.' });
+    }
+    const status = Number.isInteger(err?.status)
+        ? err.status
+        : (Number.isInteger(err?.statusCode) ? err.statusCode : 500);
+    sendApiError(res, err, 'Error interno en el servidor', status);
 });
 
 export {
@@ -229,7 +346,8 @@ export {
     isValidSettingsLogo,
     formatSqlDateOnly,
     formatDailyCutRow,
-    maybePruneSyncTables
+    maybePruneSyncTables,
+    safeJsonParse
 };
 
 // Export for Vercel

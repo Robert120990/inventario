@@ -21,7 +21,9 @@ import {
   getSyncedHistory,
   getEntitySyncState,
   updateOnDemandMeta,
-  getOnDemandMeta
+  getOnDemandMeta,
+  getMovementStockFactor,
+  clearSensitiveOfflineSnapshots
 } from '../utils/onDemandOffline';
 
 const InventoryContext = createContext();
@@ -137,20 +139,26 @@ const mergeChangelog = (dbVersions = [], baseChangelog = cachedSystemChangelog |
 };
 
 export const InventoryProvider = ({ children }) => {
-  // Hidratación inicial inmediata desde instantáneas locales OnDemand para funcionar sin internet
-  const [products, setProducts] = useState(() => loadLocalSnapshot('products', []));
-  const [movements, setMovements] = useState(() => loadLocalSnapshot('movements', []));
+  const [currentUser, setCurrentUser] = useState(() => {
+    try {
+      const saved = localStorage.getItem('inv_current_user');
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
+  const hasInitialSession = Boolean(currentUser && localStorage.getItem('inv_token'));
+
+  // Hidratación inicial inmediata desde instantáneas locales OnDemand solo si existe sesión activa
+  const [products, setProducts] = useState(() => (hasInitialSession ? loadLocalSnapshot('products', []) : []));
+  const [movements, setMovements] = useState(() => (hasInitialSession ? loadLocalSnapshot('movements', []) : []));
   const [categories, setCategories] = useState(() => loadLocalSnapshot('categories', []));
   const [documentTypes, setDocumentTypes] = useState(() => loadLocalSnapshot('documentTypes', []));
-  const [users, setUsers] = useState(() => loadLocalSnapshot('users', []));
-  const [roles, setRoles] = useState(() => loadLocalSnapshot('roles', []));
+  const [users, setUsers] = useState(() => (hasInitialSession ? loadLocalSnapshot('users', []) : []));
+  const [roles, setRoles] = useState(() => (hasInitialSession ? loadLocalSnapshot('roles', []) : []));
   const [systemLogs, setSystemLogs] = useState([]);
   const [activeSessions, setActiveSessions] = useState([]);
-  const [notifications, setNotifications] = useState(() => loadLocalSnapshot('notifications', []));
-  const [currentUser, setCurrentUser] = useState(() => {
-    const saved = localStorage.getItem('inv_current_user');
-    return saved ? JSON.parse(saved) : null;
-  });
+  const [notifications, setNotifications] = useState(() => (hasInitialSession ? loadLocalSnapshot('notifications', []) : []));
   const currentUserId = currentUser?.id;
   const currentUsername = currentUser?.username;
   const [sessionId, setSessionId] = useState(() => {
@@ -162,13 +170,18 @@ export const InventoryProvider = ({ children }) => {
   }));
   const [categoryUnits, setCategoryUnits] = useState(() => loadLocalSnapshot('categoryUnits', {}));
   const [versions, setVersions] = useState(INITIAL_VERSION_LIST);
-  const [dailyCuts, setDailyCuts] = useState(() => loadLocalSnapshot('dailyCuts', []));
+  const [dailyCuts, setDailyCuts] = useState(() => (hasInitialSession ? loadLocalSnapshot('dailyCuts', []) : []));
+  const [insuranceCuts, setInsuranceCuts] = useState(() => (hasInitialSession ? loadLocalSnapshot('insuranceCuts', []) : []));
   const [cutHistoryModalOpen, setCutHistoryModalOpen] = useState(false);
   const openCutHistoryModal = useCallback(() => setCutHistoryModalOpen(true), []);
   const closeCutHistoryModal = useCallback(() => setCutHistoryModalOpen(false), []);
   const [selectedCutForSummary, setSelectedCutForSummary] = useState(null);
   const [activeDailyCutId, setActiveDailyCutId] = useState(null);
-  const [contractRates, setContractRates] = useState(() => loadLocalSnapshot('contractRates', CONTRACT_INFO));
+  const [contractRates, setContractRates] = useState(() => {
+    const savedRates = loadLocalSnapshot('contractRates', CONTRACT_INFO);
+    const applied = applyDynamicContractRates(savedRates);
+    return { ...applied };
+  });
   const [sipeContractStatus, setSipeContractStatus] = useState(null);
   const [loading, setLoading] = useState(true);
   const [theme, setThemeState] = useState(() => localStorage.getItem('inv_theme') || 'light');
@@ -177,7 +190,9 @@ export const InventoryProvider = ({ children }) => {
   const productsRef = useRef(products);
   const movementsRef = useRef(movements);
   const dailyCutsRef = useRef(dailyCuts);
+  const insuranceCutsRef = useRef(insuranceCuts);
   const sessionIdRef = useRef(sessionId);
+  const hasServerHydratedRef = useRef(false);
 
   useEffect(() => {
     productsRef.current = products;
@@ -190,6 +205,10 @@ export const InventoryProvider = ({ children }) => {
   useEffect(() => {
     dailyCutsRef.current = dailyCuts;
   }, [dailyCuts]);
+
+  useEffect(() => {
+    insuranceCutsRef.current = insuranceCuts;
+  }, [insuranceCuts]);
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
@@ -205,16 +224,25 @@ export const InventoryProvider = ({ children }) => {
 
   // Hidratación inicial asíncrona desde IndexedDB para grandes volúmenes de datos
   useEffect(() => {
+    if (!currentUserId) return undefined;
     hydrateOnDemandFromIndexedDB(currentUserId);
     const handleIdbHydrated = () => {
+      if (hasServerHydratedRef.current) {
+        setOfflineQueue(getOfflineQueue(currentUserId));
+        setSyncedHistory(getSyncedHistory(currentUserId));
+        setOtherUsersPending(getOtherUsersPendingSummary(currentUserId));
+        return;
+      }
       const idbProducts = loadLocalSnapshot('products', []);
       const idbMovements = loadLocalSnapshot('movements', []);
       const idbDailyCuts = loadLocalSnapshot('dailyCuts', []);
+      const idbInsuranceCuts = loadLocalSnapshot('insuranceCuts', []);
       setProducts(prev => (idbProducts.length > prev.length ? idbProducts : prev));
       setMovements(prev => (idbMovements.length > prev.length ? idbMovements : prev));
       setDailyCuts(prev => (idbDailyCuts.length > prev.length ? idbDailyCuts : prev));
-      setOfflineQueue(getOfflineQueue());
-      setSyncedHistory(getSyncedHistory());
+      setInsuranceCuts(prev => (idbInsuranceCuts.length > prev.length ? idbInsuranceCuts : prev));
+      setOfflineQueue(getOfflineQueue(currentUserId));
+      setSyncedHistory(getSyncedHistory(currentUserId));
       setOtherUsersPending(getOtherUsersPendingSummary(currentUserId));
     };
     window.addEventListener('ondemand:idb-hydrated', handleIdbHydrated);
@@ -231,14 +259,15 @@ export const InventoryProvider = ({ children }) => {
     }
   }, [currentUser]);
 
-  // Persistir instantáneas locales cada vez que cambian las colecciones principales
-  useEffect(() => { if (products.length > 0) saveLocalSnapshot('products', products); }, [products]);
-  useEffect(() => { if (movements.length > 0) saveLocalSnapshot('movements', movements); }, [movements]);
+  // Persistir instantáneas locales cada vez que cambian las colecciones principales con sesión activa
+  useEffect(() => { if (currentUserId && products.length > 0) saveLocalSnapshot('products', products); }, [currentUserId, products]);
+  useEffect(() => { if (currentUserId && movements.length > 0) saveLocalSnapshot('movements', movements); }, [currentUserId, movements]);
   useEffect(() => { if (categories.length > 0) saveLocalSnapshot('categories', categories); }, [categories]);
   useEffect(() => { if (documentTypes.length > 0) saveLocalSnapshot('documentTypes', documentTypes); }, [documentTypes]);
-  useEffect(() => { if (users.length > 0) saveLocalSnapshot('users', users); }, [users]);
-  useEffect(() => { if (roles.length > 0) saveLocalSnapshot('roles', roles); }, [roles]);
-  useEffect(() => { if (dailyCuts.length > 0) saveLocalSnapshot('dailyCuts', dailyCuts); }, [dailyCuts]);
+  useEffect(() => { if (currentUserId && users.length > 0) saveLocalSnapshot('users', users); }, [currentUserId, users]);
+  useEffect(() => { if (currentUserId && roles.length > 0) saveLocalSnapshot('roles', roles); }, [currentUserId, roles]);
+  useEffect(() => { if (currentUserId && dailyCuts.length > 0) saveLocalSnapshot('dailyCuts', dailyCuts); }, [currentUserId, dailyCuts]);
+  useEffect(() => { if (currentUserId && insuranceCuts.length > 0) saveLocalSnapshot('insuranceCuts', insuranceCuts); }, [currentUserId, insuranceCuts]);
   useEffect(() => { if (settings?.name) saveLocalSnapshot('settings', settings); }, [settings]);
   useEffect(() => {
     if (categoryUnits && Object.keys(categoryUnits).length > 0) {
@@ -289,17 +318,47 @@ export const InventoryProvider = ({ children }) => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
+  const clearSensitiveSessionState = useCallback((offlineOptions = { loggedOut: true }) => {
+    hasServerHydratedRef.current = false;
+    syncCursorRef.current = null;
+    productsRef.current = [];
+    movementsRef.current = [];
+    dailyCutsRef.current = [];
+    insuranceCutsRef.current = [];
+    sessionIdRef.current = null;
+
+    setProducts([]);
+    setMovements([]);
+    setUsers([]);
+    setRoles([]);
+    setDailyCuts([]);
+    setInsuranceCuts([]);
+    setNotifications([]);
+    setSystemLogs([]);
+    setActiveSessions([]);
+    setSelectedCutForSummary(null);
+    setActiveDailyCutId(null);
+    setCutHistoryModalOpen(false);
+    setSipeContractStatus(null);
+    setLastServerSyncAt(null);
+    setOfflineQueue([]);
+    setSyncedHistory([]);
+    setCurrentUser(null);
+    setSessionId(null);
+
+    setActiveOfflineUser(null, offlineOptions);
+    clearSensitiveOfflineSnapshots();
+  }, []);
+
   // Listener para deslogueo reactivo (401) sin recarga forzada y sin borrar la cola del usuario
   useEffect(() => {
     const handleUnauthorized = () => {
-      setActiveOfflineUser(null, { loggedOut: true, sessionExpired: true });
-      setCurrentUser(null);
-      setSessionId(null);
+      clearSensitiveSessionState({ loggedOut: true, sessionExpired: true });
       setLoading(false);
     };
     window.addEventListener('auth:unauthorized', handleUnauthorized);
     return () => window.removeEventListener('auth:unauthorized', handleUnauthorized);
-  }, []);
+  }, [clearSensitiveSessionState]);
 
   // Listeners para estado de conectividad y cola de operaciones de OnDemand
   useEffect(() => {
@@ -369,6 +428,7 @@ export const InventoryProvider = ({ children }) => {
 
   const hydrateFromBootstrapData = useCallback((bootData) => {
     if (!bootData) return;
+    hasServerHydratedRef.current = true;
     const cursor = bootData.syncCursor || new Date().toISOString();
     syncCursorRef.current = cursor;
     setLastServerSyncAt(cursor);
@@ -407,15 +467,21 @@ export const InventoryProvider = ({ children }) => {
       saveLocalSnapshot('notifications', bootData.notifications);
     }
     if (Array.isArray(bootData.dailyCuts)) setDailyCuts(bootData.dailyCuts);
+    if (Array.isArray(bootData.insuranceCuts)) {
+      insuranceCutsRef.current = bootData.insuranceCuts;
+      setInsuranceCuts(bootData.insuranceCuts);
+    }
     if (bootData.config && !bootData.config.error) {
-      if (bootData.config.categories) setCategories(bootData.config.categories.map(c => c.name));
-      if (bootData.config.docTypes) setDocumentTypes(bootData.config.docTypes.map(d => d.name));
-      const units = {};
-      if (bootData.config.categories) {
+      if (Array.isArray(bootData.config.categories)) {
+        setCategories(bootData.config.categories.map(c => c.name));
+        const units = {};
         bootData.config.categories.forEach(c => {
           units[c.name] = c.unit_type;
         });
         setCategoryUnits(units);
+      }
+      if (Array.isArray(bootData.config.docTypes)) {
+        setDocumentTypes(bootData.config.docTypes.map(d => d.name));
       }
     }
     if (bootData.settings && !bootData.settings.error && bootData.settings.name) {
@@ -441,7 +507,7 @@ export const InventoryProvider = ({ children }) => {
       }
 
       fetchContractRates();
-      const [prodRes, movRes, userRes, configRes, settingsRes, versionsRes, rolesRes, notifRes] = await Promise.all([
+      const [prodRes, movRes, userRes, configRes, settingsRes, versionsRes, rolesRes, notifRes, cutsRes] = await Promise.all([
         fetchJsonOrNull(`${API_BASE_URL}/api/products`),
         fetchJsonOrNull(`${API_BASE_URL}/api/movements`),
         fetchJsonOrNull(`${API_BASE_URL}/api/users`),
@@ -449,7 +515,8 @@ export const InventoryProvider = ({ children }) => {
         fetchJsonOrNull(`${API_BASE_URL}/api/settings`),
         fetchJsonOrNull(`${API_BASE_URL}/api/versions`),
         fetchJsonOrNull(`${API_BASE_URL}/api/roles`),
-        fetchJsonOrNull(`${API_BASE_URL}/api/notifications`)
+        fetchJsonOrNull(`${API_BASE_URL}/api/notifications`),
+        fetchJsonOrNull(`${API_BASE_URL}/api/daily-cuts`)
       ]);
 
       hydrateFromBootstrapData({
@@ -460,7 +527,8 @@ export const InventoryProvider = ({ children }) => {
         settings: settingsRes,
         versions: versionsRes,
         roles: rolesRes,
-        notifications: notifRes
+        notifications: notifRes,
+        dailyCuts: cutsRes
       });
     } catch (error) {
       console.error('Error refreshing data:', error);
@@ -531,6 +599,15 @@ export const InventoryProvider = ({ children }) => {
         }
         if (Array.isArray(data.changes?.dailyCuts) || Array.isArray(data.deletions?.dailyCuts)) {
           setDailyCuts(prev => mergeCollectionById(prev, data.changes?.dailyCuts, data.deletions?.dailyCuts));
+        }
+        if (Array.isArray(data.changes?.insuranceCuts) || Array.isArray(data.deletions?.insuranceCuts)) {
+          setInsuranceCuts(prev => {
+            const base = Array.isArray(prev) && prev.length > 0 ? prev : loadLocalSnapshot('insuranceCuts', []);
+            const next = mergeCollectionById(base, data.changes?.insuranceCuts, data.deletions?.insuranceCuts);
+            insuranceCutsRef.current = next;
+            saveLocalSnapshot('insuranceCuts', next);
+            return next;
+          });
         }
         if (Array.isArray(data.changes?.notifications)) {
           setNotifications(prev => mergeCollectionById(prev, data.changes?.notifications, []));
@@ -1169,7 +1246,7 @@ export const InventoryProvider = ({ children }) => {
     };
 
     const queueOfflineMovement = () => {
-      const factor = newMovement.type === 'entrada' ? 1 : -1;
+      const factor = getMovementStockFactor(newMovement.type);
       applyLocalMovementStockDelta(newMovement.items, factor);
       setMovements(prev => [{ ...newMovement, offlinePending: true }, ...prev]);
       enqueueOfflineOperation({
@@ -1202,12 +1279,7 @@ export const InventoryProvider = ({ children }) => {
         body: JSON.stringify(newMovement)
       });
       if (res.ok) {
-        const [prodRes, movRes] = await Promise.all([
-          apiFetch(`${API_BASE_URL}/api/products`).then(r => r.json()),
-          apiFetch(`${API_BASE_URL}/api/movements`).then(r => r.json())
-        ]);
-        setProducts(prodRes);
-        setMovements(movRes);
+        await Promise.all([fetchProducts(), fetchMovements()]);
         return { success: true, id: newMovement.id };
       }
       if (isNetworkOrOfflineError(null, res)) {
@@ -1228,7 +1300,7 @@ export const InventoryProvider = ({ children }) => {
     const existingMov = movements.find(m => m.id === id);
     const queueOfflineDeleteMov = () => {
       if (existingMov) {
-        const reverseFactor = existingMov.type === 'entrada' ? -1 : 1;
+        const reverseFactor = -getMovementStockFactor(existingMov.type);
         applyLocalMovementStockDelta(existingMov.items, reverseFactor);
       }
       setMovements(prev => prev.filter(m => m.id !== id));
@@ -1256,12 +1328,7 @@ export const InventoryProvider = ({ children }) => {
     try {
       const res = await apiFetch(`${API_BASE_URL}/api/movements/${id}`, { method: 'DELETE' });
       if (res.ok) {
-        const [prodRes, movRes] = await Promise.all([
-          apiFetch(`${API_BASE_URL}/api/products`).then(r => r.json()),
-          apiFetch(`${API_BASE_URL}/api/movements`).then(r => r.json())
-        ]);
-        setProducts(prodRes);
-        setMovements(movRes);
+        await Promise.all([fetchProducts(), fetchMovements()]);
         return { success: true };
       }
       if (isNetworkOrOfflineError(null, res)) {
@@ -1289,6 +1356,16 @@ export const InventoryProvider = ({ children }) => {
 
     const payload = { ...updatedMovement, auditUser: currentUser?.username || 'Sistema' };
     const queueOfflineUpdateMov = () => {
+      if (existingMov && Array.isArray(existingMov.items) && existingMov.items.length > 0) {
+        const oldReverseFactor = -getMovementStockFactor(existingMov.type);
+        applyLocalMovementStockDelta(existingMov.items, oldReverseFactor);
+      }
+      const nextItems = Array.isArray(payload.items) ? payload.items : existingMov?.items;
+      const nextType = payload.type ?? existingMov?.type;
+      if (Array.isArray(nextItems) && nextItems.length > 0) {
+        const newFactor = getMovementStockFactor(nextType);
+        applyLocalMovementStockDelta(nextItems, newFactor);
+      }
       setMovements(prev => prev.map(m => m.id === id ? { ...m, ...payload, offlinePending: true } : m));
       enqueueOfflineOperation({
         type: 'UPDATE_MOVEMENT',
@@ -1321,12 +1398,7 @@ export const InventoryProvider = ({ children }) => {
       });
 
       if (res.ok) {
-        const [prodRes, movRes] = await Promise.all([
-          apiFetch(`${API_BASE_URL}/api/products`).then(response => response.json()),
-          apiFetch(`${API_BASE_URL}/api/movements`).then(response => response.json())
-        ]);
-        setProducts(prodRes);
-        setMovements(movRes);
+        await Promise.all([fetchProducts(), fetchMovements()]);
         return { success: true };
       }
       if (isNetworkOrOfflineError(null, res)) {
@@ -1356,11 +1428,28 @@ export const InventoryProvider = ({ children }) => {
       : null;
 
     const queueOfflineAdjustment = () => {
+      const tempId = adjustment.id || crypto.randomUUID();
+      const nextUnits = Number(adjustment.stockUnits ?? adjustment.countedUnits ?? targetProduct?.stockUnits ?? 0);
+      const nextPounds = Number(adjustment.stockPounds ?? adjustment.countedPounds ?? targetProduct?.stockPounds ?? 0);
+      const nextBaskets = Number(adjustment.stockBaskets ?? adjustment.countedBaskets ?? targetProduct?.stockBaskets ?? 0);
+
       const updatedProd = {
         ...(targetProduct || { id: productId }),
-        stockUnits: Number(adjustment.countedUnits ?? targetProduct?.stockUnits ?? 0),
-        stockPounds: Number(adjustment.countedPounds ?? targetProduct?.stockPounds ?? 0),
-        stockBaskets: Number(adjustment.countedBaskets ?? targetProduct?.stockBaskets ?? 0)
+        stockUnits: nextUnits,
+        stockPounds: nextPounds,
+        stockBaskets: nextBaskets
+      };
+      const offlineAdjustment = {
+        ...payload,
+        id: tempId,
+        previousUnits: Number(targetProduct?.stockUnits ?? 0),
+        previousPounds: Number(targetProduct?.stockPounds ?? 0),
+        previousBaskets: Number(targetProduct?.stockBaskets ?? 0),
+        countedUnits: nextUnits,
+        countedPounds: nextPounds,
+        countedBaskets: nextBaskets,
+        offlinePending: true,
+        created_at: new Date().toISOString()
       };
       setProducts(prev => prev.map(product =>
         product.id === productId ? updatedProd : product
@@ -1371,7 +1460,7 @@ export const InventoryProvider = ({ children }) => {
         label: `Ajuste físico de stock: ${targetProduct?.sku || productId}`,
         method: 'POST',
         endpoint: '/api/inventory-adjustments',
-        body: payload,
+        body: { ...payload, id: tempId },
         entityId: productId,
         userId: currentUser?.id,
         username: currentUser?.username,
@@ -1381,7 +1470,7 @@ export const InventoryProvider = ({ children }) => {
         success: true,
         offlineQueued: true,
         product: updatedProd,
-        adjustment: payload,
+        adjustment: offlineAdjustment,
         message: 'Ajuste físico guardado en modo OnDemand (sin internet).'
       };
     };
@@ -1443,14 +1532,23 @@ export const InventoryProvider = ({ children }) => {
         body: JSON.stringify({ name: category, unit_type })
       });
       if (res.ok) {
-        const configRes = await apiFetch(`${API_BASE_URL}/api/config`).then(r => r.json());
-        setCategories(configRes.categories.map(c => c.name));
-        const units = {};
-        configRes.categories.forEach(c => { units[c.name] = c.unit_type; });
-        setCategoryUnits(units);
+        const cfgResp = await apiFetch(`${API_BASE_URL}/api/config`);
+        if (cfgResp.ok) {
+          const configRes = await cfgResp.json().catch(() => null);
+          if (configRes && Array.isArray(configRes.categories)) {
+            setCategories(configRes.categories.map(c => c.name));
+            const units = {};
+            configRes.categories.forEach(c => { units[c.name] = c.unit_type; });
+            setCategoryUnits(units);
+          }
+        }
+        return { success: true, message: 'Categoría agregada.' };
       }
+      const errData = await res.json().catch(() => ({}));
+      return { success: false, message: errData.error || 'No se pudo agregar la categoría.' };
     } catch (error) {
       console.error('Error adding category:', error);
+      return { success: false, message: 'Error de conexión con el servidor.' };
     }
   };
 
@@ -1460,9 +1558,13 @@ export const InventoryProvider = ({ children }) => {
       if (res.ok) {
         setCategories(prev => prev.filter(c => c !== category));
         setCategoryUnits(prev => { const u = { ...prev }; delete u[category]; return u; });
+        return { success: true, message: 'Categoría eliminada.' };
       }
+      const errData = await res.json().catch(() => ({}));
+      return { success: false, message: errData.error || 'No se pudo eliminar la categoría.' };
     } catch (error) {
       console.error('Error deleting category:', error);
+      return { success: false, message: 'Error de conexión con el servidor.' };
     }
   };
 
@@ -1474,11 +1576,20 @@ export const InventoryProvider = ({ children }) => {
         body: JSON.stringify({ name: docType })
       });
       if (res.ok) {
-        const configRes = await apiFetch(`${API_BASE_URL}/api/config`).then(r => r.json());
-        setDocumentTypes(configRes.docTypes.map(d => d.name));
+        const cfgResp = await apiFetch(`${API_BASE_URL}/api/config`);
+        if (cfgResp.ok) {
+          const configRes = await cfgResp.json().catch(() => null);
+          if (configRes && Array.isArray(configRes.docTypes)) {
+            setDocumentTypes(configRes.docTypes.map(d => d.name));
+          }
+        }
+        return { success: true, message: 'Tipo de documento agregado.' };
       }
+      const errData = await res.json().catch(() => ({}));
+      return { success: false, message: errData.error || 'No se pudo agregar el tipo de documento.' };
     } catch (error) {
       console.error('Error adding document type:', error);
+      return { success: false, message: 'Error de conexión con el servidor.' };
     }
   };
 
@@ -1487,9 +1598,13 @@ export const InventoryProvider = ({ children }) => {
       const res = await apiFetch(`${API_BASE_URL}/api/config/document-types/${encodeURIComponent(docType)}`, { method: 'DELETE' });
       if (res.ok) {
         setDocumentTypes(prev => prev.filter(d => d !== docType));
+        return { success: true, message: 'Tipo de documento eliminado.' };
       }
+      const errData = await res.json().catch(() => ({}));
+      return { success: false, message: errData.error || 'No se pudo eliminar el tipo de documento.' };
     } catch (error) {
       console.error('Error deleting document type:', error);
+      return { success: false, message: 'Error de conexión con el servidor.' };
     }
   };
 
@@ -1497,9 +1612,13 @@ export const InventoryProvider = ({ children }) => {
   const fetchRoles = useCallback(async () => {
     try {
       const res = await apiFetch(`${API_BASE_URL}/api/roles`);
-      const data = await res.json();
-      if (Array.isArray(data)) setRoles(data);
-      return data;
+      if (!res.ok) return [];
+      const data = await res.json().catch(() => null);
+      if (Array.isArray(data)) {
+        setRoles(data);
+        return data;
+      }
+      return [];
     } catch (e) {
       console.error('Error fetching roles:', e);
       return [];
@@ -1569,17 +1688,23 @@ export const InventoryProvider = ({ children }) => {
         body: JSON.stringify({ description, changes, author: currentUser?.username || author })
       });
       if (res.ok) {
-        const [versionsRes, base] = await Promise.all([
-          apiFetch(`${API_BASE_URL}/api/versions`).then(r => r.json()),
+        const [verResp, base] = await Promise.all([
+          apiFetch(`${API_BASE_URL}/api/versions`),
           loadSystemChangelog()
         ]);
-        setVersions(mergeChangelog(versionsRes, base));
+        if (verResp.ok) {
+          const versionsRes = await verResp.json().catch(() => null);
+          if (Array.isArray(versionsRes)) {
+            setVersions(mergeChangelog(versionsRes, base));
+          }
+        }
         return { success: true };
       }
-      return { success: false };
+      const errData = await res.json().catch(() => ({}));
+      return { success: false, message: errData.error || 'Error al registrar versión.' };
     } catch (error) {
       console.error('Error adding version:', error);
-      return { success: false };
+      return { success: false, message: 'Error de conexión con el servidor.' };
     }
   };
 
@@ -1588,9 +1713,13 @@ export const InventoryProvider = ({ children }) => {
       const res = await apiFetch(`${API_BASE_URL}/api/versions/${id}`, { method: 'DELETE' });
       if (res.ok) {
         setVersions(prev => prev.filter(v => v.id !== id));
+        return { success: true, message: 'Versión eliminada.' };
       }
+      const errData = await res.json().catch(() => ({}));
+      return { success: false, message: errData.error || 'No se pudo eliminar la versión.' };
     } catch (error) {
       console.error('Error deleting version:', error);
+      return { success: false, message: 'Error de conexión con el servidor.' };
     }
   };
 
@@ -1598,9 +1727,13 @@ export const InventoryProvider = ({ children }) => {
   const fetchUsers = useCallback(async () => {
     try {
       const res = await apiFetch(`${API_BASE_URL}/api/users`);
-      const data = await res.json();
-      if (Array.isArray(data)) setUsers(data);
-      return data;
+      if (!res.ok) return [];
+      const data = await res.json().catch(() => null);
+      if (Array.isArray(data)) {
+        setUsers(data);
+        return data;
+      }
+      return [];
     } catch {
       return [];
     }
@@ -1693,9 +1826,13 @@ export const InventoryProvider = ({ children }) => {
     try {
       const params = new URLSearchParams(filters);
       const res = await apiFetch(`${API_BASE_URL}/api/system-logs?${params.toString()}`);
-      const data = await res.json();
-      if (Array.isArray(data)) setSystemLogs(data);
-      return data;
+      if (!res.ok) return [];
+      const data = await res.json().catch(() => null);
+      if (Array.isArray(data)) {
+        setSystemLogs(data);
+        return data;
+      }
+      return [];
     } catch {
       return [];
     }
@@ -1716,19 +1853,25 @@ export const InventoryProvider = ({ children }) => {
               userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : ''
             })
           });
-          const hbData = await hbRes.json();
-          if (hbData.sessionId && hbData.sessionId !== sessionIdRef.current) {
-            sessionIdRef.current = hbData.sessionId;
-            setSessionId(hbData.sessionId);
-            localStorage.setItem('inv_session_id', hbData.sessionId);
+          if (hbRes.ok) {
+            const hbData = await hbRes.json().catch(() => ({}));
+            if (hbData.sessionId && hbData.sessionId !== sessionIdRef.current) {
+              sessionIdRef.current = hbData.sessionId;
+              setSessionId(hbData.sessionId);
+              localStorage.setItem('inv_session_id', hbData.sessionId);
+            }
           }
         } catch {}
       }
 
       const res = await apiFetch(`${API_BASE_URL}/api/active-sessions`);
-      const data = await res.json();
-      if (Array.isArray(data)) setActiveSessions(data);
-      return data;
+      if (!res.ok) return [];
+      const data = await res.json().catch(() => null);
+      if (Array.isArray(data)) {
+        setActiveSessions(data);
+        return data;
+      }
+      return [];
     } catch {
       return [];
     }
@@ -1751,9 +1894,13 @@ export const InventoryProvider = ({ children }) => {
   const fetchNotifications = useCallback(async () => {
     try {
       const res = await apiFetch(`${API_BASE_URL}/api/notifications?userId=${currentUserId || ''}`);
-      const data = await res.json();
-      if (Array.isArray(data)) setNotifications(data);
-      return data;
+      if (!res.ok) return [];
+      const data = await res.json().catch(() => null);
+      if (Array.isArray(data)) {
+        setNotifications(data);
+        return data;
+      }
+      return [];
     } catch {
       return [];
     }
@@ -1778,19 +1925,31 @@ export const InventoryProvider = ({ children }) => {
 
   const markNotificationAsRead = async (id) => {
     try {
-      await apiFetch(`${API_BASE_URL}/api/notifications/${id}/read`, { method: 'PUT' });
-      setNotifications(prev => prev.map(n => n.id === id ? { ...n, isRead: 1 } : n));
+      const res = await apiFetch(`${API_BASE_URL}/api/notifications/${id}/read`, { method: 'PUT' });
+      if (res.ok) {
+        setNotifications(prev => prev.map(n => n.id === id ? { ...n, isRead: 1 } : n));
+      }
     } catch {}
   };
 
   const markAllNotificationsAsRead = async () => {
     try {
-      await apiFetch(`${API_BASE_URL}/api/notifications/read-all`, {
+      const res = await apiFetch(`${API_BASE_URL}/api/notifications/read-all`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ userId: currentUser?.id })
       });
-      setNotifications(prev => prev.map(n => ({ ...n, isRead: 1 })));
+      if (!res.ok) return;
+      const isAdminUser = isUserAdmin(currentUser);
+      setNotifications(prev => prev.map(n => {
+        if (
+          isAdminUser ||
+          (n.userId !== null && n.userId !== undefined && String(n.userId) === String(currentUser?.id))
+        ) {
+          return { ...n, isRead: 1 };
+        }
+        return n;
+      }));
     } catch {}
   };
 
@@ -1946,21 +2105,22 @@ export const InventoryProvider = ({ children }) => {
   }, []);
 
   const createDailyCut = async (cutData) => {
+    const cutId = cutData.id || crypto.randomUUID();
     const payload = {
       ...cutData,
+      id: cutId,
       created_by: currentUser?.username || 'admin'
     };
 
     const queueOfflineDailyCut = () => {
-      const localId = `offline-cut-${Date.now()}`;
       const localCut = {
         ...payload,
-        id: localId,
+        id: cutId,
         offlinePending: true,
         created_at: new Date().toISOString()
       };
-      setDailyCuts(prev => [localCut, ...prev]);
-      saveLocalSnapshot(`dailyCut_${localId}`, localCut);
+      setDailyCuts(prev => [localCut, ...prev.filter(c => String(c.id) !== String(cutId))]);
+      saveLocalSnapshot(`dailyCut_${cutId}`, localCut);
       enqueueOfflineOperation({
         type: 'CREATE_DAILY_CUT',
         module: 'summary2',
@@ -1968,14 +2128,14 @@ export const InventoryProvider = ({ children }) => {
         method: 'POST',
         endpoint: '/api/daily-cuts',
         body: payload,
-        entityId: localId,
+        entityId: cutId,
         userId: currentUser?.id,
         username: currentUser?.username
       });
       return {
         success: true,
         offlineQueued: true,
-        id: localId,
+        id: cutId,
         message: 'Corte diario congelado en modo OnDemand. Se compartirá al reconectar.'
       };
     };
@@ -2015,7 +2175,10 @@ export const InventoryProvider = ({ children }) => {
       : null;
 
     const queueOfflineUpdateCut = () => {
-      setDailyCuts(prev => prev.map(c => c.id === id ? { ...c, ...updateData, offlinePending: true } : c));
+      setDailyCuts(prev => prev.map(c => (String(c.id) === String(id) ? { ...c, ...updateData, offlinePending: true } : c)));
+      const cachedCut = loadLocalSnapshot(`dailyCut_${id}`, null);
+      const mergedCut = { ...(cachedCut || existingCut || { id }), ...updateData, id, offlinePending: true };
+      saveLocalSnapshot(`dailyCut_${id}`, mergedCut);
       enqueueOfflineOperation({
         type: 'UPDATE_DAILY_CUT',
         module: 'summary2',
@@ -2105,14 +2268,26 @@ export const InventoryProvider = ({ children }) => {
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
-          saveLocalSnapshot('insuranceCuts', data);
-          return data;
+          const prevList = Array.isArray(insuranceCutsRef.current) ? insuranceCutsRef.current : [];
+          const serverIds = new Set(data.map(item => String(item.id)));
+          const pendingLocalOnly = prevList.filter(
+            item => item?.offlinePending && !serverIds.has(String(item.id))
+          );
+          const nextCuts = [...pendingLocalOnly, ...data];
+          insuranceCutsRef.current = nextCuts;
+          setInsuranceCuts(nextCuts);
+          saveLocalSnapshot('insuranceCuts', nextCuts);
+          return nextCuts;
         }
       }
-      return loadLocalSnapshot('insuranceCuts', []);
+      const cached = loadLocalSnapshot('insuranceCuts', []);
+      insuranceCutsRef.current = Array.isArray(cached) ? cached : [];
+      return insuranceCutsRef.current;
     } catch (e) {
       console.error('Error fetching insurance cuts:', e);
-      return loadLocalSnapshot('insuranceCuts', []);
+      const cached = loadLocalSnapshot('insuranceCuts', []);
+      insuranceCutsRef.current = Array.isArray(cached) ? cached : [];
+      return insuranceCutsRef.current;
     }
   }, []);
 
@@ -2146,6 +2321,7 @@ export const InventoryProvider = ({ children }) => {
           await fetchProducts();
           break;
         case 'dashboard':
+        case 'summary':
           await Promise.all([fetchProducts(), fetchMovements()]);
           break;
         case 'users':
@@ -2159,6 +2335,7 @@ export const InventoryProvider = ({ children }) => {
           await Promise.all([fetchUsers(), fetchRoles(), fetchActiveSessions()]);
           break;
         case 'summary2':
+        case 'cut-history':
           await fetchDailyCuts({ summary: true });
           break;
         case 'insurance':
@@ -2182,17 +2359,23 @@ export const InventoryProvider = ({ children }) => {
   ]);
 
   const createInsuranceCut = async (cutData) => {
+    const cutId = cutData.id || crypto.randomUUID();
     const payload = {
       ...cutData,
+      id: cutId,
       created_by: currentUser?.username || 'admin'
     };
 
     const queueOfflineInsuranceCut = () => {
-      const localId = `offline-ins-${Date.now()}`;
-      const localCut = { ...payload, id: localId, offlinePending: true, created_at: new Date().toISOString() };
-      const existing = loadLocalSnapshot('insuranceCuts', []);
-      saveLocalSnapshot('insuranceCuts', [localCut, ...existing]);
-      saveLocalSnapshot(`insuranceCut_${localId}`, localCut);
+      const localCut = { ...payload, id: cutId, offlinePending: true, created_at: new Date().toISOString() };
+      const existing = Array.isArray(insuranceCutsRef.current) && insuranceCutsRef.current.length > 0
+        ? insuranceCutsRef.current
+        : loadLocalSnapshot('insuranceCuts', []);
+      const nextList = [localCut, ...(Array.isArray(existing) ? existing.filter(c => String(c.id) !== String(cutId)) : [])];
+      insuranceCutsRef.current = nextList;
+      setInsuranceCuts(nextList);
+      saveLocalSnapshot('insuranceCuts', nextList);
+      saveLocalSnapshot(`insuranceCut_${cutId}`, localCut);
       enqueueOfflineOperation({
         type: 'CREATE_INSURANCE_CUT',
         module: 'insurance',
@@ -2200,14 +2383,14 @@ export const InventoryProvider = ({ children }) => {
         method: 'POST',
         endpoint: '/api/insurance-cuts',
         body: payload,
-        entityId: localId,
+        entityId: cutId,
         userId: currentUser?.id,
         username: currentUser?.username
       });
       return {
         success: true,
         offlineQueued: true,
-        id: localId,
+        id: cutId,
         message: 'Corte de seguro guardado en OnDemand (sin internet).'
       };
     };
@@ -2227,6 +2410,7 @@ export const InventoryProvider = ({ children }) => {
       }
       const data = await res.json();
       if (res.ok && data.success) {
+        await fetchInsuranceCuts();
         return { success: true, ...data };
       }
       return { success: false, message: data.error || 'Error al congelar corte de seguro' };
@@ -2240,7 +2424,9 @@ export const InventoryProvider = ({ children }) => {
   };
 
   const updateInsuranceCut = async (id, updateData) => {
-    const existingInsList = loadLocalSnapshot('insuranceCuts', []);
+    const existingInsList = Array.isArray(insuranceCutsRef.current) && insuranceCutsRef.current.length > 0
+      ? insuranceCutsRef.current
+      : loadLocalSnapshot('insuranceCuts', []);
     const existingIns = Array.isArray(existingInsList)
       ? existingInsList.find(c => String(c.id) === String(id))
       : null;
@@ -2249,6 +2435,16 @@ export const InventoryProvider = ({ children }) => {
       : null;
 
     const queueOfflineUpdateInsCut = () => {
+      const nextList = Array.isArray(existingInsList)
+        ? existingInsList.map(c => (String(c.id) === String(id) ? { ...c, ...updateData, offlinePending: true } : c))
+        : [];
+      insuranceCutsRef.current = nextList;
+      setInsuranceCuts(nextList);
+      saveLocalSnapshot('insuranceCuts', nextList);
+      const cachedCut = loadLocalSnapshot(`insuranceCut_${id}`, null);
+      const mergedCut = { ...(cachedCut || existingIns || { id }), ...updateData, id, offlinePending: true };
+      saveLocalSnapshot(`insuranceCut_${id}`, mergedCut);
+
       enqueueOfflineOperation({
         type: 'UPDATE_INSURANCE_CUT',
         module: 'insurance',
@@ -2306,6 +2502,7 @@ export const InventoryProvider = ({ children }) => {
       });
       const data = await res.json();
       if (res.ok && data.success) {
+        await fetchInsuranceCuts();
         return { success: true, isLocked: data.isLocked };
       }
       return { success: false, message: data.error || 'Error al cambiar estado de bloqueo del corte de seguro' };
@@ -2318,6 +2515,7 @@ export const InventoryProvider = ({ children }) => {
     try {
       const res = await apiFetch(`${API_BASE_URL}/api/insurance-cuts/${id}`, { method: 'DELETE' });
       if (res.ok) {
+        await fetchInsuranceCuts();
         return { success: true };
       }
       const errData = await res.json().catch(() => ({}));
@@ -2381,10 +2579,8 @@ export const InventoryProvider = ({ children }) => {
     } catch (e) {
       console.error('Logout error:', e);
     } finally {
-      // Proteger las operaciones pendientes del usuario saliente sin eliminarlas
-      setActiveOfflineUser(null, { loggedOut: true });
-      setCurrentUser(null);
-      setSessionId(null);
+      // Proteger las operaciones pendientes del usuario saliente sin eliminarlas y purgar snapshots sensibles
+      clearSensitiveSessionState({ loggedOut: true });
       localStorage.removeItem('inv_current_user');
       localStorage.removeItem('inv_session_id');
       localStorage.removeItem('inv_token');
@@ -2514,6 +2710,7 @@ export const InventoryProvider = ({ children }) => {
     versions,
     currentVersion,
     dailyCuts,
+    insuranceCuts,
     systemLogs,
     activeSessions,
     notifications,
@@ -2623,6 +2820,7 @@ export const InventoryProvider = ({ children }) => {
     versions,
     currentVersion,
     dailyCuts,
+    insuranceCuts,
     systemLogs,
     activeSessions,
     notifications,

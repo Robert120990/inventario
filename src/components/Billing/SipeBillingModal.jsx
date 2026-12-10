@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   X, ShieldCheck, AlertTriangle, RefreshCw, FileCheck2,
   Copy, Download, CheckCircle2, Clock, CreditCard, Layers, Send,
@@ -166,7 +166,7 @@ function buildLocalPreview(cutType, cutData, options) {
             numItem: numItem++,
             tipoItem: 2,
             uniMedida: 99,
-            codigo: 'SRV-EXT- CONS'.replace(' ', ''),
+            codigo: 'SRV-EXT-CONS',
             descripcion: `SERVICIOS EXTRAORDINARIOS DE CUARTO FRIO: MANIOBRAS, HORAS EXTRAS Y TEMPERATURA (${periodText} · ${servRows.length} EVENTOS)`,
             cantidad: 1,
             precioUni: servTotal,
@@ -198,10 +198,12 @@ function buildLocalPreview(cutType, cutData, options) {
     }
   }
 
+  const ivaRate = Number(CONTRACT_INFO.ivaRate || 0.13);
+  const ivaPercent = Math.round(ivaRate * 100);
   const subtotalGravado = Number(
     items.reduce((acc, it) => acc + Number(it.ventaGravada || 0), 0).toFixed(2)
   );
-  const iva13 = Number((subtotalGravado * 0.13).toFixed(2));
+  const iva13 = Number((subtotalGravado * ivaRate).toFixed(2));
   const totalPagar = Number((subtotalGravado + iva13).toFixed(2));
 
   return {
@@ -221,7 +223,7 @@ function buildLocalPreview(cutType, cutData, options) {
       cuerpoDocumento: items,
       resumen: {
         totalGravada: subtotalGravado,
-        tributos: [{ codigo: '20', descripcion: 'Impuesto al Valor Agregado 13%', valor: iva13 }],
+        tributos: [{ codigo: '20', descripcion: `Impuesto al Valor Agregado ${ivaPercent}%`, valor: iva13 }],
         subTotalVentas: subtotalGravado,
         subTotal: subtotalGravado,
         montoTotalOperacion: totalPagar,
@@ -244,6 +246,8 @@ export default function SipeBillingModal({
 }) {
   const inventoryCtx = useInventory();
   const onDemandStatus = inventoryCtx?.onDemandStatus;
+  const ivaRate = Number(inventoryCtx?.contractRates?.ivaRate ?? CONTRACT_INFO.ivaRate ?? 0.13);
+  const ivaPercent = Math.round(ivaRate * 100);
   const isOfflineForDte =
     (typeof navigator !== 'undefined' && navigator.onLine === false) ||
     onDemandStatus?.isOnline === false ||
@@ -259,12 +263,15 @@ export default function SipeBillingModal({
   const [detailMode, setDetailMode] = useState('consolidated'); // 'consolidated' | 'unitary'
   const [emissionMode, setEmissionMode] = useState('sipe_api'); // 'sipe_api' | 'sipe_draft_or_staging'
   const [observaciones, setObservaciones] = useState('');
+  const [debouncedObservaciones, setDebouncedObservaciones] = useState('');
 
   // Vista previa del servidor y estado de emisión
   const [serverPreview, setServerPreview] = useState(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [emitting, setEmitting] = useState(false);
   const [emittedResult, setEmittedResult] = useState(null);
+  const emitIdempKeyRef = useRef(null);
+  const previewSeqRef = useRef(0);
 
   // Detectar si el corte ya tiene un DTE emitido o registrado
   const existingDteInfo = useMemo(() => {
@@ -305,16 +312,36 @@ export default function SipeBillingModal({
   const cutEndDate = cutData?.endDate;
   const cutCutoffDate = cutData?.cutoffDate;
 
+  // Limpiar vista previa y resultado previo al cerrar o cambiar de corte/tipo
+  useEffect(() => {
+    setServerPreview(null);
+    setEmittedResult(null);
+    emitIdempKeyRef.current = null;
+  }, [isOpen, cutId, cutType]);
+
+  // Reiniciar clave de idempotencia si cambian parámetros fiscales de emisión
+  useEffect(() => {
+    emitIdempKeyRef.current = null;
+  }, [condicionOperacion, diasCredito, detailMode, emissionMode]);
+
   // Inicializar observaciones por defecto al abrir un corte
   useEffect(() => {
     if (isOpen && cutId) {
-      setEmittedResult(null);
       const defaultObs = cutType === 'insurance_cut'
         ? `Liquidación Póliza de Seguro Cuarto Frío (${cutTitle || formatDate(cutCutoffDate)})`
         : `Liquidación Almacenamiento Cuarto Frío (${cutTitle || `${formatDate(cutStartDate)} al ${formatDate(cutEndDate)}`})`;
       setObservaciones(defaultObs);
+      setDebouncedObservaciones(defaultObs);
     }
   }, [isOpen, cutId, cutTitle, cutStartDate, cutEndDate, cutCutoffDate, cutType]);
+
+  // Debounce de 400ms para observaciones antes de solicitar nueva vista previa al servidor
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedObservaciones(observaciones);
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [observaciones]);
 
   // Consultar estado del contrato API en sys.sipesv.com
   const handleVerifyContract = useCallback(async (showToastOnSuccess = false) => {
@@ -348,8 +375,10 @@ export default function SipeBillingModal({
   // Solicitar vista previa al backend /api/billing/preview
   const fetchPreview = useCallback(async () => {
     if (!isOpen || !cutData) return;
+    const reqSeq = ++previewSeqRef.current;
     setLoadingPreview(true);
     try {
+      const servicesMode = detailMode === 'unitary' ? 'detailed' : 'grouped';
       const res = await apiFetch(`${API_BASE_URL}/api/billing/preview`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -363,13 +392,16 @@ export default function SipeBillingModal({
             plazo: '01',
             periodo: Number(condicionOperacion) === 2 ? Number(diasCredito) : null,
             detailMode,
+            servicesMode,
             emissionMode,
-            observaciones
+            observaciones: debouncedObservaciones
           }
         })
       });
+      if (reqSeq !== previewSeqRef.current) return;
       if (res.ok) {
         const data = await res.json();
+        if (reqSeq !== previewSeqRef.current) return;
         setServerPreview(data);
         if (data.contractStatus) {
           setContractStatus(prev => prev || data.contractStatus);
@@ -378,9 +410,11 @@ export default function SipeBillingModal({
     } catch {
       // Se utiliza la vista previa determinista local si el endpoint aún no responde
     } finally {
-      setLoadingPreview(false);
+      if (reqSeq === previewSeqRef.current) {
+        setLoadingPreview(false);
+      }
     }
-  }, [isOpen, cutData, cutType, condicionOperacion, diasCredito, detailMode, emissionMode, observaciones]);
+  }, [isOpen, cutData, cutType, condicionOperacion, diasCredito, detailMode, emissionMode, debouncedObservaciones]);
 
   useEffect(() => {
     if (isOpen && cutId) {
@@ -392,7 +426,7 @@ export default function SipeBillingModal({
     if (isOpen && cutId) {
       fetchPreview();
     }
-  }, [isOpen, cutId, condicionOperacion, diasCredito, detailMode, emissionMode, fetchPreview]);
+  }, [isOpen, cutId, fetchPreview]);
 
   // Cerrar con tecla Escape
   useEffect(() => {
@@ -420,6 +454,8 @@ export default function SipeBillingModal({
     const rawItems =
       serverPreview.items ||
       serverPreview.cuerpoDocumento ||
+      serverPreview.dtePreview?.cuerpoDocumento ||
+      serverPreview.dte?.cuerpoDocumento ||
       serverPreview.preview?.items ||
       serverPreview.preview?.cuerpoDocumento ||
       serverPreview.dtePayload?.cuerpoDocumento ||
@@ -448,6 +484,8 @@ export default function SipeBillingModal({
     const summarySource =
       serverPreview.totals ||
       serverPreview.resumen ||
+      serverPreview.dtePreview?.resumen ||
+      serverPreview.dte?.resumen ||
       serverPreview.preview?.totals ||
       serverPreview.preview?.resumen ||
       serverPreview.dtePayload?.resumen ||
@@ -455,6 +493,7 @@ export default function SipeBillingModal({
 
     const subtotalGravado = Number(
       (
+        serverPreview.subtotalGravado ??
         summarySource.subtotalGravado ??
         summarySource.totalGravada ??
         summarySource.subTotal ??
@@ -463,14 +502,16 @@ export default function SipeBillingModal({
     );
     const iva13 = Number(
       (
+        serverPreview.iva13 ??
         summarySource.iva13 ??
         summarySource.iva ??
         summarySource.totalIva ??
-        subtotalGravado * 0.13
+        subtotalGravado * ivaRate
       ).toFixed(2)
     );
     const totalPagar = Number(
       (
+        serverPreview.totalPagar ??
         summarySource.totalPagar ??
         summarySource.montoTotalOperacion ??
         summarySource.total ??
@@ -483,9 +524,15 @@ export default function SipeBillingModal({
       subtotalGravado,
       iva13,
       totalPagar,
-      dtePayload: serverPreview.dtePayload || serverPreview.payload || serverPreview.preview || local.dtePayload
+      dtePayload:
+        serverPreview.dtePreview ||
+        serverPreview.dte ||
+        serverPreview.dtePayload ||
+        serverPreview.payload ||
+        serverPreview.preview ||
+        local.dtePayload
     };
-  }, [cutType, cutData, condicionOperacion, diasCredito, detailMode, emissionMode, observaciones, serverPreview]);
+  }, [cutType, cutData, condicionOperacion, diasCredito, detailMode, emissionMode, observaciones, serverPreview, ivaRate]);
 
   // Datos de Emisor y Receptor
   const issuer = contractStatus?.issuer || DEFAULT_ISSUER;
@@ -526,7 +573,7 @@ export default function SipeBillingModal({
       toast.error('La emisión de documentos fiscales DTE-03 requiere conexión activa con el servidor.');
       return;
     }
-    if (!cutData?.id || String(cutData.id).startsWith('offline-')) {
+    if (!cutData?.id || cutData.offlinePending || String(cutData.id).startsWith('offline-')) {
       toast.error('El corte debe estar congelado y sincronizado con el servidor antes de facturar.');
       return;
     }
@@ -537,9 +584,20 @@ export default function SipeBillingModal({
 
     setEmitting(true);
     try {
+      const idempotencyKey =
+        emitIdempKeyRef.current ||
+        (typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `dte-${cutType}-${cutData.id}-${Date.now()}`);
+      emitIdempKeyRef.current = idempotencyKey;
+
+      const servicesMode = detailMode === 'unitary' ? 'detailed' : 'grouped';
       const res = await apiFetch(`${API_BASE_URL}/api/billing/emit`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Idempotency-Key': idempotencyKey
+        },
         body: JSON.stringify({
           cutId: cutData.id,
           cutType,
@@ -550,6 +608,7 @@ export default function SipeBillingModal({
             plazo: '01',
             periodo: Number(condicionOperacion) === 2 ? Number(diasCredito) : null,
             detailMode,
+            servicesMode,
             emissionMode,
             mode: emissionMode,
             contingency: emissionMode === 'sipe_draft_or_staging',
@@ -563,21 +622,24 @@ export default function SipeBillingModal({
         throw new Error(data.error || data.message || 'Error al emitir el DTE en SIPE');
       }
 
-      const resultObj = data.result || data.dte || data;
+      const resultObj = data.result || data;
+      const dteDoc = resultObj.dtePreview || resultObj.dte || null;
       const newDteInfo = {
         dteStatus:
           resultObj.dteStatus ||
           resultObj.dte_status ||
-          (emissionMode === 'sipe_draft_or_staging' ? 'CONTINGENCY' : 'EMITTED'),
+          (emissionMode === 'sipe_draft_or_staging' ? 'PRE_FACTURA' : 'EMITTED'),
         dteNumeroControl:
           resultObj.dteNumeroControl ||
           resultObj.dte_numero_control ||
           resultObj.numeroControl ||
+          dteDoc?.identificacion?.numeroControl ||
           resultObj.identificacion?.numeroControl,
         dteCodigoGeneracion:
           resultObj.dteCodigoGeneracion ||
           resultObj.dte_codigo_generacion ||
           resultObj.codigoGeneracion ||
+          dteDoc?.identificacion?.codigoGeneracion ||
           resultObj.identificacion?.codigoGeneracion,
         dteSelloRecepcion:
           resultObj.dteSelloRecepcion ||
@@ -588,6 +650,7 @@ export default function SipeBillingModal({
         dteEmittedAt:
           resultObj.dteEmittedAt ||
           resultObj.dte_emitted_at ||
+          resultObj.emittedAt ||
           new Date().toISOString(),
         sipeSaleId:
           resultObj.sipeSaleId ||
@@ -597,6 +660,8 @@ export default function SipeBillingModal({
         dtePayload:
           resultObj.dtePayload ||
           resultObj.dte_payload ||
+          resultObj.dtePreview ||
+          resultObj.dte ||
           resultObj.payload ||
           activePreview.dtePayload
       };
@@ -1186,7 +1251,7 @@ export default function SipeBillingModal({
                 )}
               </div>
               <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
-                Tributo aplicado: <code>20 (IVA 13%)</code>
+                Tributo aplicado: <code>20 (IVA {ivaPercent}%)</code>
               </span>
             </div>
 
@@ -1308,7 +1373,7 @@ export default function SipeBillingModal({
                 <strong style={{ fontFamily: 'monospace' }}>${formatCurrency(activePreview.subtotalGravado)}</strong>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem', fontSize: '0.84rem' }}>
-                <span style={{ color: 'var(--color-text-light)' }}>IVA (13% - Tributo 20):</span>
+                <span style={{ color: 'var(--color-text-light)' }}>IVA ({ivaPercent}% - Tributo 20):</span>
                 <strong style={{ fontFamily: 'monospace' }}>${formatCurrency(activePreview.iva13)}</strong>
               </div>
               <div

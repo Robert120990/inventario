@@ -1,113 +1,235 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import pool from '../api/db.js';
+import app from '../api/index.js';
 
-describe('Integridad de Stock y Validación de Movimientos', () => {
-    // Función pura de validación que replica la regla de negocio del servidor
-    const validateStockWithdrawal = (currentStock, requested) => {
-        if (!requested || requested.length === 0) {
-            return { valid: false, error: 'El movimiento debe incluir al menos un producto.' };
-        }
+const getRouteHandler = (routePath, method) => {
+    const routerStack = app._router.stack
+        .find(layer => layer.route?.path === '/api' || layer.name === 'router')
+        ?.handle?.stack || [];
+    const layer = routerStack.find(l => l.route?.path === routePath && l.route?.methods?.[method]);
+    assert.ok(layer, `Ruta ${method.toUpperCase()} ${routePath} debe existir`);
+    return layer.route.stack[layer.route.stack.length - 1].handle;
+};
 
-        for (const item of requested) {
-            const u = Number(item.qtyUnits) || 0;
-            const p = Number(item.qtyPounds) || 0;
-            const b = Number(item.qtyBaskets) || 0;
-            if (u < 0 || p < 0 || b < 0 || (u === 0 && p === 0 && b === 0)) {
-                return { valid: false, error: 'Las cantidades deben ser positivas y no negativas.' };
-            }
-        }
-
-        // Agrupar requerimientos por producto
-        const reqMap = new Map();
-        for (const item of requested) {
-            const cur = reqMap.get(item.productId) || { u: 0, p: 0, b: 0 };
-            cur.u += Number(item.qtyUnits) || 0;
-            cur.p += Number(item.qtyPounds) || 0;
-            cur.b += Number(item.qtyBaskets) || 0;
-            reqMap.set(item.productId, cur);
-        }
-
-        for (const [prodId, reqQty] of reqMap.entries()) {
-            const prod = currentStock.get(prodId);
-            if (!prod) {
-                return { valid: false, error: `Producto '${prodId}' no existe.` };
-            }
-            if (prod.stockUnits < reqQty.u || prod.stockPounds < reqQty.p || prod.stockBaskets < reqQty.b) {
-                return {
-                    valid: false,
-                    error: `Stock insuficiente para salida de '${prod.sku}'. Solicitado: [${reqQty.u}u, ${reqQty.p}lbs, ${reqQty.b}can]. Disponible: [${prod.stockUnits}u, ${prod.stockPounds}lbs, ${prod.stockBaskets}can].`
-                };
-            }
-        }
-
-        return { valid: true };
+const createMockRes = () => {
+    const state = { status: 200, body: null };
+    return {
+        state,
+        status(code) { state.status = code; return this; },
+        json(data) { state.body = data; return this; }
     };
+};
 
-    it('debe rechazar salida cuando la cantidad solicitada supera las existencias disponibles', () => {
-        const stock = new Map([
-            ['prod-1', { id: 'prod-1', sku: 'POLLO-ENTERO', stockUnits: 5, stockPounds: 25.5, stockBaskets: 2 }]
-        ]);
+describe('Integridad de Stock y Validación de Movimientos (Rutas Reales)', () => {
+    it('POST /movements rechaza salida con strictStock=true cuando la cantidad solicitada supera existencias', async () => {
+        const handler = getRouteHandler('/movements', 'post');
+        const originalGetConnection = pool.getConnection;
+        let rolledBack = false;
 
-        // Intentar sacar 10 unidades teniendo solo 5
-        const items = [{ productId: 'prod-1', qtyUnits: 10, qtyPounds: 10, qtyBaskets: 1 }];
-        const result = validateStockWithdrawal(stock, items);
+        try {
+            pool.getConnection = async () => ({
+                beginTransaction: async () => {},
+                query: async (sql) => {
+                    if (sql.includes('FROM daily_cuts') || sql.includes('FROM insurance_cuts')) return [[]];
+                    if (sql.includes('FROM products WHERE id IN')) {
+                        return [[{ id: 'prod-1', sku: 'POLLO-ENTERO', description: 'Pollo', stockUnits: 5, stockPounds: 25.5, stockBaskets: 2 }]];
+                    }
+                    return [[]];
+                },
+                rollback: async () => { rolledBack = true; },
+                commit: async () => {},
+                release: () => {}
+            });
 
-        assert.equal(result.valid, false);
-        assert.match(result.error, /Stock insuficiente/);
-        assert.match(result.error, /POLLO-ENTERO/);
+            const res = createMockRes();
+            await handler(
+                {
+                    body: {
+                        id: 'mov-out-over',
+                        type: 'out',
+                        date: '2026-12-09',
+                        strictStock: true,
+                        items: [{ productId: 'prod-1', qtyUnits: 10, qtyPounds: 10, qtyBaskets: 1 }]
+                    },
+                    user: { id: 1, username: 'admin', role: 'admin' }
+                },
+                res
+            );
+
+            assert.equal(res.state.status, 400);
+            assert.match(res.state.body.error, /Stock insuficiente/);
+            assert.match(res.state.body.error, /POLLO-ENTERO/);
+            assert.equal(rolledBack, true);
+        } finally {
+            pool.getConnection = originalGetConnection;
+        }
     });
 
-    it('debe permitir salida cuando hay suficiente stock disponible', () => {
-        const stock = new Map([
-            ['prod-1', { id: 'prod-1', sku: 'POLLO-ENTERO', stockUnits: 20, stockPounds: 100.0, stockBaskets: 10 }]
-        ]);
+    it('POST /movements permite salida cuando hay suficiente stock disponible y aplica actualización transaccional', async () => {
+        const handler = getRouteHandler('/movements', 'post');
+        const originalGetConnection = pool.getConnection;
+        let committed = false;
 
-        const items = [{ productId: 'prod-1', qtyUnits: 5, qtyPounds: 25.0, qtyBaskets: 2 }];
-        const result = validateStockWithdrawal(stock, items);
+        try {
+            pool.getConnection = async () => ({
+                beginTransaction: async () => {},
+                query: async (sql) => {
+                    if (sql.includes('FROM daily_cuts') || sql.includes('FROM insurance_cuts')) return [[]];
+                    if (sql.includes('FROM products WHERE id IN')) {
+                        return [[{ id: 'prod-1', sku: 'POLLO-ENTERO', description: 'Pollo', stockUnits: 20, stockPounds: 100.0, stockBaskets: 10 }]];
+                    }
+                    return [{ affectedRows: 1 }];
+                },
+                rollback: async () => {},
+                commit: async () => { committed = true; },
+                release: () => {}
+            });
 
-        assert.equal(result.valid, true);
+            const res = createMockRes();
+            await handler(
+                {
+                    body: {
+                        id: 'mov-out-ok',
+                        type: 'out',
+                        date: '2026-12-09',
+                        strictStock: true,
+                        items: [{ productId: 'prod-1', qtyUnits: 5, qtyPounds: 25.0, qtyBaskets: 2 }]
+                    },
+                    user: { id: 1, username: 'admin', role: 'admin' }
+                },
+                res
+            );
+
+            assert.equal(res.state.status, 200);
+            assert.equal(res.state.body.success, true);
+            assert.equal(committed, true);
+        } finally {
+            pool.getConnection = originalGetConnection;
+        }
     });
 
-    it('debe rechazar cantidades negativas o en cero', () => {
-        const stock = new Map([
-            ['prod-1', { id: 'prod-1', sku: 'POLLO-ENTERO', stockUnits: 10, stockPounds: 50.0, stockBaskets: 5 }]
-        ]);
+    it('POST /movements rechaza cantidades negativas, cero, decimales en unidades/cestas y servicios negativos', async () => {
+        const handler = getRouteHandler('/movements', 'post');
 
-        const itemsNeg = [{ productId: 'prod-1', qtyUnits: -5, qtyPounds: 10, qtyBaskets: 1 }];
-        const resultNeg = validateStockWithdrawal(stock, itemsNeg);
-        assert.equal(resultNeg.valid, false);
-        assert.match(resultNeg.error, /no negativas/);
-
-        const itemsZero = [{ productId: 'prod-1', qtyUnits: 0, qtyPounds: 0, qtyBaskets: 0 }];
-        const resultZero = validateStockWithdrawal(stock, itemsZero);
-        assert.equal(resultZero.valid, false);
-    });
-
-    it('debe acumular correctamente múltiples líneas del mismo producto en un movimiento', () => {
-        const stock = new Map([
-            ['prod-1', { id: 'prod-1', sku: 'POLLO-ENTERO', stockUnits: 10, stockPounds: 50.0, stockBaskets: 5 }]
-        ]);
-
-        // Dos líneas de 6 unidades cada una = 12 unidades solicitadas (disponible: 10)
-        const items = [
-            { productId: 'prod-1', qtyUnits: 6, qtyPounds: 20.0, qtyBaskets: 2 },
-            { productId: 'prod-1', qtyUnits: 6, qtyPounds: 20.0, qtyBaskets: 2 }
+        const cases = [
+            {
+                name: 'negativas',
+                body: { id: 'm1', type: 'in', date: '2026-12-09', items: [{ productId: 'prod-1', qtyUnits: -5, qtyPounds: 10, qtyBaskets: 1 }] }
+            },
+            {
+                name: 'cero',
+                body: { id: 'm2', type: 'in', date: '2026-12-09', items: [{ productId: 'prod-1', qtyUnits: 0, qtyPounds: 0, qtyBaskets: 0 }] }
+            },
+            {
+                name: 'unidades no enteras',
+                body: { id: 'm3', type: 'in', date: '2026-12-09', items: [{ productId: 'prod-1', qtyUnits: 2.5, qtyPounds: 10, qtyBaskets: 1 }] }
+            },
+            {
+                name: 'servicio negativo',
+                body: {
+                    id: 'm4',
+                    type: 'in',
+                    date: '2026-12-09',
+                    items: [{ productId: 'prod-1', qtyUnits: 5, qtyPounds: 10, qtyBaskets: 1 }],
+                    services: [{ description: 'Test', value: -15 }]
+                }
+            }
         ];
-        const result = validateStockWithdrawal(stock, items);
 
-        assert.equal(result.valid, false);
-        assert.match(result.error, /Stock insuficiente/);
+        for (const c of cases) {
+            const res = createMockRes();
+            await handler({ body: c.body, user: { id: 1, username: 'admin', role: 'admin' } }, res);
+            assert.equal(res.state.status, 400, `Caso '${c.name}' debe rechazarse con 400`);
+        }
     });
 
-    it('debe impedir que la reversión al eliminar una entrada deje stock negativo', () => {
-        // Producto con stock actual de 2 unidades, pero la entrada a eliminar aportó 10 unidades (8 ya fueron vendidas)
-        const currentUnits = 2;
-        const entryUnitsToRemove = 10;
-        const resultingStock = currentUnits - entryUnitsToRemove;
+    it('POST /movements acumula múltiples líneas del mismo producto antes de validar stock disponible', async () => {
+        const handler = getRouteHandler('/movements', 'post');
+        const originalGetConnection = pool.getConnection;
 
-        assert.ok(resultingStock < 0);
-        // Regla: si resultingStock < 0, debe rechazarse la eliminación
-        const canDelete = resultingStock >= 0;
-        assert.equal(canDelete, false);
+        try {
+            pool.getConnection = async () => ({
+                beginTransaction: async () => {},
+                query: async (sql) => {
+                    if (sql.includes('FROM daily_cuts') || sql.includes('FROM insurance_cuts')) return [[]];
+                    if (sql.includes('FROM products WHERE id IN')) {
+                        return [[{ id: 'prod-1', sku: 'POLLO-ENTERO', description: 'Pollo', stockUnits: 10, stockPounds: 50.0, stockBaskets: 5 }]];
+                    }
+                    return [[]];
+                },
+                rollback: async () => {},
+                commit: async () => {},
+                release: () => {}
+            });
+
+            const res = createMockRes();
+            await handler(
+                {
+                    body: {
+                        id: 'mov-out-dup',
+                        type: 'out',
+                        date: '2026-12-09',
+                        strictStock: true,
+                        items: [
+                            { productId: 'prod-1', qtyUnits: 6, qtyPounds: 20.0, qtyBaskets: 2 },
+                            { productId: 'prod-1', qtyUnits: 6, qtyPounds: 20.0, qtyBaskets: 2 }
+                        ]
+                    },
+                    user: { id: 1, username: 'admin', role: 'admin' }
+                },
+                res
+            );
+
+            assert.equal(res.state.status, 400);
+            assert.match(res.state.body.error, /Stock insuficiente/);
+        } finally {
+            pool.getConnection = originalGetConnection;
+        }
+    });
+
+    it('DELETE /movements/:id impide con strictStock=true que revertir una entrada deje stock negativo', async () => {
+        const handler = getRouteHandler('/movements/:id', 'delete');
+        const originalGetConnection = pool.getConnection;
+        let rolledBack = false;
+
+        try {
+            pool.getConnection = async () => ({
+                beginTransaction: async () => {},
+                query: async (sql) => {
+                    if (sql.includes('FROM movements WHERE id')) {
+                        return [[{ id: 'mov-in-1', type: 'in', date: '2026-12-09', dateStr: '2026-12-09' }]];
+                    }
+                    if (sql.includes('FROM daily_cuts') || sql.includes('FROM insurance_cuts')) return [[]];
+                    if (sql.includes('FROM movement_items WHERE movementId')) {
+                        return [[{ productId: 'prod-1', qtyUnits: 10, qtyPounds: 50, qtyBaskets: 5 }]];
+                    }
+                    if (sql.includes('FROM products WHERE id IN')) {
+                        return [[{ id: 'prod-1', sku: 'POLLO-ENTERO', stockUnits: 2, stockPounds: 10, stockBaskets: 1 }]];
+                    }
+                    return [[]];
+                },
+                rollback: async () => { rolledBack = true; },
+                commit: async () => {},
+                release: () => {}
+            });
+
+            const res = createMockRes();
+            await handler(
+                {
+                    params: { id: 'mov-in-1' },
+                    query: { strictStock: 'true' },
+                    body: {},
+                    user: { id: 1, username: 'admin', role: 'admin' }
+                },
+                res
+            );
+
+            assert.equal(res.state.status, 400);
+            assert.match(res.state.body.error, /negativo|insuficiente|no es posible eliminar/i);
+            assert.equal(rolledBack, true);
+        } finally {
+            pool.getConnection = originalGetConnection;
+        }
     });
 });
