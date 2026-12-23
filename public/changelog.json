@@ -1,5 +1,41 @@
 [
   {
+    "id": "a80376b",
+    "version": "v2.7.177",
+    "commit": "a80376b",
+    "fullCommit": "a80376b8a32d1dcc5fb99bac47333ce1ead46b5f",
+    "description": "Agregar centro completo de configuracion IMAP/SMTP, firma enriquecida, plantillas, contactos y politicas globales",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-23",
+    "time": "13:05",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "feature",
+        "text": "Agregar centro completo de configuracion IMAP/SMTP, firma enriquecida, plantillas, contactos y politicas globales"
+      }
+    ]
+  },
+  {
+    "id": "706d037",
+    "version": "v2.7.176",
+    "commit": "706d037",
+    "fullCommit": "706d037c7e7d0fc965f143ae4c18e9b93268d305",
+    "description": "Bump version to v2.7.175",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-23",
+    "time": "12:49",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "improvement",
+        "text": "Bump version to v2.7.175"
+      }
+    ]
+  },
+  {
     "id": "bc54792",
     "version": "v2.7.175",
     "commit": "bc54792",
@@ -152,7 +188,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-11-10",
     "time": "12:38",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -170,7 +206,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-11-10",
     "time": "12:38",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -2664,42 +2700,6 @@
       {
         "type": "improvement",
         "text": "Debug: enhanced health check for database connection and env vars"
-      }
-    ]
-  },
-  {
-    "id": "29134ec",
-    "version": "v2.7.27",
-    "commit": "29134ec",
-    "fullCommit": "29134eca8bbb960dc1149a078a25e016d54fd52e",
-    "description": "Make default data insertion conditional to prevent deleted categories from reappearing",
-    "author": "Roberto",
-    "date": "2026-03-20",
-    "time": "11:01",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "fix",
-        "text": "Make default data insertion conditional to prevent deleted categories from reappearing"
-      }
-    ]
-  },
-  {
-    "id": "17abc8f",
-    "version": "v2.7.26",
-    "commit": "17abc8f",
-    "fullCommit": "17abc8f90730bd3fd74aac26b42589f7bc0f6d13",
-    "description": "Resolve white screen on Usuarios by adding isActive column and robust data fetching",
-    "author": "Roberto",
-    "date": "2026-03-20",
-    "time": "10:20",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "fix",
-        "text": "Resolve white screen on Usuarios by adding isActive column and robust data fetching"
       }
     ]
   }
