@@ -309,6 +309,16 @@ const Summary = () => {
   }, [clientName, startDate, endDate, summaryData, groupedData, servicesData, invTotal, totalServicios, reportSubtotal, reportIva, reportGrandTotal, buildSummaryPdf]);
 
   const emailSubject = `Resumen de Actividad (${formatDate(startDate)} al ${formatDate(endDate)})`;
+  const emailTemplateVariables = useMemo(() => ({
+    cliente: clientName,
+    fecha_inicio: formatDate(startDate),
+    fecha_fin: formatDate(endDate),
+    almacenaje: `$${formatCurrency(invTotal)}`,
+    servicios: `$${formatCurrency(totalServices)}`,
+    subtotal: `$${formatCurrency(reportSubtotal)}`,
+    iva: `$${formatCurrency(reportIva)}`,
+    total: `$${formatCurrency(reportGrandTotal)}`
+  }), [clientName, startDate, endDate, invTotal, totalServices, reportSubtotal, reportIva, reportGrandTotal]);
   const emailBody = `Estimados,\n\nSe adjunta el Resumen de Actividad (${clientName}) del ${formatDate(startDate)} al ${formatDate(endDate)}.\n\nResumen:\n- Valoración inventario: $${formatCurrency(invTotal)}\n- Servicios extraordinarios: $${formatCurrency(totalServices)}\n- Subtotal: $${formatCurrency(reportSubtotal)}\n- IVA (${ivaPercent}%): $${formatCurrency(reportIva)}\n- Gran Total: $${formatCurrency(reportGrandTotal)}\n\nSaludos cordiales.`;
 
   const emailDocumentTableHtml = useMemo(() => {
@@ -520,6 +530,7 @@ const Summary = () => {
         defaultBody={emailBody}
         attachmentOptions={emailAttachmentOptions}
         documentTableHtml={emailDocumentTableHtml}
+        templateVariables={emailTemplateVariables}
       />
     </div>
   );

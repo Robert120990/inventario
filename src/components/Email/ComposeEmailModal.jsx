@@ -6,6 +6,7 @@ import { toast } from 'react-hot-toast';
 import RichEmailEditor from './RichEmailEditor';
 import EmailAttachmentsBox from './EmailAttachmentsBox';
 import {
+  MAX_EMAIL_ATTACHMENTS,
   MAX_EMAIL_TOTAL_BYTES,
   plainTextToHtml,
   htmlToPlainText,
@@ -14,6 +15,7 @@ import {
   estimateInlineDataImagesBytes,
   escapeHtml
 } from '../../utils/emailHtmlUtils';
+import { mergeRecipientEmail } from '../../utils/emailSettingsUtils';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
@@ -41,7 +43,7 @@ const readFileAsBase64 = (file) => new Promise((resolve, reject) => {
   reader.readAsDataURL(file);
 });
 
-const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature = '' }) => {
+const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature = '', emailConfig = null }) => {
   const [to, setTo] = useState('');
   const [cc, setCc] = useState('');
   const [bcc, setBcc] = useState('');
@@ -52,21 +54,35 @@ const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature 
   const [attachments, setAttachments] = useState([]);
   const [saveToSent, setSaveToSent] = useState(true);
   const [sending, setSending] = useState(false);
+  const [contactTarget, setContactTarget] = useState('to');
+
+  const maxFiles = Math.min(Number(emailConfig?.globalSettings?.maxAttachmentsCount || MAX_EMAIL_ATTACHMENTS), MAX_EMAIL_ATTACHMENTS);
+  const maxTotalBytes = Math.min(Number(emailConfig?.globalSettings?.maxAttachmentMb || 10) * 1024 * 1024, MAX_EMAIL_TOTAL_BYTES);
+  const contacts = Array.isArray(emailConfig?.contacts) ? emailConfig.contacts : [];
 
   useEffect(() => {
     if (!isOpen) return;
+    const effectiveSigText = signature || emailConfig?.signature || emailConfig?.globalSettings?.defaultSignature || '';
+    const effectiveSigHtml = emailConfig?.signature_html
+      || (effectiveSigText ? `<p style="margin: 12px 0 8px 0; color: #475569;">--<br>${escapeHtml(effectiveSigText).replace(/\r\n?|\n/g, '<br>')}</p>` : '')
+      || emailConfig?.globalSettings?.defaultSignatureHtml
+      || '';
+    const sigHtml = effectiveSigHtml ? `<div style="margin-top: 12px;">${effectiveSigHtml}</div>` : '';
+    const defaultSave = typeof emailConfig?.preferences?.saveToSent === 'boolean'
+      ? emailConfig.preferences.saveToSent
+      : (typeof emailConfig?.globalSettings?.defaultSaveToSent === 'boolean' ? emailConfig.globalSettings.defaultSaveToSent : true);
+
+    setSaveToSent(defaultSave);
+
     let nextInitialHtml = '';
     if (replyTo) {
       const fromAddr = replyTo.from?.[0]?.address || '';
       const origSubj = replyTo.subject || '';
       setTo(fromAddr);
       setCc('');
-      setBcc('');
+      setBcc(emailConfig?.default_bcc || '');
       setSubject(/^re:/i.test(origSubj) ? origSubj : `Re: ${origSubj}`);
 
-      const sigHtml = signature
-        ? `<p style="margin: 12px 0 8px 0; color: #475569;">--<br>${escapeHtml(signature).replace(/\r\n?|\n/g, '<br>')}</p>`
-        : '';
       const quotedDate = replyTo.date ? new Date(replyTo.date).toLocaleString('es-SV') : '';
       const quotedBody = replyTo.html
         ? DOMPurify.sanitize(String(replyTo.html), {
@@ -86,17 +102,15 @@ const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature 
     } else {
       setTo('');
       setCc('');
-      setBcc('');
+      setBcc(emailConfig?.default_bcc || '');
       setSubject('');
-      nextInitialHtml = signature
-        ? `<p><br></p><p style="margin: 12px 0 0 0; color: #475569;">--<br>${escapeHtml(signature).replace(/\r\n?|\n/g, '<br>')}</p>`
-        : '';
+      nextInitialHtml = sigHtml ? `<p><br></p>${sigHtml}` : '';
     }
     setInitialHtml(nextInitialHtml);
     setBodyHtml(nextInitialHtml);
     setEditorResetKey((k) => k + 1);
     setAttachments([]);
-  }, [isOpen, replyTo, signature]);
+  }, [isOpen, replyTo, signature, emailConfig]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -145,8 +159,12 @@ const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature 
       return;
     }
     const attachedBytes = attachments.reduce((acc, f) => acc + Number(f.size || 0), 0);
-    if (attachedBytes + inlineImageBytes > MAX_EMAIL_TOTAL_BYTES) {
-      toast.error('Los adjuntos e imágenes incrustadas exceden el límite máximo de 10 MB.');
+    if (attachments.length > maxFiles) {
+      toast.error(`Máximo ${maxFiles} archivos adjuntos por correo.`);
+      return;
+    }
+    if (attachedBytes + inlineImageBytes > maxTotalBytes) {
+      toast.error(`Los adjuntos e imágenes incrustadas exceden el límite máximo de ${(maxTotalBytes / (1024 * 1024)).toFixed(0)} MB.`);
       return;
     }
 
@@ -251,6 +269,39 @@ const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature 
               />
             </div>
 
+            {contacts.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center', fontSize: '0.74rem' }}>
+                <span style={{ color: 'var(--color-text-light)', fontWeight: 600 }}>Contactos rápidos:</span>
+                <select
+                  aria-label="Campo destino del contacto"
+                  className="form-select"
+                  value={contactTarget}
+                  onChange={(e) => setContactTarget(e.target.value)}
+                  style={{ width: 'auto', minHeight: '28px', padding: '0.15rem 0.45rem', fontSize: '0.74rem', marginBottom: 0 }}
+                >
+                  <option value="to">Para</option>
+                  <option value="cc">CC</option>
+                  <option value="bcc">CCO</option>
+                </select>
+                {contacts.slice(0, 12).map((c) => (
+                  <button
+                    key={c.id || c.email}
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => {
+                      if (contactTarget === 'cc') setCc((prev) => mergeRecipientEmail(prev, c.email));
+                      else if (contactTarget === 'bcc') setBcc((prev) => mergeRecipientEmail(prev, c.email));
+                      else setTo((prev) => mergeRecipientEmail(prev, c.email));
+                    }}
+                    title={c.email}
+                    style={{ padding: '0.15rem 0.5rem', fontSize: '0.72rem', minHeight: '26px' }}
+                  >
+                    + {c.name || c.email}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '0.75rem' }}>
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label className="form-label" htmlFor="compose-cc">CC</label>
@@ -305,6 +356,8 @@ const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature 
               onAddFiles={handleAddFiles}
               onRemoveFile={(idx) => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
               inlineImageBytes={inlineImageBytes}
+              maxFiles={maxFiles}
+              maxTotalBytes={maxTotalBytes}
             />
 
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.78rem', cursor: 'pointer', alignSelf: 'flex-start' }}>

@@ -9,6 +9,7 @@ import { toast } from 'react-hot-toast';
 import { useInventory } from '../../context/InventoryContext';
 import { confirmAction } from '../Common/ConfirmDialog';
 import EmailConfigModal from './EmailConfigModal';
+import EmailSettingsPanel from './EmailSettingsPanel';
 import ComposeEmailModal from './ComposeEmailModal';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
@@ -117,11 +118,12 @@ const EmailClient = () => {
     }
   }, []);
 
-  const loadMessages = useCallback(async (folder = 'INBOX') => {
+  const loadMessages = useCallback(async (folder = 'INBOX', limitOverride) => {
+    const limit = Math.min(Math.max(Number(limitOverride || config?.preferences?.inboxLimit || 30), 10), 50);
     setLoadingMessages(true);
     try {
       const res = await fetch(
-        `${API_BASE_URL}/api/email/messages?folder=${encodeURIComponent(folder)}&limit=30`,
+        `${API_BASE_URL}/api/email/messages?folder=${encodeURIComponent(folder)}&limit=${limit}`,
         { headers: getAuthHeaders(false) }
       );
       const data = await res.json();
@@ -136,7 +138,7 @@ const EmailClient = () => {
     } finally {
       setLoadingMessages(false);
     }
-  }, []);
+  }, [config?.preferences?.inboxLimit]);
 
   const loadHistory = useCallback(async (scope = 'mine') => {
     setLoadingHistory(true);
@@ -162,10 +164,19 @@ const EmailClient = () => {
     loadConfig().then((cfg) => {
       if (cfg?.isConfigured) {
         loadMailboxes();
-        loadMessages('INBOX');
+        loadMessages('INBOX', cfg?.preferences?.inboxLimit);
       }
     });
-  }, [loadConfig, loadMailboxes, loadMessages]);
+  }, []);
+
+  useEffect(() => {
+    const minutes = Number(config?.preferences?.autoRefreshMinutes || 0);
+    if (activeTab !== 'inbox' || !config?.isConfigured || !minutes) return undefined;
+    const timer = setInterval(() => {
+      loadMessages(selectedFolder, config?.preferences?.inboxLimit);
+    }, minutes * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [activeTab, config?.isConfigured, config?.preferences?.autoRefreshMinutes, config?.preferences?.inboxLimit, selectedFolder, loadMessages]);
 
   useEffect(() => {
     if (activeTab === 'history') {
@@ -322,7 +333,7 @@ const EmailClient = () => {
           <button
             type="button"
             className="btn btn-outline"
-            onClick={() => setShowConfigModal(true)}
+            onClick={() => setActiveTab('settings')}
           >
             <SettingsIcon size={16} /> Configurar IMAP/SMTP
           </button>
@@ -356,9 +367,37 @@ const EmailClient = () => {
         >
           <History size={16} /> Historial de Envíos (Cortes y Movimientos)
         </button>
+        <button
+          type="button"
+          className={`btn ${activeTab === 'settings' ? 'btn-primary' : 'btn-outline'}`}
+          onClick={() => setActiveTab('settings')}
+          style={{ fontSize: '0.84rem', padding: '0.45rem 0.9rem' }}
+        >
+          <SettingsIcon size={16} /> Configuración
+        </button>
       </div>
 
-      {activeTab === 'inbox' ? (
+      {activeTab === 'settings' ? (
+        <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+          <EmailSettingsPanel
+            embedded
+            onSaved={(newCfg) => {
+              setConfig((prev) => ({ ...(prev || {}), ...newCfg }));
+              loadConfig().then((fresh) => {
+                if (fresh?.isConfigured) {
+                  loadMailboxes();
+                  loadMessages(selectedFolder, fresh?.preferences?.inboxLimit);
+                } else {
+                  setMailboxes([]);
+                  setMessages([]);
+                  setSelectedUid(null);
+                  setSelectedDetail(null);
+                }
+              });
+            }}
+          />
+        </div>
+      ) : activeTab === 'inbox' ? (
         loadingConfig ? (
           <div className="card" style={{ padding: '2.5rem', textAlign: 'center', color: 'var(--color-text-light)' }}>
             <RefreshCw size={24} className="spin" style={{ marginBottom: '0.6rem' }} />
@@ -729,6 +768,7 @@ const EmailClient = () => {
         onClose={() => setShowComposeModal(false)}
         replyTo={replyTarget}
         signature={config?.signature || ''}
+        emailConfig={config}
         onSent={() => {
           if (activeTab === 'history') loadHistory(historyScope);
         }}

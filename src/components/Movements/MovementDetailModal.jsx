@@ -125,6 +125,18 @@ const MovementDetailModal = ({
     });
   }, [noteData, movement]);
 
+  const emailTemplateVariables = useMemo(() => {
+    if (!noteData || !movement) return {};
+    return {
+      tipo_nota: noteData.noteShortLabel || noteData.noteTitle || 'Comprobante',
+      referencia: `${movement.refType || 'Doc.'} #${movement.refNumber || 'S/N'}`,
+      fecha: noteData.formattedDate || movement.date || '',
+      unidades: Number(noteData.totals?.totalUnits || 0).toLocaleString('en-US'),
+      libras: formatMovementPounds(noteData.totals?.totalPounds || 0),
+      cestas: Number(noteData.totals?.totalBaskets || 0).toLocaleString('en-US')
+    };
+  }, [noteData, movement]);
+
   if (!movement || !noteData) return null;
 
   const { isExit, totals } = noteData;
@@ -945,6 +957,7 @@ const MovementDetailModal = ({
         defaultBody={`Estimados,\n\nSe adjunta el comprobante ${noteData.noteTitle} (${movement.refType || 'Documento'} #${movement.refNumber || 'S/N'}) con fecha ${noteData.formattedDate || movement.date || ''}.\n\nTotales:\n- Unidades: ${Number(totals?.totalUnits || 0).toLocaleString('en-US')}\n- Libras: ${formatMovementPounds(totals?.totalPounds || 0)}\n- Cestas: ${Number(totals?.totalBaskets || 0).toLocaleString('en-US')}\n\nSaludos cordiales.`}
         attachmentOptions={emailAttachmentOptions}
         documentTableHtml={emailDocumentTableHtml}
+        templateVariables={emailTemplateVariables}
       />
     </div>
   );

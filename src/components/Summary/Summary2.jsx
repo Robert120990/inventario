@@ -1435,6 +1435,19 @@ const Summary2 = ({ openHistoryOnLoad }) => {
     ? `Corte Diario: ${activeCut.title} (${formatDate(startDate)} al ${formatDate(endDate)})`
     : `Cuadro Cliente Cuarto Frío (${formatDate(startDate)} al ${formatDate(endDate)})`;
 
+  const emailTemplateVariables = useMemo(() => ({
+    cliente: clientName,
+    titulo: activeCut?.title || 'Cuadro Cliente Cuarto Frío',
+    fecha_inicio: formatDate(startDate),
+    fecha_fin: formatDate(endDate),
+    dias: String(daysCount),
+    almacenaje: `$${formatCurrency(reportTotalAlmacenaje)}`,
+    servicios: `$${formatCurrency(totalServicios)}`,
+    subtotal: `$${formatCurrency(reportSubtotal)}`,
+    iva: `$${formatCurrency(reportIva)}`,
+    total: `$${formatCurrency(reportGrandTotal)}`
+  }), [clientName, activeCut, startDate, endDate, daysCount, reportTotalAlmacenaje, totalServicios, reportSubtotal, reportIva, reportGrandTotal]);
+
   const emailBody = `Estimados,\n\nSe adjunta el reporte de Cuadro Cliente Cuarto Frío (${clientName}) correspondiente al período del ${formatDate(startDate)} al ${formatDate(endDate)} (${daysCount} días).\n\nResumen financiero:\n- Almacenaje: $${formatCurrency(reportTotalAlmacenaje)}\n- Servicios extraordinarios: $${formatCurrency(totalServicios)}\n- Subtotal: $${formatCurrency(reportSubtotal)}\n- IVA (${ivaPercent}%): $${formatCurrency(reportIva)}\n- Total General: $${formatCurrency(reportGrandTotal)}\n\nSaludos cordiales.`;
 
   const emailDocumentTableHtml = useMemo(() => {
@@ -3089,6 +3102,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
         defaultBody={emailBody}
         attachmentOptions={emailAttachmentOptions}
         documentTableHtml={emailDocumentTableHtml}
+        templateVariables={emailTemplateVariables}
       />
     </div>
   );

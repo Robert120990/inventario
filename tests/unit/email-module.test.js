@@ -15,9 +15,15 @@ import {
     sendEmail,
     extractInlineDataImages,
     sanitizeOutgoingEmailHtml,
+    normalizeEmailGlobalSettings,
     MAX_ATTACHMENTS_COUNT,
     MAX_TOTAL_ATTACHMENTS_BYTES
 } from '../../api/services/emailService.js';
+import {
+    renderEmailTemplate,
+    resolveDocumentEmailDefaults,
+    mergeRecipientEmail
+} from '../../src/utils/emailSettingsUtils.js';
 import {
     plainTextToHtml,
     htmlToPlainText,
@@ -319,7 +325,7 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
                     return [[]];
                 }
                 if (sql.includes('INSERT INTO user_email_accounts')) {
-                    savedPasswordInsert = params[4];
+                    savedPasswordInsert = params[6];
                     return [{ affectedRows: 1 }];
                 }
                 if (sql.includes('INSERT INTO system_logs')) {
@@ -360,7 +366,7 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
                     }]];
                 }
                 if (sql.includes('UPDATE user_email_accounts')) {
-                    savedPasswordUpdate = params[2];
+                    savedPasswordUpdate = params[4];
                     return [{ affectedRows: 1 }];
                 }
                 if (sql.includes('INSERT INTO system_logs')) {
@@ -646,5 +652,186 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
             ).valid,
             false
         );
+    });
+
+    it('normalizeEmailGlobalSettings y sendEmail aplican replyTo, dominios permitidos y bloqueo de imágenes inline', async () => {
+        const normalized = normalizeEmailGlobalSettings({
+            defaultImapHost: 'imap.empresa.com',
+            defaultSmtpHost: 'smtp.empresa.com',
+            maxAttachmentMb: 99,
+            maxAttachmentsCount: 0,
+            allowedRecipientDomains: ' @EMPRESA.COM, cliente.sv; invalid domain ',
+            defaultSignatureHtml: '<p>Firma</p><script>alert(1)</script>'
+        });
+        assert.equal(normalized.maxAttachmentMb, 10);
+        assert.equal(normalized.maxAttachmentsCount, 1);
+        assert.deepEqual(normalized.allowedRecipientDomains, ['empresa.com', 'cliente.sv']);
+        assert.equal(/<script/i.test(normalized.defaultSignatureHtml), false);
+
+        const baseCfg = {
+            email: 'remitente@empresa.com',
+            auth_username: 'smtp-login-user',
+            reply_to: 'respuestas@empresa.com',
+            plainPassword: 'secret',
+            smtp_host: 'smtp.empresa.com',
+            smtp_port: 465,
+            smtp_secure: true
+        };
+
+        // Bloquear dominio externo si hay lista blanca
+        await assert.rejects(
+            () => sendEmail(
+                baseCfg,
+                { to: 'alguien@externo.org', subject: 'Prueba', text: 'Hola' },
+                {
+                    policy: { ...normalized, allowedRecipientDomains: ['empresa.com'] },
+                    lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+                    skipSentAppend: true
+                }
+            ),
+            (err) => err.statusCode === 400
+        );
+
+        // Bloquear imagen inline si allowInlineImages === false
+        const tinyPngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+        await assert.rejects(
+            () => sendEmail(
+                baseCfg,
+                {
+                    to: 'cliente@empresa.com',
+                    subject: 'Imagen inline',
+                    html: `<img src="data:image/png;base64,${tinyPngB64}" />`
+                },
+                {
+                    policy: { ...normalized, allowInlineImages: false },
+                    lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+                    skipSentAppend: true
+                }
+            ),
+            (err) => err.statusCode === 400
+        );
+
+        // Aceptar dominio permitido y enviar replyTo correcto
+        let captured = null;
+        const okRes = await sendEmail(
+            baseCfg,
+            { to: 'cliente@empresa.com', subject: 'Permitido', text: 'Ok' },
+            {
+                policy: { ...normalized, allowedRecipientDomains: ['empresa.com'] },
+                lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+                createTransport: () => ({
+                    async sendMail(opts) {
+                        captured = opts;
+                        return { messageId: '<policy-ok@empresa.com>', accepted: ['cliente@empresa.com'], rejected: [] };
+                    },
+                    close() {}
+                }),
+                skipSentAppend: true
+            }
+        );
+        assert.equal(okRes.success, true);
+        assert.equal(captured.replyTo, 'respuestas@empresa.com');
+    });
+
+    it('Rutas /email/global-settings protegen escritura solo para admin y emailSettingsUtils resuelve precedencia', async () => {
+        const originalQuery = pool.query;
+        try {
+            const putGlobalLayer = getRouteLayer('/email/global-settings', 'put');
+            const putGlobalHandler = putGlobalLayer.route.stack[putGlobalLayer.route.stack.length - 1].handle;
+
+            const res403 = createMockRes();
+            await putGlobalHandler(
+                { user: { id: 5, role: 'user' }, body: { defaultImapHost: 'imap.gmail.com' } },
+                res403
+            );
+            assert.equal(res403.state.status, 403);
+
+            const resSsrf = createMockRes();
+            await putGlobalHandler(
+                { user: { id: 1, role: 'admin' }, body: { defaultImapHost: '127.0.0.1', defaultSmtpHost: 'smtp.gmail.com' } },
+                resSsrf
+            );
+            assert.equal(resSsrf.state.status, 400);
+
+            let savedCfgJson = null;
+            pool.query = async (sql, params) => {
+                if (sql.includes('INSERT INTO system_config')) {
+                    savedCfgJson = params[0];
+                    return [{ affectedRows: 1 }];
+                }
+                return [{ affectedRows: 1 }];
+            };
+            const resAdmin = createMockRes();
+            await putGlobalHandler(
+                {
+                    user: { id: 1, username: 'admin', role: 'admin' },
+                    body: {
+                        defaultImapHost: 'imap.gmail.com',
+                        defaultSmtpHost: 'smtp.gmail.com',
+                        maxAttachmentMb: 8,
+                        maxAttachmentsCount: 6,
+                        allowedRecipientDomains: ['empresa.com']
+                    }
+                },
+                resAdmin
+            );
+            assert.equal(resAdmin.state.status, 200);
+            assert.equal(resAdmin.state.body.settings.maxAttachmentMb, 8);
+            assert.ok(savedCfgJson && savedCfgJson.includes('empresa.com'));
+        } finally {
+            pool.query = originalQuery;
+        }
+
+        // emailSettingsUtils
+        assert.equal(
+            renderEmailTemplate('Corte {{titulo}} — {{total}}', { titulo: 'Noviembre', total: '$100.00' }),
+            'Corte Noviembre — $100.00'
+        );
+        assert.equal(
+            mergeRecipientEmail('a@b.com, c@d.com', 'A@B.com'),
+            'a@b.com, c@d.com'
+        );
+        assert.equal(
+            mergeRecipientEmail('a@b.com', 'nuevo@empresa.com'),
+            'a@b.com, nuevo@empresa.com'
+        );
+
+        const resolved = resolveDocumentEmailDefaults({
+            entityType: 'daily_cut',
+            config: {
+                default_to: 'default@empresa.com',
+                default_cc: 'cc@empresa.com',
+                default_bcc: 'bcc@empresa.com',
+                signature_html: '<p><strong>Firma Usuario</strong></p>',
+                preferences: { saveToSent: false, autoIncludeTable: false },
+                templates: {
+                    daily_cut: {
+                        to: 'plantilla@cliente.com',
+                        subject: 'Plantilla {{titulo}}',
+                        body: 'Total: {{total}}',
+                        defaultFormats: ['pdf'],
+                        includeTable: true
+                    }
+                },
+                globalSettings: { defaultSaveToSent: true }
+            },
+            fallbackSubject: 'Fallback',
+            fallbackBody: 'Fallback body',
+            variables: { titulo: 'Diciembre', total: '$250.00' },
+            attachmentOptions: [
+                { id: 'pdf', defaultChecked: false },
+                { id: 'xlsx', defaultChecked: true }
+            ]
+        });
+
+        assert.equal(resolved.to, 'plantilla@cliente.com');
+        assert.equal(resolved.cc, 'cc@empresa.com');
+        assert.equal(resolved.bcc, 'bcc@empresa.com');
+        assert.equal(resolved.subject, 'Plantilla Diciembre');
+        assert.match(resolved.bodyHtml, /Total: \$250\.00/);
+        assert.match(resolved.bodyHtml, /Firma Usuario/);
+        assert.equal(resolved.saveToSent, false);
+        assert.equal(resolved.autoIncludeTable, true);
+        assert.deepEqual(resolved.selectedIds, { pdf: true, xlsx: false });
     });
 });

@@ -542,6 +542,30 @@ const MovementList = () => {
     });
   }, [sortedMovements]);
 
+  const emailTemplateVariables = useMemo(() => {
+    const totalUnits = sortedMovements.reduce(
+      (acc, m) => acc + (m.items || []).reduce((s, it) => s + Number(it.qtyUnits || 0), 0),
+      0
+    );
+    const totalPounds = sortedMovements.reduce(
+      (acc, m) => acc + (m.items || []).reduce((s, it) => s + Number(it.qtyPounds || 0), 0),
+      0
+    );
+    const totalBaskets = sortedMovements.reduce(
+      (acc, m) => acc + (m.items || []).reduce((s, it) => s + Number(it.qtyBaskets || 0), 0),
+      0
+    );
+    return {
+      cantidad: String(sortedMovements.length),
+      rango: startDateFilter || endDateFilter
+        ? `${startDateFilter ? formatDate(startDateFilter) : 'Inicio'} al ${endDateFilter ? formatDate(endDateFilter) : 'Actual'}`
+        : 'Todos los registros filtrados',
+      unidades: totalUnits.toLocaleString('en-US'),
+      libras: totalPounds.toLocaleString('en-US', { maximumFractionDigits: 2 }),
+      cestas: totalBaskets.toLocaleString('en-US')
+    };
+  }, [sortedMovements, startDateFilter, endDateFilter]);
+
   if (isAdding) {
     return <MovementForm onCancel={() => { setIsAdding(false); setEditingMovement(null); }} initialData={editingMovement} />;
   }
@@ -1241,6 +1265,7 @@ const MovementList = () => {
         defaultBody={`Estimados,\n\nSe adjunta el reporte de movimientos filtrados (${sortedMovements.length} registro${sortedMovements.length === 1 ? '' : 's'}).${startDateFilter || endDateFilter ? `\nRango de fechas: ${startDateFilter ? formatDate(startDateFilter) : 'Inicio'} al ${endDateFilter ? formatDate(endDateFilter) : 'Actual'}.` : ''}\n\nSaludos cordiales.`}
         attachmentOptions={emailAttachmentOptions}
         documentTableHtml={emailDocumentTableHtml}
+        templateVariables={emailTemplateVariables}
       />
     </div>
   );

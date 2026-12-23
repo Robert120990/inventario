@@ -35,6 +35,31 @@ const ENTITY_MODULE_MAP = {
     movements_list: 'movements'
 };
 
+const FALLBACK_GLOBAL_SETTINGS = {
+    defaultImapHost: 'box5644.bluehost.com',
+    defaultImapPort: 993,
+    defaultImapSecure: true,
+    defaultSmtpHost: 'box5644.bluehost.com',
+    defaultSmtpPort: 465,
+    defaultSmtpSecure: true,
+    maxAttachmentMb: 10,
+    maxAttachmentsCount: 10,
+    allowInlineImages: true,
+    defaultSaveToSent: true,
+    allowedRecipientDomains: [],
+    defaultSignature: '',
+    defaultSignatureHtml: ''
+};
+
+const FALLBACK_PREFERENCES = {
+    saveToSent: true,
+    sentFolder: '',
+    trashFolder: '',
+    inboxLimit: 30,
+    autoRefreshMinutes: 0,
+    autoIncludeTable: false
+};
+
 const requireEmailOrExportAccess = (mode = 'view') => (req, res, next) => {
     if (!req.user) {
         return res.status(401).json({ error: 'Sesión requerida.' });
@@ -63,7 +88,6 @@ const requireEmailOrExportAccess = (mode = 'view') => (req, res, next) => {
         });
     }
 
-    // Para configuración e historial propio, también permitir a operadores con export en cortes/movimientos
     const canExportAnyDoc = ['summary2', 'insurance', 'movements', 'summary']
         .some((mod) => hasModulePermission(perms, mod, 'export'));
     if (canExportAnyDoc) {
@@ -75,6 +99,22 @@ const requireEmailOrExportAccess = (mode = 'view') => (req, res, next) => {
     });
 };
 
+const loadEmailGlobalSettings = async () => {
+    try {
+        const [rows] = await pool.query(
+            "SELECT config_value FROM system_config WHERE config_key = 'email_global_settings' LIMIT 1"
+        );
+        if (rows && rows.length > 0 && rows[0].config_value) {
+            const parsed = safeJsonParse(rows[0].config_value, {});
+            const svc = await getEmailService();
+            return svc.normalizeEmailGlobalSettings(parsed);
+        }
+    } catch {
+        // Fallback seguro si system_config aún no existe o en tests mockeados
+    }
+    return { ...FALLBACK_GLOBAL_SETTINGS };
+};
+
 const loadUserEmailAccount = async (userId) => {
     const [rows] = await pool.query(
         'SELECT * FROM user_email_accounts WHERE userId = ? ORDER BY updated_at DESC LIMIT 1',
@@ -83,56 +123,102 @@ const loadUserEmailAccount = async (userId) => {
     return rows && rows.length > 0 ? rows[0] : null;
 };
 
-const toPublicAccountDto = (row) => {
+const parseAccountPreferences = (row, globalSettings = FALLBACK_GLOBAL_SETTINGS) => {
+    const parsed = safeJsonParse(row?.preferences_json, null);
+    if (parsed && typeof parsed === 'object') {
+        return {
+            ...FALLBACK_PREFERENCES,
+            saveToSent: parsed.saveToSent !== false,
+            sentFolder: String(parsed.sentFolder || ''),
+            trashFolder: String(parsed.trashFolder || ''),
+            inboxLimit: Math.min(Math.max(Number.parseInt(parsed.inboxLimit, 10) || 30, 10), 50),
+            autoRefreshMinutes: [0, 2, 5, 10].includes(Number(parsed.autoRefreshMinutes)) ? Number(parsed.autoRefreshMinutes) : 0,
+            autoIncludeTable: Boolean(parsed.autoIncludeTable)
+        };
+    }
+    return {
+        ...FALLBACK_PREFERENCES,
+        saveToSent: globalSettings.defaultSaveToSent !== false
+    };
+};
+
+const toPublicAccountDto = (row, globalSettings = FALLBACK_GLOBAL_SETTINGS) => {
+    const preferences = parseAccountPreferences(row, globalSettings);
     if (!row) {
         return {
             isConfigured: false,
             email: '',
             display_name: '',
-            imap_host: 'box5644.bluehost.com',
-            imap_port: 993,
-            imap_secure: true,
-            smtp_host: 'box5644.bluehost.com',
-            smtp_port: 465,
-            smtp_secure: true,
+            auth_username: '',
+            reply_to: '',
+            imap_host: globalSettings.defaultImapHost || FALLBACK_GLOBAL_SETTINGS.defaultImapHost,
+            imap_port: Number(globalSettings.defaultImapPort || 993),
+            imap_secure: globalSettings.defaultImapSecure !== false,
+            imap_tls_reject_unauthorized: true,
+            smtp_host: globalSettings.defaultSmtpHost || FALLBACK_GLOBAL_SETTINGS.defaultSmtpHost,
+            smtp_port: Number(globalSettings.defaultSmtpPort || 465),
+            smtp_secure: globalSettings.defaultSmtpSecure !== false,
+            smtp_tls_reject_unauthorized: true,
             default_to: '',
             default_cc: '',
+            default_bcc: '',
             signature: '',
+            signature_html: '',
+            preferences,
+            templates: {},
+            contacts: [],
+            globalSettings,
             hasPassword: false
         };
     }
+
+    const templates = safeJsonParse(row.templates_json, {}) || {};
+    const contacts = safeJsonParse(row.contacts_json, []) || [];
 
     return {
         isConfigured: Boolean(row.email && row.password),
         id: row.id,
         email: row.email || '',
         display_name: row.display_name || '',
-        imap_host: row.imap_host || 'box5644.bluehost.com',
-        imap_port: Number(row.imap_port || 993),
+        auth_username: row.auth_username || '',
+        reply_to: row.reply_to || '',
+        imap_host: row.imap_host || globalSettings.defaultImapHost,
+        imap_port: Number(row.imap_port || globalSettings.defaultImapPort || 993),
         imap_secure: row.imap_secure !== 0 && row.imap_secure !== false,
-        smtp_host: row.smtp_host || 'box5644.bluehost.com',
-        smtp_port: Number(row.smtp_port || 465),
+        imap_tls_reject_unauthorized: row.imap_tls_reject_unauthorized !== 0 && row.imap_tls_reject_unauthorized !== false,
+        smtp_host: row.smtp_host || globalSettings.defaultSmtpHost,
+        smtp_port: Number(row.smtp_port || globalSettings.defaultSmtpPort || 465),
         smtp_secure: row.smtp_secure !== 0 && row.smtp_secure !== false,
+        smtp_tls_reject_unauthorized: row.smtp_tls_reject_unauthorized !== 0 && row.smtp_tls_reject_unauthorized !== false,
         default_to: row.default_to || '',
         default_cc: row.default_cc || '',
+        default_bcc: row.default_bcc || '',
         signature: row.signature || '',
+        signature_html: row.signature_html || '',
+        preferences,
+        templates: typeof templates === 'object' && !Array.isArray(templates) ? templates : {},
+        contacts: Array.isArray(contacts) ? contacts : [],
+        globalSettings,
         hasPassword: Boolean(row.password),
         updated_at: row.updated_at || null
     };
 };
 
 export const registerEmailRoutes = (router) => {
-    // 1. Obtener configuración de correo del usuario autenticado (sin IDOR ni exposición de contraseña)
+    // 1. Obtener configuración completa de correo del usuario autenticado (sin IDOR ni exposición de contraseña)
     router.get('/email/config', requireEmailOrExportAccess('view'), async (req, res) => {
         try {
-            const account = await loadUserEmailAccount(req.user.id);
-            res.json(toPublicAccountDto(account));
+            const [account, globalSettings] = await Promise.all([
+                loadUserEmailAccount(req.user.id),
+                loadEmailGlobalSettings()
+            ]);
+            res.json(toPublicAccountDto(account, globalSettings));
         } catch (error) {
             sendApiError(res, error, 'Error al consultar configuración de correo');
         }
     });
 
-    // 2. Guardar o actualizar configuración IMAP/SMTP del usuario autenticado
+    // 2. Guardar o actualizar configuración completa IMAP/SMTP, firma, preferencias, plantillas y contactos
     router.post('/email/config', requireEmailOrExportAccess('view'), async (req, res) => {
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id;
@@ -143,6 +229,11 @@ export const registerEmailRoutes = (router) => {
             const email = String(body.email || '').trim();
             if (!svc.isValidEmailAddress(email)) {
                 return res.status(400).json({ error: 'Ingresa una dirección de correo electrónico válida.' });
+            }
+
+            const replyToRaw = String(body.reply_to || '').trim();
+            if (replyToRaw && !svc.isValidEmailAddress(replyToRaw)) {
+                return res.status(400).json({ error: 'La dirección "Responder a (Reply-To)" no es válida.' });
             }
 
             const imapHostCheck = svc.validateMailHost(body.imap_host);
@@ -158,8 +249,13 @@ export const registerEmailRoutes = (router) => {
             const smtpPort = svc.validatePort(body.smtp_port, 465);
             const imapSecure = body.imap_secure === false || body.imap_secure === 0 || body.imap_secure === '0' ? 0 : 1;
             const smtpSecure = body.smtp_secure === false || body.smtp_secure === 0 || body.smtp_secure === '0' ? 0 : 1;
+            const imapTlsReject = body.imap_tls_reject_unauthorized === false || body.imap_tls_reject_unauthorized === 0 || body.imap_tls_reject_unauthorized === '0' ? 0 : 1;
+            const smtpTlsReject = body.smtp_tls_reject_unauthorized === false || body.smtp_tls_reject_unauthorized === 0 || body.smtp_tls_reject_unauthorized === '0' ? 0 : 1;
 
             const displayName = svc.sanitizeHeaderValue(body.display_name || '', 150);
+            const authUsername = svc.sanitizeHeaderValue(body.auth_username || '', 150);
+            const replyTo = replyToRaw ? svc.sanitizeHeaderValue(replyToRaw, 150) : '';
+
             const defaultToCheck = svc.parseEmailList(body.default_to, { required: false, fieldLabel: 'Destinatarios por defecto' });
             if (!defaultToCheck.valid) {
                 return res.status(400).json({ error: defaultToCheck.error });
@@ -168,10 +264,14 @@ export const registerEmailRoutes = (router) => {
             if (!defaultCcCheck.valid) {
                 return res.status(400).json({ error: defaultCcCheck.error });
             }
+            const defaultBccCheck = svc.parseEmailList(body.default_bcc, { required: false, fieldLabel: 'CCO por defecto' });
+            if (!defaultBccCheck.valid) {
+                return res.status(400).json({ error: defaultBccCheck.error });
+            }
 
             const defaultTo = defaultToCheck.emails.join(', ').slice(0, 500);
             const defaultCc = defaultCcCheck.emails.join(', ').slice(0, 500);
-            const signature = String(body.signature || '').slice(0, 2000);
+            const defaultBcc = defaultBccCheck.emails.join(', ').slice(0, 500);
 
             const existing = await loadUserEmailAccount(actorId);
             const rawPassword = body.password !== undefined && body.password !== null ? String(body.password) : '';
@@ -184,19 +284,44 @@ export const registerEmailRoutes = (router) => {
                 ? svc.encryptPassword(rawPassword)
                 : existing.password;
 
+            const signatureHtml = body.signature_html !== undefined
+                ? svc.sanitizeOutgoingEmailHtml(String(body.signature_html || '')).slice(0, 20000)
+                : (existing?.signature_html || '');
+            const signature = body.signature !== undefined
+                ? String(body.signature || '').slice(0, 2000)
+                : (signatureHtml ? svc.stripHtmlToText(signatureHtml).slice(0, 2000) : (existing?.signature || ''));
+
+            const mergedPreferences = body.preferences !== undefined
+                ? svc.normalizeUserEmailPreferences(body.preferences)
+                : svc.normalizeUserEmailPreferences(safeJsonParse(existing?.preferences_json, {}));
+            const mergedTemplates = body.templates !== undefined
+                ? svc.normalizeUserEmailTemplates(body.templates)
+                : svc.normalizeUserEmailTemplates(safeJsonParse(existing?.templates_json, {}));
+            const mergedContacts = body.contacts !== undefined
+                ? svc.normalizeUserEmailContacts(body.contacts)
+                : svc.normalizeUserEmailContacts(safeJsonParse(existing?.contacts_json, []));
+
+            const preferencesJson = JSON.stringify(mergedPreferences);
+            const templatesJson = JSON.stringify(mergedTemplates);
+            const contactsJson = JSON.stringify(mergedContacts);
+
             if (existing) {
                 await pool.query(
                     `UPDATE user_email_accounts
-                     SET email = ?, display_name = ?, password = ?,
-                         imap_host = ?, imap_port = ?, imap_secure = ?,
-                         smtp_host = ?, smtp_port = ?, smtp_secure = ?,
-                         default_to = ?, default_cc = ?, signature = ?
+                     SET email = ?, display_name = ?, auth_username = ?, reply_to = ?, password = ?,
+                         imap_host = ?, imap_port = ?, imap_secure = ?, imap_tls_reject_unauthorized = ?,
+                         smtp_host = ?, smtp_port = ?, smtp_secure = ?, smtp_tls_reject_unauthorized = ?,
+                         default_to = ?, default_cc = ?, default_bcc = ?,
+                         signature = ?, signature_html = ?,
+                         preferences_json = ?, templates_json = ?, contacts_json = ?
                      WHERE id = ? AND userId = ?`,
                     [
-                        email, displayName || null, passwordToStore,
-                        imapHostCheck.host, imapPort, imapSecure,
-                        smtpHostCheck.host, smtpPort, smtpSecure,
-                        defaultTo || null, defaultCc || null, signature || null,
+                        email, displayName || null, authUsername || null, replyTo || null, passwordToStore,
+                        imapHostCheck.host, imapPort, imapSecure, imapTlsReject,
+                        smtpHostCheck.host, smtpPort, smtpSecure, smtpTlsReject,
+                        defaultTo || null, defaultCc || null, defaultBcc || null,
+                        signature || null, signatureHtml || null,
+                        preferencesJson, templatesJson, contactsJson,
                         existing.id, actorId
                     ]
                 );
@@ -204,13 +329,20 @@ export const registerEmailRoutes = (router) => {
                 const id = randomUUID();
                 await pool.query(
                     `INSERT INTO user_email_accounts
-                     (id, userId, email, display_name, password, imap_host, imap_port, imap_secure, smtp_host, smtp_port, smtp_secure, default_to, default_cc, signature)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                     (id, userId, email, display_name, auth_username, reply_to, password,
+                      imap_host, imap_port, imap_secure, imap_tls_reject_unauthorized,
+                      smtp_host, smtp_port, smtp_secure, smtp_tls_reject_unauthorized,
+                      default_to, default_cc, default_bcc,
+                      signature, signature_html,
+                      preferences_json, templates_json, contacts_json)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                     [
-                        id, actorId, email, displayName || null, passwordToStore,
-                        imapHostCheck.host, imapPort, imapSecure,
-                        smtpHostCheck.host, smtpPort, smtpSecure,
-                        defaultTo || null, defaultCc || null, signature || null
+                        id, actorId, email, displayName || null, authUsername || null, replyTo || null, passwordToStore,
+                        imapHostCheck.host, imapPort, imapSecure, imapTlsReject,
+                        smtpHostCheck.host, smtpPort, smtpSecure, smtpTlsReject,
+                        defaultTo || null, defaultCc || null, defaultBcc || null,
+                        signature || null, signatureHtml || null,
+                        preferencesJson, templatesJson, contactsJson
                     ]
                 );
             }
@@ -223,8 +355,11 @@ export const registerEmailRoutes = (router) => {
                 details: `Configuración IMAP/SMTP actualizada para '${email}' (${imapHostCheck.host}:${imapPort} / ${smtpHostCheck.host}:${smtpPort})`
             });
 
-            const saved = await loadUserEmailAccount(actorId);
-            res.json({ success: true, config: toPublicAccountDto(saved) });
+            const [saved, globalSettings] = await Promise.all([
+                loadUserEmailAccount(actorId),
+                loadEmailGlobalSettings()
+            ]);
+            res.json({ success: true, config: toPublicAccountDto(saved, globalSettings) });
         } catch (error) {
             sendApiError(res, error, 'Error al guardar configuración de correo');
         }
@@ -282,20 +417,148 @@ export const registerEmailRoutes = (router) => {
 
             const testConfig = {
                 email,
+                auth_username: body.auth_username !== undefined ? body.auth_username : existing?.auth_username,
                 plainPassword: rawPassword || undefined,
                 password: rawPassword ? undefined : existing.password,
                 imap_host: imapCheck.host,
                 imap_port: svc.validatePort(body.imap_port ?? existing?.imap_port, 993),
                 imap_secure: body.imap_secure !== undefined ? body.imap_secure : existing?.imap_secure,
+                imap_tls_reject_unauthorized: body.imap_tls_reject_unauthorized !== undefined
+                    ? body.imap_tls_reject_unauthorized
+                    : existing?.imap_tls_reject_unauthorized,
                 smtp_host: smtpCheck.host,
                 smtp_port: svc.validatePort(body.smtp_port ?? existing?.smtp_port, 465),
-                smtp_secure: body.smtp_secure !== undefined ? body.smtp_secure : existing?.smtp_secure
+                smtp_secure: body.smtp_secure !== undefined ? body.smtp_secure : existing?.smtp_secure,
+                smtp_tls_reject_unauthorized: body.smtp_tls_reject_unauthorized !== undefined
+                    ? body.smtp_tls_reject_unauthorized
+                    : existing?.smtp_tls_reject_unauthorized
             };
 
             const result = await svc.testEmailConnections(testConfig);
             res.json(result);
         } catch (error) {
             sendApiError(res, error, 'Error al probar conexión IMAP/SMTP');
+        }
+    });
+
+    // 4b. Enviar correo de prueba real vía SMTP
+    router.post('/email/test-send', emailTestLimiter, requireEmailOrExportAccess('view'), async (req, res) => {
+        try {
+            const svc = await getEmailService();
+            const body = req.body || {};
+            const existing = await loadUserEmailAccount(req.user.id);
+            const globalSettings = await loadEmailGlobalSettings();
+
+            const email = String(body.email || existing?.email || '').trim();
+            if (!svc.isValidEmailAddress(email)) {
+                return res.status(400).json({ error: 'Dirección de correo electrónico remitente inválida.' });
+            }
+
+            const targetTo = String(body.to || email).trim();
+            if (!svc.isValidEmailAddress(targetTo)) {
+                return res.status(400).json({ error: 'Ingresa un correo destinatario válido para la prueba.' });
+            }
+
+            const rawPassword = body.password !== undefined && body.password !== null && String(body.password) !== ''
+                ? String(body.password)
+                : '';
+
+            if (!rawPassword && !existing?.password) {
+                return res.status(400).json({ error: 'Ingresa la contraseña SMTP para enviar el correo de prueba.' });
+            }
+
+            const smtpHost = String(body.smtp_host || existing?.smtp_host || '').trim();
+            const smtpCheck = svc.validateMailHost(smtpHost);
+            if (!smtpCheck.valid) {
+                return res.status(400).json({ error: `SMTP: ${smtpCheck.error}` });
+            }
+
+            const testConfig = {
+                email,
+                display_name: body.display_name || existing?.display_name || 'Sistema Inventario',
+                auth_username: body.auth_username !== undefined ? body.auth_username : existing?.auth_username,
+                reply_to: body.reply_to !== undefined ? body.reply_to : existing?.reply_to,
+                plainPassword: rawPassword || undefined,
+                password: rawPassword ? undefined : existing.password,
+                imap_host: body.imap_host || existing?.imap_host || '',
+                smtp_host: smtpCheck.host,
+                smtp_port: svc.validatePort(body.smtp_port ?? existing?.smtp_port, 465),
+                smtp_secure: body.smtp_secure !== undefined ? body.smtp_secure : existing?.smtp_secure,
+                smtp_tls_reject_unauthorized: body.smtp_tls_reject_unauthorized !== undefined
+                    ? body.smtp_tls_reject_unauthorized
+                    : existing?.smtp_tls_reject_unauthorized
+            };
+
+            const nowStr = new Date().toLocaleString('es-SV');
+            const result = await svc.sendEmail(
+                testConfig,
+                {
+                    to: targetTo,
+                    subject: 'Prueba de configuración SMTP — Inventario',
+                    text: `Este es un correo de prueba enviado desde el módulo de Correo Corporativo (${nowStr}). Si recibiste este mensaje, tu configuración SMTP funciona correctamente.`,
+                    html: `<div style="font-family: Arial, sans-serif; color: #1e293b;"><p><strong>Prueba de configuración SMTP exitosa</strong></p><p>Este correo confirma que el envío saliente desde <strong>${email}</strong> (${smtpCheck.host}) funciona correctamente.</p><p style="color:#64748b;font-size:12px;">Fecha y hora: ${nowStr}</p></div>`,
+                    saveToSent: false
+                },
+                { policy: globalSettings, skipSentAppend: true }
+            );
+
+            res.json({ success: true, messageId: result.messageId, to: targetTo });
+        } catch (error) {
+            sendApiError(res, error, 'Error al enviar correo de prueba SMTP');
+        }
+    });
+
+    // 4c. Políticas globales de correo (lectura general, escritura exclusiva admin)
+    router.get('/email/global-settings', requireEmailOrExportAccess('view'), async (_req, res) => {
+        try {
+            const settings = await loadEmailGlobalSettings();
+            res.json({ settings });
+        } catch (error) {
+            sendApiError(res, error, 'Error al consultar políticas globales de correo');
+        }
+    });
+
+    router.put('/email/global-settings', requireEmailOrExportAccess('view'), async (req, res) => {
+        if (String(req.user?.role || '').toLowerCase() !== 'admin') {
+            return res.status(403).json({ error: 'Solo los administradores pueden modificar las políticas globales de correo.' });
+        }
+        try {
+            const svc = await getEmailService();
+            const body = req.body || {};
+
+            const imapCheck = svc.validateMailHost(body.defaultImapHost || FALLBACK_GLOBAL_SETTINGS.defaultImapHost);
+            if (!imapCheck.valid) {
+                return res.status(400).json({ error: `Host IMAP por defecto inválido: ${imapCheck.error}` });
+            }
+            const smtpCheck = svc.validateMailHost(body.defaultSmtpHost || FALLBACK_GLOBAL_SETTINGS.defaultSmtpHost);
+            if (!smtpCheck.valid) {
+                return res.status(400).json({ error: `Host SMTP por defecto inválido: ${smtpCheck.error}` });
+            }
+
+            const normalized = svc.normalizeEmailGlobalSettings({
+                ...body,
+                defaultImapHost: imapCheck.host,
+                defaultSmtpHost: smtpCheck.host
+            });
+
+            await pool.query(
+                `INSERT INTO system_config (config_key, config_value, updated_by)
+                 VALUES ('email_global_settings', ?, ?)
+                 ON DUPLICATE KEY UPDATE config_value = VALUES(config_value), updated_by = VALUES(updated_by)`,
+                [JSON.stringify(normalized), req.user?.username || 'admin']
+            );
+
+            await logSystemEvent({
+                userId: req.user?.id,
+                username: req.user?.username || 'admin',
+                action: 'UPDATE_EMAIL_GLOBAL_SETTINGS',
+                module: 'email',
+                details: `Políticas globales actualizadas (máx. ${normalized.maxAttachmentMb} MB / ${normalized.maxAttachmentsCount} adj., dominios: ${normalized.allowedRecipientDomains.length || 'todos'})`
+            });
+
+            res.json({ success: true, settings: normalized });
+        } catch (error) {
+            sendApiError(res, error, 'Error al guardar políticas globales de correo');
         }
     });
 
@@ -376,8 +639,13 @@ export const registerEmailRoutes = (router) => {
                 return res.status(400).json({ error: 'No tienes una cuenta de correo IMAP/SMTP configurada.' });
             }
             const folder = String(req.query.folder || 'INBOX').trim() || 'INBOX';
+            const prefs = parseAccountPreferences(account);
             const svc = await getEmailService();
-            const result = await svc.deleteMessage(account, folder, req.params.uid);
+            const result = await svc.deleteMessage(
+                { ...account, trashFolder: prefs.trashFolder },
+                folder,
+                req.params.uid
+            );
             res.json(result);
         } catch (error) {
             sendApiError(res, error, 'Error al eliminar el mensaje');
@@ -394,7 +662,11 @@ export const registerEmailRoutes = (router) => {
 
         let account = null;
         try {
-            account = await loadUserEmailAccount(actorId);
+            const [loadedAccount, globalSettings] = await Promise.all([
+                loadUserEmailAccount(actorId),
+                loadEmailGlobalSettings()
+            ]);
+            account = loadedAccount;
             if (!account) {
                 return res.status(400).json({
                     error: 'Primero debes configurar tu cuenta de correo IMAP/SMTP para enviar correos.',
@@ -402,17 +674,23 @@ export const registerEmailRoutes = (router) => {
                 });
             }
 
+            const prefs = parseAccountPreferences(account, globalSettings);
             const svc = await getEmailService();
-            const result = await svc.sendEmail(account, {
-                to: body.to,
-                cc: body.cc,
-                bcc: body.bcc,
-                subject: body.subject,
-                text: body.text,
-                html: body.html,
-                attachments: body.attachments || [],
-                saveToSent: body.saveToSent !== false
-            });
+            const result = await svc.sendEmail(
+                { ...account, sentFolder: prefs.sentFolder },
+                {
+                    to: body.to,
+                    cc: body.cc,
+                    bcc: body.bcc,
+                    replyTo: body.replyTo || account.reply_to || undefined,
+                    subject: body.subject,
+                    text: body.text,
+                    html: body.html,
+                    attachments: body.attachments || [],
+                    saveToSent: body.saveToSent !== undefined ? body.saveToSent !== false : prefs.saveToSent
+                },
+                { policy: globalSettings, sentFolder: prefs.sentFolder }
+            );
 
             const historyId = randomUUID();
             try {
@@ -451,10 +729,10 @@ export const registerEmailRoutes = (router) => {
                 messageId: result.messageId,
                 savedToSent: result.savedToSent,
                 historyId,
-                attachmentsCount: (result.attachmentsMeta || []).length
+                attachmentsCount: (result.attachmentsMeta || []).length,
+                inlineImagesCount: result.inlineImagesCount || 0
             });
         } catch (error) {
-            // Registrar intento fallido en historial sin exponer credenciales
             if (account) {
                 try {
                     const historyId = randomUUID();

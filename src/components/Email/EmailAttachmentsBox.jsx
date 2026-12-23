@@ -37,6 +37,8 @@ const EmailAttachmentsBox = ({
   reservedCount = 0,
   reservedBytes = 0,
   inlineImageBytes = 0,
+  maxFiles = MAX_EMAIL_ATTACHMENTS,
+  maxTotalBytes = MAX_EMAIL_TOTAL_BYTES,
   label = 'Adjuntar archivos (arrastra, pega o selecciona)'
 }) => {
   const [isDragging, setIsDragging] = useState(false);
@@ -45,10 +47,11 @@ const EmailAttachmentsBox = ({
   const attachedBytes = files.reduce((acc, f) => acc + Number(f?.size || 0), 0);
   const totalBytes = attachedBytes + Number(reservedBytes || 0) + Number(inlineImageBytes || 0);
   const totalCount = files.length + Number(reservedCount || 0);
-  const pct = Math.min(100, Math.round((totalBytes / MAX_EMAIL_TOTAL_BYTES) * 100));
-  const quotaColor = totalBytes > MAX_EMAIL_TOTAL_BYTES
+  const pct = Math.min(100, Math.round((totalBytes / maxTotalBytes) * 100));
+  const quotaColor = totalBytes > maxTotalBytes
     ? 'var(--color-danger)'
     : (pct >= 80 ? 'var(--color-warning)' : 'var(--color-primary)');
+  const maxMbLabel = (maxTotalBytes / (1024 * 1024)).toFixed(2);
 
   const handleSelectFiles = (e) => {
     const picked = Array.from(e.target.files || []);
@@ -113,7 +116,7 @@ const EmailAttachmentsBox = ({
             {label}
           </div>
           <div style={{ fontSize: '0.72rem', color: 'var(--color-text-light)' }}>
-            PDF, Excel, Word, CSV, imágenes, ZIP · Máx. {MAX_EMAIL_ATTACHMENTS} archivos / 10 MB total
+            PDF, Excel, Word, CSV, imágenes, ZIP · Máx. {maxFiles} archivos / {maxMbLabel} MB total
           </div>
         </div>
         <span className="btn btn-outline" style={{ fontSize: '0.74rem', padding: '0.28rem 0.65rem', pointerEvents: 'none', whiteSpace: 'nowrap' }}>
@@ -125,11 +128,11 @@ const EmailAttachmentsBox = ({
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', color: 'var(--color-text-light)', flexWrap: 'wrap', gap: '0.25rem' }}>
           <span>
-            Archivos: <strong style={{ color: totalCount > MAX_EMAIL_ATTACHMENTS ? 'var(--color-danger)' : 'var(--color-text)' }}>{totalCount} / {MAX_EMAIL_ATTACHMENTS}</strong>
+            Archivos: <strong style={{ color: totalCount > maxFiles ? 'var(--color-danger)' : 'var(--color-text)' }}>{totalCount} / {maxFiles}</strong>
             {reservedCount > 0 ? ` (${reservedCount} del documento)` : ''}
           </span>
           <span>
-            Peso: <strong style={{ color: quotaColor }}>{formatFileSize(totalBytes)} / 10.00 MB</strong>
+            Peso: <strong style={{ color: quotaColor }}>{formatFileSize(totalBytes)} / {maxMbLabel} MB</strong>
             {inlineImageBytes > 0 ? ` (incl. ${formatFileSize(inlineImageBytes)} en imágenes)` : ''}
           </span>
         </div>

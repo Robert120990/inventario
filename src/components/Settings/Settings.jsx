@@ -6,6 +6,7 @@ import { formatDate } from '../../utils/formatUtils';
 import { WINDOWS_THEMES } from '../../config/themes';
 import BackupRestore from './BackupRestore';
 import EmailConfigModal from '../Email/EmailConfigModal';
+import EmailSettingsPanel from '../Email/EmailSettingsPanel';
 import { confirmAction } from '../Common/ConfirmDialog';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
@@ -40,6 +41,7 @@ const Settings = () => {
   const [emailConfig, setEmailConfig] = useState(null);
   const [emailConfigForbidden, setEmailConfigForbidden] = useState(false);
   const [emailModalOpen, setEmailModalOpen] = useState(false);
+  const [emailPanelExpanded, setEmailPanelExpanded] = useState(false);
 
   const loadEmailConfig = useCallback(async () => {
     try {
@@ -552,9 +554,9 @@ const Settings = () => {
       {/* Correo Corporativo (IMAP / SMTP) */}
       {!emailConfigForbidden && (
         <div className="grid grid-cols-1" style={{ marginBottom: '2rem', marginTop: '1.5rem' }}>
-          <div className="card">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem' }}>
-              <div style={{ minWidth: 0, flex: '1 1 240px' }}>
+          <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+            <div style={{ padding: '1.15rem 1.25rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem' }}>
+              <div style={{ minWidth: 0, flex: '1 1 260px' }}>
                 <h2 style={{ fontSize: '1.2rem', marginBottom: '0.35rem', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                   <Mail size={20} /> Correo Corporativo (IMAP / SMTP)
                 </h2>
@@ -564,26 +566,50 @@ const Settings = () => {
                       <CheckCircle2 size={15} style={{ color: 'var(--color-success)', flexShrink: 0 }} />
                       <span>Configurado: <strong style={{ color: 'var(--color-text)' }}>{emailConfig.email}</strong></span>
                       <span style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)' }}>
-                        (IMAP {emailConfig.imap_host}:{emailConfig.imap_port} · SMTP {emailConfig.smtp_host}:{emailConfig.smtp_port})
+                        (IMAP {emailConfig.imap_host}:{emailConfig.imap_port} · SMTP {emailConfig.smtp_host}:{emailConfig.smtp_port}
+                        {emailConfig.templates ? ` · ${Object.keys(emailConfig.templates).length} plantilla(s)` : ''}
+                        {Array.isArray(emailConfig.contacts) ? ` · ${emailConfig.contacts.length} contacto(s)` : ''})
                       </span>
                     </span>
                   ) : (
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
                       <AlertCircle size={15} style={{ color: 'var(--color-warning)', flexShrink: 0 }} />
-                      <span>Sin configurar. Conecta tu cuenta IMAP/SMTP para leer correos y enviar reportes de cortes y movimientos.</span>
+                      <span>Sin configurar. Configura servidores, firma enriquecida, plantillas, contactos y políticas globales.</span>
                     </span>
                   )}
                 </p>
               </div>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => setEmailModalOpen(true)}
-                style={{ whiteSpace: 'nowrap' }}
-              >
-                <Mail size={16} /> Configurar IMAP / SMTP
-              </button>
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => setEmailModalOpen(true)}
+                  style={{ whiteSpace: 'nowrap' }}
+                >
+                  <Mail size={16} /> Abrir en Modal
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => setEmailPanelExpanded((prev) => !prev)}
+                  style={{ whiteSpace: 'nowrap' }}
+                >
+                  <Mail size={16} /> {emailPanelExpanded ? 'Ocultar Configuración' : 'Expandir Configuración Completa'}
+                </button>
+              </div>
             </div>
+            {emailPanelExpanded && (
+              <div style={{ borderTop: '1px solid var(--color-border)' }}>
+                <EmailSettingsPanel
+                  embedded
+                  onSaved={(cfg) => {
+                    setEmailConfig((prev) => ({ ...(prev || {}), ...cfg }));
+                    setEmailConfigForbidden(false);
+                    loadEmailConfig();
+                  }}
+                />
+              </div>
+            )}
           </div>
         </div>
       )}

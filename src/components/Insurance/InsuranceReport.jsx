@@ -897,6 +897,18 @@ const InsuranceReport = () => {
     ? `Corte de Seguro: ${activeCut.title} (${formatDate(cutoffDate)})`
     : `Corte de Seguro ${periodLabel} - ${warehouseName}`;
 
+  const emailTemplateVariables = useMemo(() => ({
+    cliente: customerName,
+    titulo: activeCut?.title || `Corte de Seguro ${periodLabel}`,
+    periodo: periodLabel,
+    fecha_corte: formatDate(cutoffDate),
+    almacen: warehouseName,
+    valor_asegurado: `$${formatCurrency(totalInsuredValue)}`,
+    prima: `$${formatCurrency(totalPremium)}`,
+    iva: `$${formatCurrency(totalIva)}`,
+    total: `$${formatCurrency(totalWithIva)}`
+  }), [customerName, activeCut, periodLabel, cutoffDate, warehouseName, totalInsuredValue, totalPremium, totalIva, totalWithIva]);
+
   const emailBody = `Estimados,\n\nSe adjunta el cierre de inventario para póliza de seguro correspondiente a ${periodLabel} (${warehouseName}), cliente ${customerName}.\n\nResumen:\n- Valor asegurado: $${formatCurrency(totalInsuredValue)}\n- Prima (${premiumRate}%): $${formatCurrency(totalPremium)}\n- IVA (${ivaPercent}%): $${formatCurrency(totalIva)}\n- Total con IVA: $${formatCurrency(totalWithIva)}\n\nSaludos cordiales.`;
 
   const emailDocumentTableHtml = useMemo(() => buildSummaryTableHtml({
@@ -916,7 +928,7 @@ const InsuranceReport = () => {
     ],
     footerRows: [['TOTAL A FACTURAR CON IVA', `$${formatCurrency(totalWithIva)}`]]
   }), [
-    activeCut?.title,
+    activeCut,
     periodLabel,
     customerName,
     warehouseName,
@@ -1819,6 +1831,7 @@ const InsuranceReport = () => {
         defaultBody={emailBody}
         attachmentOptions={emailAttachmentOptions}
         documentTableHtml={emailDocumentTableHtml}
+        templateVariables={emailTemplateVariables}
       />
     </div>
   );

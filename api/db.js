@@ -492,6 +492,28 @@ export const MIGRATIONS = [
                 }
             }
         }
+    },
+    {
+        version: '009_email_full_settings',
+        description: 'Configuración avanzada de correo (auth_username, reply_to, TLS, CCO, firma HTML, preferencias, plantillas y contactos)',
+        run: async (connection) => {
+            const addColIfMissing = async (table, colDef, colName) => {
+                const [cols] = await connection.query(`SHOW COLUMNS FROM ${table} LIKE ?`, [colName]);
+                if (cols.length === 0) {
+                    await connection.query(`ALTER TABLE ${table} ADD COLUMN ${colDef}`);
+                }
+            };
+
+            await addColIfMissing('user_email_accounts', 'auth_username VARCHAR(150) NULL AFTER display_name', 'auth_username');
+            await addColIfMissing('user_email_accounts', 'reply_to VARCHAR(150) NULL AFTER auth_username', 'reply_to');
+            await addColIfMissing('user_email_accounts', 'imap_tls_reject_unauthorized TINYINT(1) DEFAULT 1 AFTER imap_secure', 'imap_tls_reject_unauthorized');
+            await addColIfMissing('user_email_accounts', 'smtp_tls_reject_unauthorized TINYINT(1) DEFAULT 1 AFTER smtp_secure', 'smtp_tls_reject_unauthorized');
+            await addColIfMissing('user_email_accounts', 'default_bcc VARCHAR(500) NULL AFTER default_cc', 'default_bcc');
+            await addColIfMissing('user_email_accounts', 'signature_html LONGTEXT NULL AFTER signature', 'signature_html');
+            await addColIfMissing('user_email_accounts', 'preferences_json LONGTEXT NULL AFTER signature_html', 'preferences_json');
+            await addColIfMissing('user_email_accounts', 'templates_json LONGTEXT NULL AFTER preferences_json', 'templates_json');
+            await addColIfMissing('user_email_accounts', 'contacts_json LONGTEXT NULL AFTER templates_json', 'contacts_json');
+        }
     }
 ];
 

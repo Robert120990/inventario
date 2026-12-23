@@ -17,6 +17,10 @@ import {
   validateClientFile,
   estimateInlineDataImagesBytes
 } from '../../utils/emailHtmlUtils';
+import {
+  resolveDocumentEmailDefaults,
+  mergeRecipientEmail
+} from '../../utils/emailSettingsUtils';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
@@ -55,7 +59,8 @@ const SendDocumentEmailModal = ({
   defaultBody = '',
   defaultTo = '',
   attachmentOptions = [],
-  documentTableHtml = ''
+  documentTableHtml = '',
+  templateVariables = {}
 }) => {
   const [config, setConfig] = useState(null);
   const [loadingConfig, setLoadingConfig] = useState(false);
@@ -72,8 +77,12 @@ const SendDocumentEmailModal = ({
   const [extraFiles, setExtraFiles] = useState([]);
   const [sending, setSending] = useState(false);
   const [saveToSent, setSaveToSent] = useState(true);
+  const [contactTarget, setContactTarget] = useState('to');
 
   const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+  const maxFiles = Math.min(Number(config?.globalSettings?.maxAttachmentsCount || MAX_EMAIL_ATTACHMENTS), MAX_EMAIL_ATTACHMENTS);
+  const maxTotalBytes = Math.min(Number(config?.globalSettings?.maxAttachmentMb || 10) * 1024 * 1024, MAX_EMAIL_TOTAL_BYTES);
+  const contacts = Array.isArray(config?.contacts) ? config.contacts : [];
 
   const fetchEmailConfig = useCallback(async () => {
     setLoadingConfig(true);
@@ -113,17 +122,29 @@ const SendDocumentEmailModal = ({
     setEditorResetKey((k) => k + 1);
 
     fetchEmailConfig().then((cfg) => {
-      setTo(defaultTo || cfg?.default_to || '');
-      setCc(cfg?.default_cc || '');
-      if (cfg?.signature) {
-        const sigText = `${defaultBody || ''}\n\n--\n${cfg.signature}`.trim();
-        const withSigHtml = plainTextToHtml(sigText);
-        setInitialHtml(withSigHtml);
-        setBodyHtml(withSigHtml);
-        setEditorResetKey((k) => k + 1);
-      }
+      const resolved = resolveDocumentEmailDefaults({
+        entityType,
+        config: cfg,
+        defaultToOverride: defaultTo,
+        fallbackSubject: defaultSubject,
+        fallbackBody: defaultBody,
+        variables: templateVariables,
+        attachmentOptions
+      });
+      setTo(resolved.to);
+      setCc(resolved.cc);
+      setBcc(resolved.bcc);
+      setSubject(resolved.subject);
+      setSaveToSent(resolved.saveToSent);
+      setSelectedIds(resolved.selectedIds);
+      const htmlWithTable = resolved.autoIncludeTable && documentTableHtml
+        ? `${resolved.bodyHtml}${documentTableHtml}`
+        : resolved.bodyHtml;
+      setInitialHtml(htmlWithTable);
+      setBodyHtml(htmlWithTable);
+      setEditorResetKey((k) => k + 1);
     });
-  }, [isOpen, defaultSubject, defaultBody, defaultTo, attachmentOptions, fetchEmailConfig]);
+  }, [isOpen, entityType, defaultSubject, defaultBody, defaultTo, attachmentOptions, documentTableHtml, templateVariables, fetchEmailConfig]);
 
   useEffect(() => {
     if (!isOpen || showConfigModal) return undefined;
@@ -202,8 +223,8 @@ const SendDocumentEmailModal = ({
     }
 
     const chosenOptions = (attachmentOptions || []).filter((opt) => selectedIds[opt.id]);
-    if (chosenOptions.length + extraFiles.length > MAX_EMAIL_ATTACHMENTS) {
-      toast.error(`Máximo ${MAX_EMAIL_ATTACHMENTS} archivos adjuntos por correo.`);
+    if (chosenOptions.length + extraFiles.length > maxFiles) {
+      toast.error(`Máximo ${maxFiles} archivos adjuntos por correo.`);
       return;
     }
 
@@ -221,8 +242,8 @@ const SendDocumentEmailModal = ({
 
       const allAttachments = [...generatedFiles, ...extraFiles];
       const totalBytes = allAttachments.reduce((acc, f) => acc + Number(f.size || 0), 0) + inlineImageBytes;
-      if (totalBytes > MAX_EMAIL_TOTAL_BYTES) {
-        toast.error('El tamaño total de los adjuntos e imágenes supera el límite de 10 MB.');
+      if (totalBytes > maxTotalBytes) {
+        toast.error(`El tamaño total de los adjuntos e imágenes supera el límite de ${(maxTotalBytes / (1024 * 1024)).toFixed(0)} MB.`);
         return;
       }
 
@@ -416,6 +437,39 @@ const SendDocumentEmailModal = ({
                   />
                 </div>
 
+                {contacts.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center', fontSize: '0.74rem' }}>
+                    <span style={{ color: 'var(--color-text-light)', fontWeight: 600 }}>Contactos rápidos:</span>
+                    <select
+                      aria-label="Campo destino del contacto"
+                      className="form-select"
+                      value={contactTarget}
+                      onChange={(e) => setContactTarget(e.target.value)}
+                      style={{ width: 'auto', minHeight: '28px', padding: '0.15rem 0.45rem', fontSize: '0.74rem', marginBottom: 0 }}
+                    >
+                      <option value="to">Para</option>
+                      <option value="cc">CC</option>
+                      <option value="bcc">CCO</option>
+                    </select>
+                    {contacts.slice(0, 12).map((c) => (
+                      <button
+                        key={c.id || c.email}
+                        type="button"
+                        className="btn btn-outline"
+                        onClick={() => {
+                          if (contactTarget === 'cc') setCc((prev) => mergeRecipientEmail(prev, c.email));
+                          else if (contactTarget === 'bcc') setBcc((prev) => mergeRecipientEmail(prev, c.email));
+                          else setTo((prev) => mergeRecipientEmail(prev, c.email));
+                        }}
+                        title={c.email}
+                        style={{ padding: '0.15rem 0.5rem', fontSize: '0.72rem', minHeight: '26px' }}
+                      >
+                        + {c.name || c.email}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '0.75rem' }}>
                   <div className="form-group" style={{ marginBottom: 0 }}>
                     <label className="form-label" htmlFor="send-doc-cc">CC (opcional)</label>
@@ -515,6 +569,8 @@ const SendDocumentEmailModal = ({
                   onRemoveFile={removeExtraFile}
                   reservedCount={selectedGeneratedCount}
                   inlineImageBytes={inlineImageBytes}
+                  maxFiles={maxFiles}
+                  maxTotalBytes={maxTotalBytes}
                   label="Adjuntar archivos adicionales (arrastra, pega o selecciona)"
                 />
 

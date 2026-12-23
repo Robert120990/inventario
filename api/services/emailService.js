@@ -14,6 +14,145 @@ export const MAX_TOTAL_ATTACHMENTS_BYTES = 10 * 1024 * 1024; // 10 MB
 export const MAX_INLINE_IMAGES_COUNT = 15;
 export const MAX_HTML_BODY_BYTES = 2 * 1024 * 1024; // 2 MB
 
+const VALID_TEMPLATE_KEYS = ['daily_cut', 'insurance_cut', 'summary', 'movement', 'movements_list'];
+const ALLOWED_AUTO_REFRESH = new Set([0, 2, 5, 10]);
+
+export const DEFAULT_EMAIL_GLOBAL_SETTINGS = {
+    defaultImapHost: 'box5644.bluehost.com',
+    defaultImapPort: 993,
+    defaultImapSecure: true,
+    defaultSmtpHost: 'box5644.bluehost.com',
+    defaultSmtpPort: 465,
+    defaultSmtpSecure: true,
+    maxAttachmentMb: 10,
+    maxAttachmentsCount: 10,
+    allowInlineImages: true,
+    defaultSaveToSent: true,
+    allowedRecipientDomains: [],
+    defaultSignature: '',
+    defaultSignatureHtml: ''
+};
+
+export const DEFAULT_USER_EMAIL_PREFERENCES = {
+    saveToSent: true,
+    sentFolder: '',
+    trashFolder: '',
+    inboxLimit: 30,
+    autoRefreshMinutes: 0,
+    autoIncludeTable: false
+};
+
+const normalizeDomainList = (raw) => {
+    const items = Array.isArray(raw)
+        ? raw
+        : String(raw ?? '').split(/[,;\s\n]+/);
+    const seen = new Set();
+    const out = [];
+    for (const item of items) {
+        const cleaned = String(item || '').trim().toLowerCase().replace(/^@+/, '');
+        if (!cleaned) continue;
+        if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i.test(cleaned)) {
+            continue;
+        }
+        if (!seen.has(cleaned)) {
+            seen.add(cleaned);
+            out.push(cleaned);
+        }
+    }
+    return out;
+};
+
+const clampInt = (raw, min, max, fallback) => {
+    const n = Number.parseInt(String(raw ?? ''), 10);
+    if (!Number.isInteger(n)) return fallback;
+    return Math.min(Math.max(n, min), max);
+};
+
+export function normalizeEmailGlobalSettings(raw = {}) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const defaultImapHost = sanitizeHeaderValue(src.defaultImapHost || DEFAULT_EMAIL_GLOBAL_SETTINGS.defaultImapHost, 150) || DEFAULT_EMAIL_GLOBAL_SETTINGS.defaultImapHost;
+    const defaultSmtpHost = sanitizeHeaderValue(src.defaultSmtpHost || DEFAULT_EMAIL_GLOBAL_SETTINGS.defaultSmtpHost, 150) || DEFAULT_EMAIL_GLOBAL_SETTINGS.defaultSmtpHost;
+    const defaultSignatureHtml = src.defaultSignatureHtml
+        ? sanitizeOutgoingEmailHtml(String(src.defaultSignatureHtml)).slice(0, 10000)
+        : '';
+    const defaultSignature = String(src.defaultSignature || '').slice(0, 2000)
+        || (defaultSignatureHtml ? stripHtmlToText(defaultSignatureHtml).slice(0, 2000) : '');
+
+    return {
+        defaultImapHost,
+        defaultImapPort: clampInt(src.defaultImapPort, 1, 65535, DEFAULT_EMAIL_GLOBAL_SETTINGS.defaultImapPort),
+        defaultImapSecure: src.defaultImapSecure !== false && src.defaultImapSecure !== 0 && src.defaultImapSecure !== '0',
+        defaultSmtpHost,
+        defaultSmtpPort: clampInt(src.defaultSmtpPort, 1, 65535, DEFAULT_EMAIL_GLOBAL_SETTINGS.defaultSmtpPort),
+        defaultSmtpSecure: src.defaultSmtpSecure !== false && src.defaultSmtpSecure !== 0 && src.defaultSmtpSecure !== '0',
+        maxAttachmentMb: clampInt(src.maxAttachmentMb, 1, 10, DEFAULT_EMAIL_GLOBAL_SETTINGS.maxAttachmentMb),
+        maxAttachmentsCount: clampInt(src.maxAttachmentsCount, 1, 10, DEFAULT_EMAIL_GLOBAL_SETTINGS.maxAttachmentsCount),
+        allowInlineImages: src.allowInlineImages !== false && src.allowInlineImages !== 0 && src.allowInlineImages !== '0',
+        defaultSaveToSent: src.defaultSaveToSent !== false && src.defaultSaveToSent !== 0 && src.defaultSaveToSent !== '0',
+        allowedRecipientDomains: normalizeDomainList(src.allowedRecipientDomains),
+        defaultSignature,
+        defaultSignatureHtml
+    };
+}
+
+export function normalizeUserEmailPreferences(raw = {}) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const parsedRefresh = Number.parseInt(String(src.autoRefreshMinutes ?? 0), 10);
+    return {
+        saveToSent: src.saveToSent !== false && src.saveToSent !== 0 && src.saveToSent !== '0',
+        sentFolder: sanitizeHeaderValue(src.sentFolder || '', 120),
+        trashFolder: sanitizeHeaderValue(src.trashFolder || '', 120),
+        inboxLimit: clampInt(src.inboxLimit, 10, 50, DEFAULT_USER_EMAIL_PREFERENCES.inboxLimit),
+        autoRefreshMinutes: ALLOWED_AUTO_REFRESH.has(parsedRefresh) ? parsedRefresh : 0,
+        autoIncludeTable: Boolean(src.autoIncludeTable)
+    };
+}
+
+export function normalizeUserEmailTemplates(raw = {}) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const result = {};
+    for (const key of VALID_TEMPLATE_KEYS) {
+        const entry = src[key];
+        if (!entry || typeof entry !== 'object') continue;
+        const formats = Array.isArray(entry.defaultFormats)
+            ? entry.defaultFormats.map((f) => String(f || '').trim().toLowerCase()).filter((f) => ['pdf', 'xlsx', 'word', 'csv'].includes(f))
+            : [];
+        result[key] = {
+            to: sanitizeHeaderValue(entry.to || '', 500),
+            cc: sanitizeHeaderValue(entry.cc || '', 500),
+            bcc: sanitizeHeaderValue(entry.bcc || '', 500),
+            subject: sanitizeHeaderValue(entry.subject || '', 255),
+            body: String(entry.body || '').slice(0, 8000),
+            defaultFormats: Array.from(new Set(formats)),
+            includeTable: typeof entry.includeTable === 'boolean' ? entry.includeTable : undefined
+        };
+    }
+    return result;
+}
+
+export function normalizeUserEmailContacts(raw = []) {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of raw) {
+        if (out.length >= 200) break;
+        if (!item || typeof item !== 'object') continue;
+        const email = sanitizeHeaderValue(item.email || '', 254).trim();
+        if (!isValidEmailAddress(email)) continue;
+        const dedupKey = email.toLowerCase();
+        if (seen.has(dedupKey)) continue;
+        seen.add(dedupKey);
+        out.push({
+            id: sanitizeHeaderValue(item.id || crypto.randomUUID(), 64),
+            name: sanitizeHeaderValue(item.name || email, 120),
+            email,
+            category: sanitizeHeaderValue(item.category || 'Cliente', 40),
+            notes: sanitizeHeaderValue(item.notes || '', 200)
+        });
+    }
+    return out;
+}
+
 const BLOCKED_EXTENSIONS = new Set([
     '.exe', '.bat', '.cmd', '.sh', '.ps1', '.js', '.mjs', '.cjs',
     '.msi', '.vbs', '.scr', '.com', '.pif', '.jar', '.hta'
@@ -274,13 +413,15 @@ export function parseEmailList(raw, { required = false, fieldLabel = 'destinatar
 /**
  * Valida adjuntos recibidos en base64 (cantidad, extensiones peligrosas y tamaño total).
  */
-export function validateAttachments(rawAttachments = []) {
+export function validateAttachments(rawAttachments = [], limits = {}) {
+    const maxCount = Math.min(Number(limits.maxCount || MAX_ATTACHMENTS_COUNT), MAX_ATTACHMENTS_COUNT);
+    const maxTotalBytes = Math.min(Number(limits.maxTotalBytes || MAX_TOTAL_ATTACHMENTS_BYTES), MAX_TOTAL_ATTACHMENTS_BYTES);
     if (!rawAttachments) return { valid: true, attachments: [], totalBytes: 0, meta: [] };
     if (!Array.isArray(rawAttachments)) {
         return { valid: false, error: 'El formato de adjuntos es inválido.' };
     }
-    if (rawAttachments.length > MAX_ATTACHMENTS_COUNT) {
-        return { valid: false, error: `Máximo ${MAX_ATTACHMENTS_COUNT} archivos adjuntos por correo.` };
+    if (rawAttachments.length > maxCount) {
+        return { valid: false, error: `Máximo ${maxCount} archivos adjuntos por correo.` };
     }
 
     const normalized = [];
@@ -308,8 +449,9 @@ export function validateAttachments(rawAttachments = []) {
             return { valid: false, error: `El adjunto "${safeName}" no contiene datos válidos.` };
         }
         totalBytes += buf.length;
-        if (totalBytes > MAX_TOTAL_ATTACHMENTS_BYTES) {
-            return { valid: false, error: 'El tamaño total de los adjuntos excede el límite máximo de 10 MB.' };
+        if (totalBytes > maxTotalBytes) {
+            const limitMb = (maxTotalBytes / (1024 * 1024)).toFixed(0);
+            return { valid: false, error: `El tamaño total de los adjuntos excede el límite máximo de ${limitMb} MB.` };
         }
 
         const contentType = sanitizeHeaderValue(att.contentType || 'application/octet-stream', 120);
@@ -338,14 +480,16 @@ export function createImapClient(config, deps = {}) {
     const pass = resolveAccountPassword(config);
     const port = validatePort(config.imap_port, 993);
     const secure = config.imap_secure !== false && config.imap_secure !== 0 && config.imap_secure !== '0';
+    const rejectUnauthorized = config.imap_tls_reject_unauthorized !== false && config.imap_tls_reject_unauthorized !== 0 && config.imap_tls_reject_unauthorized !== '0';
     const ClientClass = deps.ImapFlow || ImapFlow;
 
     return new ClientClass({
         host: String(config.imap_host || '').trim(),
         port,
         secure,
+        ...(rejectUnauthorized ? {} : { tls: { rejectUnauthorized: false } }),
         auth: {
-            user: String(config.email || '').trim(),
+            user: String(config.auth_username || config.email || '').trim(),
             pass
         },
         connectionTimeout: 10000,
@@ -359,14 +503,16 @@ export function createSmtpTransport(config, deps = {}) {
     const pass = resolveAccountPassword(config);
     const port = validatePort(config.smtp_port, 465);
     const secure = config.smtp_secure !== false && config.smtp_secure !== 0 && config.smtp_secure !== '0';
+    const rejectUnauthorized = config.smtp_tls_reject_unauthorized !== false && config.smtp_tls_reject_unauthorized !== 0 && config.smtp_tls_reject_unauthorized !== '0';
     const createTransport = deps.createTransport || nodemailer.createTransport;
 
     return createTransport({
         host: String(config.smtp_host || '').trim(),
         port,
         secure,
+        ...(rejectUnauthorized ? {} : { tls: { rejectUnauthorized: false } }),
         auth: {
-            user: String(config.email || '').trim(),
+            user: String(config.auth_username || config.email || '').trim(),
             pass
         },
         connectionTimeout: 10000,
@@ -634,7 +780,11 @@ export async function deleteMessage(config, folder = 'INBOX', uid, deps = {}) {
         let trashPath = null;
         try {
             const list = await client.list();
-            const trashBox = (list || []).find(
+            const customTrash = String(config.trashFolder || deps.trashFolder || '').trim();
+            const customMatch = customTrash
+                ? (list || []).find((m) => String(m.path || '').toLowerCase() === customTrash.toLowerCase())
+                : null;
+            const trashBox = customMatch || (list || []).find(
                 (m) => m.specialUse === '\\Trash' || /^(inbox\.)?trash$/i.test(m.path) || /papelera|eliminados/i.test(m.name)
             );
             if (trashBox && trashBox.path !== sourceFolder) {
@@ -669,7 +819,11 @@ const tryAppendToSentFolder = async (config, rawMimeBuffer, deps = {}) => {
         client = createImapClient(config, deps);
         await client.connect();
         const list = await client.list();
-        const sentBox = (list || []).find(
+        const customSent = String(config.sentFolder || deps.sentFolder || '').trim();
+        const customMatch = customSent
+            ? (list || []).find((m) => String(m.path || '').toLowerCase() === customSent.toLowerCase())
+            : null;
+        const sentBox = customMatch || (list || []).find(
             (m) => m.specialUse === '\\Sent' || /^(inbox\.)?(sent|sent items|enviados)$/i.test(m.path)
         );
         if (!sentBox) return false;
@@ -810,6 +964,10 @@ export function extractInlineDataImages(rawHtml, { existingBytes = 0, maxTotalBy
 }
 
 export async function sendEmail(config, payload = {}, deps = {}) {
+    const policy = deps.policy ? normalizeEmailGlobalSettings(deps.policy) : DEFAULT_EMAIL_GLOBAL_SETTINGS;
+    const maxCount = Math.min(policy.maxAttachmentsCount, MAX_ATTACHMENTS_COUNT);
+    const maxTotalBytes = Math.min(policy.maxAttachmentMb * 1024 * 1024, MAX_TOTAL_ATTACHMENTS_BYTES);
+
     const toCheck = parseEmailList(payload.to, { required: true, fieldLabel: 'Para' });
     if (!toCheck.valid) {
         const err = new Error(toCheck.error);
@@ -829,7 +987,21 @@ export async function sendEmail(config, payload = {}, deps = {}) {
         throw err;
     }
 
-    const attCheck = validateAttachments(payload.attachments || []);
+    if (Array.isArray(policy.allowedRecipientDomains) && policy.allowedRecipientDomains.length > 0) {
+        const allowedSet = new Set(policy.allowedRecipientDomains.map((d) => d.toLowerCase()));
+        const allRecipients = [...toCheck.emails, ...ccCheck.emails, ...bccCheck.emails];
+        const disallowed = allRecipients.find((addr) => {
+            const domain = addr.slice(addr.lastIndexOf('@') + 1).toLowerCase();
+            return !allowedSet.has(domain);
+        });
+        if (disallowed) {
+            const err = new Error(`Dominio de destinatario no permitido por política global: ${disallowed}`);
+            err.statusCode = 400;
+            throw err;
+        }
+    }
+
+    const attCheck = validateAttachments(payload.attachments || [], { maxCount, maxTotalBytes });
     if (!attCheck.valid) {
         const err = new Error(attCheck.error);
         err.statusCode = 400;
@@ -843,12 +1015,29 @@ export async function sendEmail(config, payload = {}, deps = {}) {
         throw err;
     }
 
+    let replyToHeader;
+    const rawReplyTo = sanitizeHeaderValue(payload.replyTo || config.reply_to || '', 254);
+    if (rawReplyTo) {
+        if (!isValidEmailAddress(rawReplyTo)) {
+            const err = new Error(`Correo Reply-To inválido: ${rawReplyTo}`);
+            err.statusCode = 400;
+            throw err;
+        }
+        replyToHeader = rawReplyTo;
+    }
+
     let cleanHtml;
     let inlineAttachments = [];
     if (payload.html) {
-        const extracted = extractInlineDataImages(String(payload.html), {
+        const rawHtmlStr = String(payload.html);
+        if (!policy.allowInlineImages && /src\s*=\s*["']?data:image\//i.test(rawHtmlStr)) {
+            const err = new Error('Las imágenes incrustadas en el cuerpo están deshabilitadas por la política global de correo.');
+            err.statusCode = 400;
+            throw err;
+        }
+        const extracted = extractInlineDataImages(rawHtmlStr, {
             existingBytes: attCheck.totalBytes,
-            maxTotalBytes: MAX_TOTAL_ATTACHMENTS_BYTES
+            maxTotalBytes
         });
         inlineAttachments = extracted.inlineAttachments;
         cleanHtml = sanitizeOutgoingEmailHtml(extracted.html);
@@ -872,6 +1061,7 @@ export async function sendEmail(config, payload = {}, deps = {}) {
     const mailOptions = {
         from: fromHeader,
         to: toCheck.emails,
+        ...(replyToHeader ? { replyTo: replyToHeader } : {}),
         ...(ccCheck.emails.length > 0 ? { cc: ccCheck.emails } : {}),
         ...(bccCheck.emails.length > 0 ? { bcc: bccCheck.emails } : {}),
         subject,
