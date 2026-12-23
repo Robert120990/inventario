@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import dotenv from 'dotenv';
-import db from '../api/db.js';
+import db from '../server/db.js';
 
 dotenv.config();
 

@@ -1,8 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import pool from '../api/db.js';
+import pool from '../server/db.js';
 import app from '../api/index.js';
-import { checkLockedCuts } from '../api/utils/helpers.js';
+import { checkLockedCuts } from '../server/utils/helpers.js';
 
 const getRouteHandler = (routePath, method) => {
     const routerStack = app._router.stack

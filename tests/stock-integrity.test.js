@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import pool from '../api/db.js';
+import pool from '../server/db.js';
 import app from '../api/index.js';
 
 const getRouteHandler = (routePath, method) => {

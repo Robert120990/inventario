@@ -1,5 +1,5 @@
 import xlsx from 'xlsx-js-style';
-import pool from '../api/db.js';
+import pool from '../server/db.js';
 
 const excelPath = 'C:\\Users\\rauls\\OneDrive\\Server Oficina Central\\Servidor Z\\ANDELSA\\AVICOLA CMI\\Cuarto frio San Martin\\CORTES COBRO SEGURO\\cortes de seguro.xlsx';
 const wb = xlsx.readFile(excelPath);

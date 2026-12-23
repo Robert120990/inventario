@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { requirePermission } from '../api/middleware/permissions.js';
+import { requirePermission } from '../server/middleware/permissions.js';
 
 describe('Middleware de Permisos RBAC (requirePermission)', () => {
     it('debe permitir acceso total a usuarios con rol admin', () => {

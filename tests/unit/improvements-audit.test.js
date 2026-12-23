@@ -1,8 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import pool from '../../api/db.js';
+import pool from '../../server/db.js';
 import app from '../../api/index.js';
-import { extractClientIp, isAllowedCorsOrigin } from '../../api/utils/helpers.js';
+import { extractClientIp, isAllowedCorsOrigin } from '../../server/utils/helpers.js';
 import { calculateSummaryReport } from '../../src/utils/summaryReportUtils.js';
 import { ensureCascadingIntegrity, calculateStorageTotals } from '../../src/utils/summary2Engine.js';
 import { buildSummary2WordHtml } from '../../src/utils/summary2Exporters.js';

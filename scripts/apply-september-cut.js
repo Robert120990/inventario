@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import pool from '../api/db.js';
+import pool from '../server/db.js';
 import { randomUUID } from 'node:crypto';
 
 const cutData = [

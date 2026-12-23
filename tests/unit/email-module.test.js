@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import pool from '../../api/db.js';
+import pool from '../../server/db.js';
 import app from '../../api/index.js';
 import {
     encryptPassword,
@@ -18,7 +18,7 @@ import {
     normalizeEmailGlobalSettings,
     MAX_ATTACHMENTS_COUNT,
     MAX_TOTAL_ATTACHMENTS_BYTES
-} from '../../api/services/emailService.js';
+} from '../../server/services/emailService.js';
 import {
     renderEmailTemplate,
     resolveDocumentEmailDefaults,

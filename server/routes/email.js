@@ -9,7 +9,9 @@ import {
     sendApiError
 } from '../utils/helpers.js';
 
-const getEmailService = async () => import('../services/emailService.js');
+import * as emailService from '../services/emailService.js';
+
+const getEmailService = async () => emailService;
 
 const emailTestLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,

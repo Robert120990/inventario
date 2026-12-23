@@ -8,7 +8,7 @@ import {
     checkSipeContractStatus,
     buildCutDtePayload,
     validateCutDtePayload
-} from '../api/services/sipeBillingService.js';
+} from '../server/services/sipeBillingService.js';
 
 async function main() {
     console.log('================================================================================');

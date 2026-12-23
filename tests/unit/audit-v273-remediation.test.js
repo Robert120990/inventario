@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import pool from '../../api/db.js';
+import pool from '../../server/db.js';
 import app from '../../api/index.js';
-import { emitCutToSipe } from '../../api/services/sipeBillingService.js';
+import { emitCutToSipe } from '../../server/services/sipeBillingService.js';
 import { ensureCascadingIntegrity } from '../../src/utils/summary2Engine.js';
 import {
     getMovementStockFactor,
@@ -98,8 +98,8 @@ describe('Suite Integral de Regresión — Remediación Auditoría v2.7.173', ()
         }
 
         // 3. Handler de /billing/emit no propaga opciones peligrosas en sipeBillingService
-        const billingSrc = fs.readFileSync(path.join(ROOT, 'api/routes/billing.js'), 'utf8');
-        const sipeSrc = fs.readFileSync(path.join(ROOT, 'api/services/sipeBillingService.js'), 'utf8');
+        const billingSrc = fs.readFileSync(path.join(ROOT, 'server/routes/billing.js'), 'utf8');
+        const sipeSrc = fs.readFileSync(path.join(ROOT, 'server/services/sipeBillingService.js'), 'utf8');
         const sipeCodeNoComments = sipeSrc.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
         assert.ok(!sipeCodeNoComments.includes('options.sipeApiUrl'), 'sipeBillingService no debe leer options.sipeApiUrl del cliente');
         assert.ok(!sipeCodeNoComments.includes('process.env.JWT_SECRET'), 'sipeBillingService no debe firmar tokens SIPE con JWT_SECRET de la app');
@@ -377,5 +377,14 @@ describe('Suite Integral de Regresión — Remediación Auditoría v2.7.173', ()
         assert.equal(pkg.scripts.test, 'node --test tests/*.test.js tests/unit/*.test.js');
         assert.ok(vercel.functions?.['api/index.js']?.maxDuration >= 30);
         assert.ok(fs.existsSync(path.join(ROOT, 'tmp/db_output.txt')) === false, 'tmp/db_output.txt no debe existir en el repo');
+
+        // Regresión Vercel Hobby: api/ debe mantenerse <= 12 funciones Serverless (idealmente 1: api/index.js)
+        const countApiJsFiles = (dir) => fs.readdirSync(dir, { withFileTypes: true }).reduce((acc, entry) => {
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) return acc + countApiJsFiles(full);
+            return acc + (/\.(js|mjs|cjs|ts)$/i.test(entry.name) ? 1 : 0);
+        }, 0);
+        const apiFnCount = countApiJsFiles(path.join(ROOT, 'api'));
+        assert.ok(apiFnCount <= 2, `api/ debe contener como máximo 2 archivos (actual: ${apiFnCount}) para respetar el límite de 12 funciones en Vercel Hobby`);
     });
 });

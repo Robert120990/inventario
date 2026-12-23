@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import pool, { ensureSchema } from '../api/db.js';
+import pool, { ensureSchema } from '../server/db.js';
 
 async function runMigrations() {
     console.log('[Migraciones] Conectando a la base de datos y ejecutando migraciones pendientes...');

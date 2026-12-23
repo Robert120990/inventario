@@ -4,10 +4,10 @@ import cors from 'cors';
 import helmet from 'helmet';
 import compression from 'compression';
 import rateLimit from 'express-rate-limit';
-import pool, { ensureSchema } from './db.js';
+import pool, { ensureSchema } from '../server/db.js';
 import { createRequire } from 'node:module';
-import { verifyToken } from './middleware/auth.js';
-import { requirePermission, requireAdmin } from './middleware/permissions.js';
+import { verifyToken } from '../server/middleware/auth.js';
+import { requirePermission, requireAdmin } from '../server/middleware/permissions.js';
 import {
     DEFAULT_CONTRACT_RATES,
     ensureTableColumns,
@@ -20,16 +20,16 @@ import {
     maybePruneSyncTables,
     safeJsonParse,
     sendApiError
-} from './utils/helpers.js';
-import { registerBootstrapRoutes } from './routes/bootstrap.js';
-import { registerProductRoutes } from './routes/products.js';
-import { registerMovementRoutes } from './routes/movements.js';
-import { registerAuthAndSecurityRoutes } from './routes/authAndSecurity.js';
-import { registerConfigRoutes } from './routes/config.js';
-import { registerCutRoutes } from './routes/cuts.js';
-import { registerBillingRoutes } from './routes/billing.js';
-import { registerSystemRoutes } from './routes/system.js';
-import { registerEmailRoutes } from './routes/email.js';
+} from '../server/utils/helpers.js';
+import { registerBootstrapRoutes } from '../server/routes/bootstrap.js';
+import { registerProductRoutes } from '../server/routes/products.js';
+import { registerMovementRoutes } from '../server/routes/movements.js';
+import { registerAuthAndSecurityRoutes } from '../server/routes/authAndSecurity.js';
+import { registerConfigRoutes } from '../server/routes/config.js';
+import { registerCutRoutes } from '../server/routes/cuts.js';
+import { registerBillingRoutes } from '../server/routes/billing.js';
+import { registerSystemRoutes } from '../server/routes/system.js';
+import { registerEmailRoutes } from '../server/routes/email.js';
 
 const _require = createRequire(import.meta.url);
 const bcrypt = (() => {

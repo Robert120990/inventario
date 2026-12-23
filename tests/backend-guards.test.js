@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import pool, { MIGRATIONS } from '../api/db.js';
+import pool, { MIGRATIONS } from '../server/db.js';
 import app, {
     isAllowedCorsOrigin,
     isValidSettingsLogo,
@@ -12,7 +12,7 @@ import app, {
     maybePruneSyncTables,
     requirePermission
 } from '../api/index.js';
-import { shouldReuseMainPool, getSipeDbPool } from '../api/services/sipeBillingService.js';
+import { shouldReuseMainPool, getSipeDbPool } from '../server/services/sipeBillingService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { generateToken, verifyToken, invalidateAuthCache } from '../api/middleware/auth.js';
-import pool from '../api/db.js';
+import { generateToken, verifyToken, invalidateAuthCache } from '../server/middleware/auth.js';
+import pool from '../server/db.js';
 
 describe('Autenticación y Sesiones (verifyToken / generateToken)', () => {
     it('generateToken genera un token válido verificable', () => {
