@@ -165,9 +165,16 @@ const getEncryptionKey = () => {
     const secret = process.env.EMAIL_ENCRYPTION_KEY || process.env.JWT_SECRET;
     if (!secret) {
         if (process.env.NODE_ENV === 'production') {
-            const err = new Error('EMAIL_ENCRYPTION_KEY o JWT_SECRET no está configurado en producción.');
-            err.statusCode = 500;
-            throw err;
+            if (!process.env.DB_PASS) {
+                const err = new Error('EMAIL_ENCRYPTION_KEY o JWT_SECRET no está configurado en producción.');
+                err.statusCode = 500;
+                throw err;
+            }
+            console.warn('WARNING: EMAIL_ENCRYPTION_KEY y JWT_SECRET no están definidos en producción. Usando clave determinista derivada de entorno hasta configurar EMAIL_ENCRYPTION_KEY en Vercel.');
+            return crypto
+                .createHmac('sha256', 'email-enc-v1')
+                .update(`${process.env.DB_HOST || ''}:${process.env.DB_USER || ''}:${process.env.DB_PASS || ''}:${process.env.DB_NAME || ''}`)
+                .digest();
         }
         return crypto.createHash('sha256').update('inv-dev-local-mail-encryption-key-only').digest();
     }

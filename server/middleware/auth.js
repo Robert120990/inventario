@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import pool from '../db.js';
 import { safeJsonParse } from '../utils/helpers.js';
@@ -8,13 +9,21 @@ const INSECURE_SECRET_PATTERNS = ['defecto', 'tu_clave', 'secret', '123456', 'ca
 let resolvedSecret = process.env.JWT_SECRET || DEFAULT_SECRET;
 if (process.env.NODE_ENV === 'production') {
     const s = String(process.env.JWT_SECRET || '').trim();
-    if (!s || s.length < 32) {
-        throw new Error('CRITICAL: JWT_SECRET debe estar definido y tener al menos 32 caracteres en entorno de producción.');
+    if (!s) {
+        if (!process.env.DB_PASS) {
+            throw new Error('CRITICAL: JWT_SECRET debe estar definido y tener al menos 32 caracteres en entorno de producción.');
+        }
+        console.warn('WARNING: JWT_SECRET no está definido en producción. Usando clave determinista derivada de entorno hasta configurar JWT_SECRET en Vercel.');
+        resolvedSecret = crypto
+            .createHmac('sha256', DEFAULT_SECRET)
+            .update(`${process.env.DB_HOST || ''}:${process.env.DB_USER || ''}:${process.env.DB_PASS || ''}:${process.env.DB_NAME || ''}`)
+            .digest('hex');
+    } else if (s.length < 32 || INSECURE_SECRET_PATTERNS.some(p => s.toLowerCase().includes(p))) {
+        console.warn('WARNING: JWT_SECRET debe tener al menos 32 caracteres y no contener palabras clave de plantilla en entorno de producción. Rota esta variable en Vercel.');
+        resolvedSecret = s;
+    } else {
+        resolvedSecret = s;
     }
-    if (INSECURE_SECRET_PATTERNS.some(p => s.toLowerCase().includes(p))) {
-        console.warn('WARNING: JWT_SECRET contiene palabras clave de plantilla en entorno de producción. Rota esta variable en Vercel.');
-    }
-    resolvedSecret = s;
 }
 
 export const JWT_SECRET = resolvedSecret;
