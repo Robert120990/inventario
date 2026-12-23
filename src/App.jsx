@@ -30,6 +30,7 @@ const ConnectedUsers = lazy(() => import('./components/Security/Sessions/Connect
 const ChangeHistory = lazy(() => import('./components/Security/Changelog/ChangeHistory'));
 const NotificationCenter = lazy(() => import('./components/Security/Notifications/NotificationCenter'));
 const UserManual = lazy(() => import('./components/Security/Manual/UserManual'));
+const EmailClient = lazy(() => import('./components/Email/EmailClient'));
 
 // Cola escalonada de módulos secundarios filtrada por permisos RBAC para disponibilidad offline OnDemand
 const OFFLINE_LAZY_MODULES = [
@@ -39,6 +40,7 @@ const OFFLINE_LAZY_MODULES = [
   { perm: 'summary', load: () => import('./components/Summary/Summary') },
   { perm: 'summary2', load: () => import('./components/Summary/Summary2') },
   { perm: 'insurance', load: () => import('./components/Insurance/InsuranceReport') },
+  { perm: 'email', load: () => import('./components/Email/EmailClient') },
   { perm: 'security-users', load: () => import('./components/Users/UserList') },
   { perm: 'security-access', load: () => import('./components/Security/UserAccess/UserAccess') },
   { perm: 'security-roles', load: () => import('./components/Security/Roles/RoleList') },
@@ -277,6 +279,11 @@ function AppContent() {
       case 'security-manual':
         return canView('security-manual')
           ? <UserManual />
+          : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
+
+      case 'email':
+        return canView('email')
+          ? <EmailClient />
           : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
 
       case 'settings':

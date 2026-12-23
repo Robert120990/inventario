@@ -1,0 +1,175 @@
+import React, { useState, useRef } from 'react';
+import {
+  Paperclip, UploadCloud, Trash2, FileSpreadsheet,
+  FileText, File, Image as ImageIcon
+} from 'lucide-react';
+import { MAX_EMAIL_ATTACHMENTS, MAX_EMAIL_TOTAL_BYTES } from '../../utils/emailHtmlUtils';
+
+const formatFileSize = (bytes) => {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+};
+
+const renderFileIcon = (file) => {
+  const name = String(file?.filename || '').toLowerCase();
+  const type = String(file?.contentType || '').toLowerCase();
+  if (type.startsWith('image/') && file?.contentBase64) {
+    return (
+      <img
+        src={`data:${file.contentType};base64,${file.contentBase64}`}
+        alt={file.filename}
+        className="rich-email-att-thumb"
+      />
+    );
+  }
+  if (type.startsWith('image/')) return <ImageIcon size={16} style={{ color: '#8b5cf6', flexShrink: 0 }} />;
+  if (/\.(xlsx|xls|csv)$/i.test(name)) return <FileSpreadsheet size={16} style={{ color: '#10b981', flexShrink: 0 }} />;
+  if (/\.(pdf|doc|docx|txt)$/i.test(name)) return <FileText size={16} style={{ color: 'var(--color-primary)', flexShrink: 0 }} />;
+  return <File size={16} style={{ color: 'var(--color-text-light)', flexShrink: 0 }} />;
+};
+
+const EmailAttachmentsBox = ({
+  files = [],
+  onAddFiles,
+  onRemoveFile,
+  reservedCount = 0,
+  reservedBytes = 0,
+  inlineImageBytes = 0,
+  label = 'Adjuntar archivos (arrastra, pega o selecciona)'
+}) => {
+  const [isDragging, setIsDragging] = useState(false);
+  const inputRef = useRef(null);
+
+  const attachedBytes = files.reduce((acc, f) => acc + Number(f?.size || 0), 0);
+  const totalBytes = attachedBytes + Number(reservedBytes || 0) + Number(inlineImageBytes || 0);
+  const totalCount = files.length + Number(reservedCount || 0);
+  const pct = Math.min(100, Math.round((totalBytes / MAX_EMAIL_TOTAL_BYTES) * 100));
+  const quotaColor = totalBytes > MAX_EMAIL_TOTAL_BYTES
+    ? 'var(--color-danger)'
+    : (pct >= 80 ? 'var(--color-warning)' : 'var(--color-primary)');
+
+  const handleSelectFiles = (e) => {
+    const picked = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (picked.length > 0 && typeof onAddFiles === 'function') {
+      onAddFiles(picked);
+    }
+  };
+
+  const handleDragOver = (e) => {
+    if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!isDragging) setIsDragging(true);
+    }
+  };
+
+  const handleDragLeave = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e) => {
+    const dropped = Array.from(e.dataTransfer?.files || []);
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    if (dropped.length > 0 && typeof onAddFiles === 'function') {
+      onAddFiles(dropped);
+    }
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+      <div
+        className={`rich-email-dropzone${isDragging ? ' dragging' : ''}`}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        onClick={() => inputRef.current?.click()}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            inputRef.current?.click();
+          }
+        }}
+        aria-label={label}
+      >
+        <input
+          ref={inputRef}
+          type="file"
+          multiple
+          onChange={handleSelectFiles}
+          style={{ display: 'none' }}
+        />
+        <UploadCloud size={18} style={{ color: 'var(--color-primary)', flexShrink: 0 }} />
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--color-text)' }}>
+            {label}
+          </div>
+          <div style={{ fontSize: '0.72rem', color: 'var(--color-text-light)' }}>
+            PDF, Excel, Word, CSV, imágenes, ZIP · Máx. {MAX_EMAIL_ATTACHMENTS} archivos / 10 MB total
+          </div>
+        </div>
+        <span className="btn btn-outline" style={{ fontSize: '0.74rem', padding: '0.28rem 0.65rem', pointerEvents: 'none', whiteSpace: 'nowrap' }}>
+          <Paperclip size={13} /> Explorar
+        </span>
+      </div>
+
+      {/* Resumen de cuota y barra de progreso */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', color: 'var(--color-text-light)', flexWrap: 'wrap', gap: '0.25rem' }}>
+          <span>
+            Archivos: <strong style={{ color: totalCount > MAX_EMAIL_ATTACHMENTS ? 'var(--color-danger)' : 'var(--color-text)' }}>{totalCount} / {MAX_EMAIL_ATTACHMENTS}</strong>
+            {reservedCount > 0 ? ` (${reservedCount} del documento)` : ''}
+          </span>
+          <span>
+            Peso: <strong style={{ color: quotaColor }}>{formatFileSize(totalBytes)} / 10.00 MB</strong>
+            {inlineImageBytes > 0 ? ` (incl. ${formatFileSize(inlineImageBytes)} en imágenes)` : ''}
+          </span>
+        </div>
+        <div style={{ width: '100%', height: '5px', borderRadius: '999px', backgroundColor: 'var(--color-border)', overflow: 'hidden' }}>
+          <div
+            style={{
+              width: `${pct}%`,
+              height: '100%',
+              backgroundColor: quotaColor,
+              transition: 'width 0.2s ease'
+            }}
+          />
+        </div>
+      </div>
+
+      {/* Lista de archivos adjuntos */}
+      {files.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+          {files.map((f, idx) => (
+            <div key={`${f.filename}-${idx}`} className="rich-email-att-item">
+              {renderFileIcon(f)}
+              <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {f.filename}{' '}
+                <span style={{ color: 'var(--color-text-light)' }}>({formatFileSize(f.size)})</span>
+              </span>
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => onRemoveFile?.(idx)}
+                aria-label={`Quitar ${f.filename}`}
+                style={{ padding: '0.2rem 0.42rem', minHeight: '28px', flexShrink: 0 }}
+              >
+                <Trash2 size={13} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default EmailAttachmentsBox;

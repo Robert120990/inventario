@@ -2008,3 +2008,201 @@ input.custom-date-input[type="date"]::-webkit-clear-button {
     max-width: 155px;
   }
 }
+
+/* =========================================================================
+   EDITOR ENRIQUECIDO DE CORREO (IMAP / SMTP) Y ADJUNTOS DRAG & DROP
+   ========================================================================= */
+.rich-email-editor {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background-color: var(--color-card);
+  overflow: hidden;
+  width: 100%;
+  min-width: 0;
+}
+
+.rich-email-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.4rem 0.5rem;
+  background-color: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.rich-email-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.rich-email-tool-btn:hover,
+.rich-email-tool-btn.active {
+  background-color: var(--color-card);
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.rich-email-toolbar-sep {
+  width: 1px;
+  height: 18px;
+  background-color: var(--color-border);
+  margin: 0 0.15rem;
+}
+
+.rich-email-doc-table-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-left: auto;
+  padding: 0.25rem 0.6rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+  border-radius: 6px;
+  border: 1px solid var(--color-primary);
+  background-color: rgba(0, 103, 192, 0.1);
+  color: var(--color-primary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.rich-email-doc-table-btn:hover {
+  background-color: var(--color-primary);
+  color: var(--color-on-primary, #ffffff);
+}
+
+.rich-email-popover {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.5rem 0.65rem;
+  background-color: var(--color-bg);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.rich-email-color-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid var(--color-card);
+  box-shadow: 0 0 0 1px var(--color-border);
+  cursor: pointer;
+  padding: 0;
+}
+
+.rich-email-content {
+  padding: 0.75rem 0.85rem;
+  outline: none;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: var(--color-text);
+  overflow-x: auto;
+  overflow-y: auto;
+  max-height: 360px;
+  word-break: break-word;
+}
+
+.rich-email-content.dragging {
+  outline: 2px dashed var(--color-primary);
+  outline-offset: -4px;
+  background-color: rgba(0, 103, 192, 0.05);
+}
+
+.rich-email-content:empty::before {
+  content: attr(data-placeholder);
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+
+.rich-email-content table {
+  border-collapse: collapse;
+  width: auto;
+  max-width: 100%;
+  margin: 0.5rem 0;
+  font-size: 0.82rem;
+  background-color: #ffffff;
+  color: #1e293b;
+}
+
+.rich-email-content th,
+.rich-email-content td {
+  border: 1px solid #cbd5e1;
+  padding: 0.35rem 0.55rem;
+  color: #1e293b;
+}
+
+.rich-email-content th {
+  background-color: #f1f5f9;
+  color: #0f172a;
+  font-weight: 700;
+}
+
+.rich-email-content img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+}
+
+.rich-email-hint {
+  padding: 0.32rem 0.65rem;
+  font-size: 0.71rem;
+  color: var(--color-text-muted);
+  background-color: var(--color-surface);
+  border-top: 1px solid var(--color-border);
+}
+
+.rich-email-dropzone {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding: 0.65rem 0.85rem;
+  border: 1.5px dashed var(--color-border);
+  border-radius: var(--radius);
+  background-color: var(--color-surface);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.rich-email-dropzone:hover,
+.rich-email-dropzone.dragging {
+  border-color: var(--color-primary);
+  background-color: rgba(0, 103, 192, 0.06);
+}
+
+.rich-email-att-item {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.38rem 0.6rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--color-border);
+  background-color: var(--color-card);
+  font-size: 0.78rem;
+}
+
+.rich-email-att-thumb {
+  width: 32px;
+  height: 32px;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid var(--color-border);
+  flex-shrink: 0;
+}
+
+@media (max-width: 768px) {
+  .rich-email-doc-table-btn {
+    margin-left: 0;
+  }
+}

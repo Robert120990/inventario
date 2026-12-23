@@ -5,12 +5,14 @@ import {
   Plus, Download, Search, FileSpreadsheet,
   ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
   ArrowDownCircle, ArrowUpCircle, Eye, Printer, FileOutput, FileText,
-  Edit3, Trash2, ChevronDown, Package, User
+  Edit3, Trash2, ChevronDown, Package, User, Mail
 } from 'lucide-react';
 import MovementForm from './MovementForm';
 import { formatDate, formatTimeShort, findProductForMovementItem } from '../../utils/formatUtils';
 import { toast } from 'react-hot-toast';
 import { confirmAction } from '../Common/ConfirmDialog';
+import SendDocumentEmailModal from '../Email/SendDocumentEmailModal';
+import { buildSummaryTableHtml } from '../../utils/emailHtmlUtils';
 
 const MovementDetailModal = React.lazy(() => import('./MovementDetailModal'));
 
@@ -30,6 +32,7 @@ const MovementList = () => {
   const [isAdding, setIsAdding] = useState(false);
   const [editingMovement, setEditingMovement] = useState(null);
   const [viewingMovement, setViewingMovement] = useState(null);
+  const [emailModalOpen, setEmailModalOpen] = useState(false);
   const [noteMenu, setNoteMenu] = useState(null); // { mov, top, left }
   const menuRef = useRef(null);
   const notePrinterModRef = useRef(null);
@@ -435,6 +438,110 @@ const MovementList = () => {
         ? 'pending'
         : 'synced';
 
+  const emailAttachmentOptions = useMemo(() => ([
+    {
+      id: 'xlsx',
+      label: 'Excel (.xlsx)',
+      defaultChecked: true,
+      generator: async () => {
+        const { exportMovimientos } = await import('../../utils/exportManager');
+        return exportMovimientos({ movements: sortedMovements, products, format: 'xlsx', returnFile: true });
+      }
+    },
+    {
+      id: 'pdf',
+      label: 'Reporte PDF (.pdf)',
+      defaultChecked: true,
+      generator: async () => {
+        const { downloadMovementsListPdf } = await getNotePrinterModule();
+        return downloadMovementsListPdf({
+          movements: sortedMovements,
+          products,
+          settings,
+          contractRates,
+          typeFilter,
+          returnFile: true
+        });
+      }
+    },
+    {
+      id: 'word',
+      label: 'Word (.doc)',
+      defaultChecked: false,
+      generator: async () => {
+        const { downloadMovementsListWord } = await getNotePrinterModule();
+        return downloadMovementsListWord({
+          movements: sortedMovements,
+          products,
+          settings,
+          contractRates,
+          typeFilter,
+          returnFile: true
+        });
+      }
+    },
+    {
+      id: 'csv',
+      label: 'CSV (.csv)',
+      defaultChecked: false,
+      generator: async () => {
+        const { exportMovimientos } = await import('../../utils/exportManager');
+        return exportMovimientos({ movements: sortedMovements, products, format: 'csv', returnFile: true });
+      }
+    }
+  ]), [sortedMovements, products, settings, contractRates, typeFilter]);
+
+  const emailDocumentTableHtml = useMemo(() => {
+    const sample = sortedMovements.slice(0, 25);
+    const totalUnits = sortedMovements.reduce(
+      (acc, m) => acc + (m.items || []).reduce((s, it) => s + Number(it.qtyUnits || 0), 0),
+      0
+    );
+    const totalPounds = sortedMovements.reduce(
+      (acc, m) => acc + (m.items || []).reduce((s, it) => s + Number(it.qtyPounds || 0), 0),
+      0
+    );
+    const totalBaskets = sortedMovements.reduce(
+      (acc, m) => acc + (m.items || []).reduce((s, it) => s + Number(it.qtyBaskets || 0), 0),
+      0
+    );
+    const rows = sample.map((m) => {
+      const units = (m.items || []).reduce((s, it) => s + Number(it.qtyUnits || 0), 0);
+      const lbs = (m.items || []).reduce((s, it) => s + Number(it.qtyPounds || 0), 0);
+      const cst = (m.items || []).reduce((s, it) => s + Number(it.qtyBaskets || 0), 0);
+      return [
+        formatDate(m.date),
+        m.type === 'in' ? 'Entrada' : 'Salida',
+        `${m.refType || ''} #${m.refNumber || ''}`.trim(),
+        units.toLocaleString('en-US'),
+        lbs.toLocaleString('en-US', { maximumFractionDigits: 2 }),
+        cst.toLocaleString('en-US')
+      ];
+    });
+    const extraCount = sortedMovements.length - sample.length;
+    return buildSummaryTableHtml({
+      title: `Resumen de Movimientos (${sortedMovements.length} registro${sortedMovements.length === 1 ? '' : 's'})`,
+      subtitle: extraCount > 0 ? `Mostrando los 25 más recientes (${extraCount} adicional(es) en los archivos adjuntos).` : '',
+      columns: [
+        { label: 'Fecha', align: 'left' },
+        { label: 'Tipo', align: 'center' },
+        { label: 'Referencia', align: 'left' },
+        { label: 'Unid.', align: 'right' },
+        { label: 'Libras', align: 'right' },
+        { label: 'Cestas', align: 'right' }
+      ],
+      rows,
+      footerRows: [[
+        'TOTAL FILTRADO',
+        '',
+        `${sortedMovements.length} mov.`,
+        totalUnits.toLocaleString('en-US'),
+        totalPounds.toLocaleString('en-US', { maximumFractionDigits: 2 }),
+        totalBaskets.toLocaleString('en-US')
+      ]]
+    });
+  }, [sortedMovements]);
+
   if (isAdding) {
     return <MovementForm onCancel={() => { setIsAdding(false); setEditingMovement(null); }} initialData={editingMovement} />;
   }
@@ -487,6 +594,15 @@ const MovementList = () => {
                 title="Descargar movimientos filtrados en Word (.doc)"
               >
                 <FileText size={15} style={{ color: '#3b82f6' }} /> Word
+              </button>
+              <button
+                type="button"
+                className="mov-export-btn"
+                onClick={() => setEmailModalOpen(true)}
+                disabled={sortedMovements.length === 0}
+                title="Enviar listado de movimientos por correo electrónico (SMTP)"
+              >
+                <Mail size={15} style={{ color: 'var(--color-primary)' }} /> Correo
               </button>
             </div>
           )}
@@ -1115,6 +1231,17 @@ const MovementList = () => {
           />
         </React.Suspense>
       )}
+
+      <SendDocumentEmailModal
+        isOpen={emailModalOpen}
+        onClose={() => setEmailModalOpen(false)}
+        title="Enviar Listado de Movimientos por Correo"
+        entityType="movements_list"
+        defaultSubject={`Reporte de Movimientos (${sortedMovements.length} registro${sortedMovements.length === 1 ? '' : 's'})`}
+        defaultBody={`Estimados,\n\nSe adjunta el reporte de movimientos filtrados (${sortedMovements.length} registro${sortedMovements.length === 1 ? '' : 's'}).${startDateFilter || endDateFilter ? `\nRango de fechas: ${startDateFilter ? formatDate(startDateFilter) : 'Inicio'} al ${endDateFilter ? formatDate(endDateFilter) : 'Actual'}.` : ''}\n\nSaludos cordiales.`}
+        attachmentOptions={emailAttachmentOptions}
+        documentTableHtml={emailDocumentTableHtml}
+      />
     </div>
   );
 };

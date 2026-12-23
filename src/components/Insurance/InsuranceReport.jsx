@@ -1,16 +1,18 @@
 import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { 
   Download, FileOutput, ShieldCheck, FileSpreadsheet, Snowflake, 
-  Lock, Unlock, History, RotateCcw, RefreshCw, Check, Trash2, Search, X, CheckCircle2, AlertCircle, Receipt
+  Lock, Unlock, History, RotateCcw, RefreshCw, Check, Trash2, Search, X, CheckCircle2, AlertCircle, Receipt, Mail
 } from 'lucide-react';
 import { useInventory } from '../../context/InventoryContext';
-import { exportCorteSeguro } from '../../utils/exportManager';
+import { exportCorteSeguro, exportCorteSeguroPDF } from '../../utils/exportManager';
 import { formatCurrency, formatDate, formatPrice } from '../../utils/formatUtils';
 import { CONTRACT_INFO } from '../../utils/contractRates';
 import { toast } from 'react-hot-toast';
 import { DatePicker, getLocalDateStr } from '../Common/DatePicker';
 import { normalizeDateOnly, addDaysToDateStr } from '../../utils/dailyCutDateUtils';
 import SipeBillingModal from '../Billing/SipeBillingModal';
+import SendDocumentEmailModal from '../Email/SendDocumentEmailModal';
+import { buildSummaryTableHtml } from '../../utils/emailHtmlUtils';
 import { confirmAction } from '../Common/ConfirmDialog';
 
 const InsuranceReport = () => {
@@ -58,6 +60,7 @@ const InsuranceReport = () => {
 
   // Estados de Modales e Historial
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
+  const [emailModalOpen, setEmailModalOpen] = useState(false);
   const [cutsList, setCutsList] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [historySearch, setHistorySearch] = useState('');
@@ -800,113 +803,134 @@ const InsuranceReport = () => {
 
   const handleExportPdf = async () => {
     try {
-      const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
-        import('jspdf'),
-        import('jspdf-autotable')
-      ]);
-      const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'letter' });
-      const reportDate = formatDate(cutoffDate);
-
-      doc.setFontSize(10);
-      doc.text(`San Martín, ${reportDate}`, 14, 14);
-    doc.setFont(undefined, 'bold');
-    doc.text('Señores', 14, 22);
-    doc.text(customerName || 'Cliente', 14, 28);
-    doc.setFont(undefined, 'normal');
-    doc.text('Presente', 14, 34);
-    doc.text(
-      `Estimados, a continuación presentamos el cierre de inventario para el seguro de ${periodLabel}, ${warehouseName}.`,
-      14,
-      43
-    );
-
-    autoTable(doc, {
-      startY: 49,
-      head: [[
-        'Código',
-        'Material',
-        'Unidades',
-        'Total LB',
-        'Total Cesta',
-        'Valor por LB $',
-        'Valor por Cestas $',
-        'Total $',
-        `${premiumRate}%`
-      ]],
-      body: reportRows.map(row => [
-        row.code,
-        row.material,
-        row.units.toLocaleString('en-US'),
-        row.pounds.toLocaleString('en-US', { maximumFractionDigits: 2 }),
-        row.baskets.toLocaleString('en-US', { maximumFractionDigits: 2 }),
-        row.poundRate == null ? '' : `$${formatPrice(row.poundRate)}`,
-        row.basketRate == null ? '' : `$${formatPrice(row.basketRate)}`,
-        `$${formatCurrency(row.insuredValue)}`,
-        `$${formatCurrency(row.premium)}`
-      ]),
-      foot: [[
-        '',
-        'TOTAL',
-        '',
-        totalPounds.toLocaleString('en-US', { maximumFractionDigits: 2 }),
-        totalBaskets.toLocaleString('en-US', { maximumFractionDigits: 2 }),
-        '',
-        '',
-        `$${formatCurrency(totalInsuredValue)}`,
-        `$${formatCurrency(totalPremium)}`
-      ]],
-      styles: { fontSize: 6.5, cellPadding: 1.5 },
-      headStyles: { fillColor: [30, 64, 175], textColor: 255, fontStyle: 'bold' },
-      footStyles: { fillColor: [226, 232, 240], textColor: [15, 23, 42], fontStyle: 'bold' },
-      columnStyles: {
-        0: { cellWidth: 20 },
-        1: { cellWidth: 58 },
-        2: { halign: 'right' },
-        3: { halign: 'right' },
-        4: { halign: 'right' },
-        5: { halign: 'right' },
-        6: { halign: 'right' },
-        7: { halign: 'right' },
-        8: { halign: 'right' }
-      },
-      margin: { left: 10, right: 10 }
-    });
-
-    let finalY = doc.lastAutoTable.finalY + 9;
-    if (finalY > 175) {
-      doc.addPage();
-      finalY = 20;
-    }
-
-    doc.setFontSize(10);
-    doc.setFont(undefined, 'normal');
-    doc.text(
-      `Prima Neta (antes de IVA): $ ${formatCurrency(totalPremium)}`,
-      14,
-      finalY
-    );
-    doc.text(
-      `IVA (${ivaPercent}%): $ ${formatCurrency(totalIva)}`,
-      14,
-      finalY + 6
-    );
-    doc.setFontSize(11);
-    doc.setFont(undefined, 'bold');
-    doc.text(
-      `Total a facturar con IVA: $ ${formatCurrency(totalWithIva)}`,
-      14,
-      finalY + 13
-    );
-    doc.setFont(undefined, 'normal');
-    doc.text('Atentamente,', 14, finalY + 25);
-    doc.text('Ing. Raúl Sosa', 14, finalY + 32);
-
-    doc.save(`corte_seguro_${cutoffDate}.pdf`);
+      await exportCorteSeguroPDF({
+        customerName,
+        warehouseName,
+        cutoffDate,
+        periodLabel,
+        premiumRate,
+        reportRows,
+        totalPounds,
+        totalBaskets,
+        totalInsuredValue,
+        totalPremium,
+        totalIva,
+        totalWithIva,
+        ivaRate,
+        returnFile: false
+      });
+      toast.success('Corte de seguro descargado en PDF');
     } catch (err) {
       console.error('Error al generar PDF:', err);
       toast.error('Error al generar PDF: ' + err.message);
     }
   };
+
+  const emailAttachmentOptions = useMemo(() => {
+    const sharedExcelParams = {
+      customerName,
+      warehouseName,
+      cutoffDate,
+      premiumRate,
+      reportRows,
+      totals: {
+        totalPounds,
+        totalBaskets,
+        totalInsuredValue,
+        totalPremium,
+        totalIva,
+        totalWithIva
+      }
+    };
+    const sharedPdfParams = {
+      customerName,
+      warehouseName,
+      cutoffDate,
+      periodLabel,
+      premiumRate,
+      reportRows,
+      totalPounds,
+      totalBaskets,
+      totalInsuredValue,
+      totalPremium,
+      totalIva,
+      totalWithIva,
+      ivaRate
+    };
+    return [
+      {
+        id: 'pdf',
+        label: 'Reporte PDF (.pdf)',
+        defaultChecked: true,
+        generator: () => exportCorteSeguroPDF({ ...sharedPdfParams, returnFile: true })
+      },
+      {
+        id: 'xlsx',
+        label: 'Excel (.xlsx)',
+        defaultChecked: true,
+        generator: () => exportCorteSeguro({ ...sharedExcelParams, format: 'xlsx', returnFile: true })
+      },
+      {
+        id: 'csv',
+        label: 'CSV (.csv)',
+        defaultChecked: false,
+        generator: () => exportCorteSeguro({ ...sharedExcelParams, format: 'csv', returnFile: true })
+      }
+    ];
+  }, [
+    customerName,
+    warehouseName,
+    cutoffDate,
+    periodLabel,
+    premiumRate,
+    reportRows,
+    totalPounds,
+    totalBaskets,
+    totalInsuredValue,
+    totalPremium,
+    totalIva,
+    totalWithIva,
+    ivaRate
+  ]);
+
+  const emailSubject = activeCut?.title
+    ? `Corte de Seguro: ${activeCut.title} (${formatDate(cutoffDate)})`
+    : `Corte de Seguro ${periodLabel} - ${warehouseName}`;
+
+  const emailBody = `Estimados,\n\nSe adjunta el cierre de inventario para póliza de seguro correspondiente a ${periodLabel} (${warehouseName}), cliente ${customerName}.\n\nResumen:\n- Valor asegurado: $${formatCurrency(totalInsuredValue)}\n- Prima (${premiumRate}%): $${formatCurrency(totalPremium)}\n- IVA (${ivaPercent}%): $${formatCurrency(totalIva)}\n- Total con IVA: $${formatCurrency(totalWithIva)}\n\nSaludos cordiales.`;
+
+  const emailDocumentTableHtml = useMemo(() => buildSummaryTableHtml({
+    title: activeCut?.title ? `Corte de Seguro: ${activeCut.title}` : `Resumen Corte de Seguro — ${periodLabel}`,
+    subtitle: `${customerName} · ${warehouseName} · Corte al ${formatDate(cutoffDate)}`,
+    columns: [
+      { label: 'Concepto', align: 'left' },
+      { label: 'Valor', align: 'right' }
+    ],
+    rows: [
+      ['Total Libras', totalPounds.toLocaleString('en-US', { maximumFractionDigits: 2 })],
+      ['Total Cestas', totalBaskets.toLocaleString('en-US', { maximumFractionDigits: 2 })],
+      ['Productos incluidos', String(reportRows.length)],
+      ['Valor Asegurado', `$${formatCurrency(totalInsuredValue)}`],
+      [`Prima Neta (${premiumRate}%)`, `$${formatCurrency(totalPremium)}`],
+      [`IVA (${ivaPercent}%)`, `$${formatCurrency(totalIva)}`]
+    ],
+    footerRows: [['TOTAL A FACTURAR CON IVA', `$${formatCurrency(totalWithIva)}`]]
+  }), [
+    activeCut?.title,
+    periodLabel,
+    customerName,
+    warehouseName,
+    cutoffDate,
+    totalPounds,
+    totalBaskets,
+    reportRows.length,
+    totalInsuredValue,
+    premiumRate,
+    totalPremium,
+    ivaPercent,
+    totalIva,
+    totalWithIva
+  ]);
 
   const filteredCuts = cutsList.filter(c => {
     const q = historySearch.toLowerCase();
@@ -1002,6 +1026,14 @@ const InsuranceReport = () => {
               </button>
               <button className="btn btn-outline" onClick={handleExportPdf} title="Descargar reporte en PDF">
                 <FileOutput size={16} /> PDF
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setEmailModalOpen(true)}
+                title="Enviar corte de seguro por correo electrónico (SMTP)"
+              >
+                <Mail size={16} /> Enviar Correo
               </button>
             </div>
           )}
@@ -1775,6 +1807,18 @@ const InsuranceReport = () => {
             if (Array.isArray(cuts)) setCutsList(cuts);
           });
         }}
+      />
+
+      <SendDocumentEmailModal
+        isOpen={emailModalOpen}
+        onClose={() => setEmailModalOpen(false)}
+        title="Enviar Corte de Seguro por Correo"
+        entityType="insurance_cut"
+        entityId={activeCut?.id || null}
+        defaultSubject={emailSubject}
+        defaultBody={emailBody}
+        attachmentOptions={emailAttachmentOptions}
+        documentTableHtml={emailDocumentTableHtml}
       />
     </div>
   );

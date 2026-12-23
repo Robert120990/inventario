@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import {
   LayoutDashboard, Package, ArrowRightLeft, Settings, LogOut, FileText,
   Menu, ChevronLeft, ChevronDown, ChevronUp, Users, UserCircle, ShieldCheck,
-  ClipboardCheck, Shield, GitBranch, History, Bell, BookOpen, UserCheck, Sparkles, X
+  ClipboardCheck, Shield, GitBranch, History, Bell, BookOpen, UserCheck, Sparkles, X, Mail
 } from 'lucide-react';
 import { useInventory } from '../context/InventoryContext';
 import { ThemeToggle } from './Theme/ThemeToggle';
@@ -187,6 +187,17 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
           >
             <History size={18} />
             {!isCollapsed && <span>Historial de Cortes</span>}
+          </button>
+        )}
+
+        {canView('email') && (
+          <button
+            className={`nav-link ${currentView === 'email' ? 'active' : ''}`}
+            onClick={() => setCurrentView('email')}
+            title={isCollapsed ? "Correo Corporativo" : ""}
+          >
+            <Mail size={18} />
+            {!isCollapsed && <span>Correo Corporativo</span>}
           </button>
         )}
 

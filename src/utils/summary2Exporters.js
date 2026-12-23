@@ -177,16 +177,36 @@ export const buildSummary2WordHtml = ({
   return html;
 };
 
+const uint8ToBase64 = (bytes) => {
+  const chunkSize = 8192;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+};
+
 /**
- * Descarga el reporte Summary2 en formato Word (.doc).
+ * Descarga o retorna en memoria el reporte Summary2 en formato Word (.doc).
  */
 export const exportSummary2Word = (params) => {
   const html = buildSummary2WordHtml(params);
+  const filename = `Resumen_${formatDate(params.startDate).replace(/\//g, '-')}_al_${formatDate(params.endDate).replace(/\//g, '-')}.doc`;
+  if (params?.returnFile === true) {
+    const bytes = new TextEncoder().encode('\ufeff' + html);
+    return {
+      filename,
+      contentType: 'application/msword',
+      contentBase64: uint8ToBase64(bytes),
+      size: bytes.byteLength
+    };
+  }
   const blob = new Blob(['\ufeff', html], { type: 'application/msword' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `Resumen_${formatDate(params.startDate).replace(/\//g, '-')}_al_${formatDate(params.endDate).replace(/\//g, '-')}.doc`;
+  link.download = filename;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
@@ -194,7 +214,7 @@ export const exportSummary2Word = (params) => {
 };
 
 /**
- * Genera y descarga el reporte Summary2 en formato PDF.
+ * Genera y descarga (o retorna en memoria) el reporte Summary2 en formato PDF.
  */
 export const exportSummary2PDF = async ({
   clientName = CONTRACT_INFO.clientName,
@@ -213,7 +233,8 @@ export const exportSummary2PDF = async ({
   totalServiciosQty = 0,
   reportSubtotal = 0,
   reportIva = 0,
-  reportGrandTotal = 0
+  reportGrandTotal = 0,
+  returnFile = false
 } = {}) => {
   const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
     import('jspdf'),
@@ -374,5 +395,15 @@ export const exportSummary2PDF = async ({
   doc.setFont(undefined, 'bold');
   doc.text(`TOTAL GENERAL: $${formatCurrency(reportGrandTotal)}`, 130, currentY);
 
-  doc.save(`Cuadro_cliente_cuarto_frio_${startDate}_al_${endDate}.pdf`);
+  const filename = `Cuadro_cliente_cuarto_frio_${startDate}_al_${endDate}.pdf`;
+  if (returnFile) {
+    const bytes = new Uint8Array(doc.output('arraybuffer'));
+    return {
+      filename,
+      contentType: 'application/pdf',
+      contentBase64: uint8ToBase64(bytes),
+      size: bytes.byteLength
+    };
+  }
+  doc.save(filename);
 };

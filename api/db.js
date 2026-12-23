@@ -258,6 +258,7 @@ export const MIGRATIONS = [
                     insurance: { view: true, create: true, edit: true, delete: true, export: true },
                     summary: { view: true, export: true },
                     summary2: { view: true, create: true, edit: true, delete: true, export: true },
+                    email: { view: true, create: true, edit: true, delete: true },
                     security: { view: true, create: true, edit: true, delete: true },
                     'security-users': { view: true, create: true, edit: true, delete: true, export: true },
                     'security-access': { view: true, edit: true },
@@ -278,6 +279,7 @@ export const MIGRATIONS = [
                     insurance: { view: true, edit: true, delete: false, export: true },
                     summary: { view: true, export: true },
                     summary2: { view: true, edit: true, delete: false, export: true },
+                    email: { view: true, create: true, edit: true, delete: true },
                     security: { view: false, create: false, edit: false, delete: false },
                     settings: { view: false, edit: false }
                 });
@@ -290,6 +292,7 @@ export const MIGRATIONS = [
                     insurance: { view: false, export: false },
                     summary: { view: false, export: false },
                     summary2: { view: false, export: false },
+                    email: { view: true, create: true, edit: true, delete: false },
                     security: { view: false, create: false, edit: false, delete: false },
                     settings: { view: false, edit: false }
                 });
@@ -411,6 +414,83 @@ export const MIGRATIONS = [
             await addColIfMissing('versions', 'date DATE NULL AFTER version', 'date');
             await addColIfMissing('versions', 'changes LONGTEXT NULL AFTER description', 'changes');
             await addColIfMissing('versions', "author VARCHAR(50) DEFAULT 'Sistema' AFTER changes", 'author');
+        }
+    },
+    {
+        version: '008_email_imap_smtp_module',
+        description: 'Tablas y permisos para el módulo de Correo Corporativo IMAP/SMTP y envío de cortes/movimientos',
+        run: async (connection) => {
+            const addColIfMissing = async (table, colDef, colName) => {
+                const [cols] = await connection.query(`SHOW COLUMNS FROM ${table} LIKE ?`, [colName]);
+                if (cols.length === 0) {
+                    await connection.query(`ALTER TABLE ${table} ADD COLUMN ${colDef}`);
+                }
+            };
+
+            await connection.query(`
+                CREATE TABLE IF NOT EXISTS user_email_accounts (
+                    id VARCHAR(36) PRIMARY KEY,
+                    userId INT NOT NULL,
+                    email VARCHAR(150) NOT NULL,
+                    password TEXT NOT NULL,
+                    imap_host VARCHAR(150) DEFAULT 'box5644.bluehost.com',
+                    imap_port INT DEFAULT 993,
+                    imap_secure TINYINT(1) DEFAULT 1,
+                    smtp_host VARCHAR(150) DEFAULT 'box5644.bluehost.com',
+                    smtp_port INT DEFAULT 465,
+                    smtp_secure TINYINT(1) DEFAULT 1,
+                    created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                    INDEX idx_userId (userId)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+            `);
+
+            await addColIfMissing('user_email_accounts', 'display_name VARCHAR(150) NULL AFTER email', 'display_name');
+            await addColIfMissing('user_email_accounts', 'default_to VARCHAR(500) NULL AFTER smtp_secure', 'default_to');
+            await addColIfMissing('user_email_accounts', 'default_cc VARCHAR(500) NULL AFTER default_to', 'default_cc');
+            await addColIfMissing('user_email_accounts', 'signature TEXT NULL AFTER default_cc', 'signature');
+
+            await connection.query(`
+                CREATE TABLE IF NOT EXISTS email_send_history (
+                    id VARCHAR(36) PRIMARY KEY,
+                    userId INT NOT NULL,
+                    username VARCHAR(100) NULL,
+                    from_email VARCHAR(150) NOT NULL,
+                    to_emails TEXT NOT NULL,
+                    cc_emails TEXT NULL,
+                    subject VARCHAR(255) NOT NULL,
+                    entity_type VARCHAR(50) NULL,
+                    entity_id VARCHAR(64) NULL,
+                    attachments_meta LONGTEXT NULL,
+                    message_id VARCHAR(255) NULL,
+                    status VARCHAR(30) DEFAULT 'SENT',
+                    error_message TEXT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    INDEX idx_email_history_user (userId, created_at),
+                    INDEX idx_email_history_entity (entity_type, entity_id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+            `);
+
+            const [roles] = await connection.query(
+                "SELECT id, name, permissions FROM roles WHERE name IN ('Administrador', 'Supervisor', 'Almacenista')"
+            );
+            for (const role of roles) {
+                try {
+                    const perms = role.permissions ? JSON.parse(role.permissions) : {};
+                    if (perms.email === undefined) {
+                        const isWarehouse = role.name === 'Almacenista';
+                        perms.email = {
+                            view: true,
+                            create: true,
+                            edit: true,
+                            delete: !isWarehouse
+                        };
+                        await connection.query('UPDATE roles SET permissions = ? WHERE id = ?', [JSON.stringify(perms), role.id]);
+                    }
+                } catch {
+                    // Ignorar si permissions no es JSON válido
+                }
+            }
         }
     }
 ];

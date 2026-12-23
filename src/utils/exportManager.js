@@ -1,5 +1,29 @@
-import { formatDate, formatPrice, toLocalDateISO } from './formatUtils.js';
+import { formatDate, formatPrice, formatCurrency, toLocalDateISO } from './formatUtils.js';
 import { CONTRACT_INFO, resolveServiceDetails } from './contractRates.js';
+
+/**
+ * Convierte un Uint8Array a Base64 por bloques para evitar stack overflow en archivos grandes.
+ */
+export const uint8ArrayToBase64 = (bytes) => {
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const chunkSize = 8192;
+  let binary = '';
+  for (let i = 0; i < arr.length; i += chunkSize) {
+    binary += String.fromCharCode(...arr.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+};
+
+export const stringUtf8ToBase64 = (str) => {
+  const bytes = new TextEncoder().encode(String(str ?? ''));
+  return { contentBase64: uint8ArrayToBase64(bytes), size: bytes.byteLength };
+};
+
+export const blobToBase64 = async (blob) => {
+  const buffer = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  return { contentBase64: uint8ArrayToBase64(bytes), size: bytes.byteLength };
+};
 
 /**
  * Prevención de inyección de fórmulas en hojas de cálculo (CSV/Excel Formula Injection - CWE-1236)
@@ -201,14 +225,23 @@ const downloadFile = (blob, filename) => {
 };
 
 /**
- * Exporta un libro XLSX nativo de Microsoft Excel con estilos
+ * Exporta (o retorna en memoria para adjuntar por correo) un libro XLSX nativo de Microsoft Excel con estilos
  */
-export const downloadXLSX = async (workbook, filename) => {
+export const downloadXLSX = async (workbook, filename, { returnFile = false } = {}) => {
   try {
     const XLSX = await getXLSX();
     const wbout = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
-    const blob = new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     const safeFilename = filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`;
+    if (returnFile) {
+      const bytes = wbout instanceof Uint8Array ? wbout : new Uint8Array(wbout);
+      return {
+        filename: safeFilename,
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        contentBase64: uint8ArrayToBase64(bytes),
+        size: bytes.byteLength
+      };
+    }
+    const blob = new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     downloadFile(blob, safeFilename);
   } catch (err) {
     console.error('Error en downloadXLSX:', err);
@@ -217,13 +250,22 @@ export const downloadXLSX = async (workbook, filename) => {
 };
 
 /**
- * Convierte un arreglo de filas de texto a CSV con BOM UTF-8 y descarga
+ * Convierte un arreglo de filas de texto a CSV con BOM UTF-8 y descarga (o retorna en memoria)
  */
-export const downloadCSV = (csvRows, filename) => {
+export const downloadCSV = (csvRows, filename, { returnFile = false } = {}) => {
   try {
     const csvContent = '\uFEFF' + csvRows.join('\r\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const safeFilename = filename.endsWith('.csv') ? filename : `${filename}.csv`;
+    if (returnFile) {
+      const { contentBase64, size } = stringUtf8ToBase64(csvContent);
+      return {
+        filename: safeFilename,
+        contentType: 'text/csv;charset=utf-8',
+        contentBase64,
+        size
+      };
+    }
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     downloadFile(blob, safeFilename);
   } catch (err) {
     console.error('Error en downloadCSV:', err);
@@ -256,7 +298,8 @@ export const exportCuadroClienteCuartoFrio = async ({
   preparadosRows = [],
   extraServices = [],
   totals = {},
-  format = 'xlsx' // 'xlsx' | 'csv'
+  format = 'xlsx', // 'xlsx' | 'csv'
+  returnFile = false
 }) => {
   const safeStart = startDate ? String(startDate) : toLocalDateISO();
   const safeEnd = endDate ? String(endDate) : toLocalDateISO();
@@ -669,7 +712,7 @@ export const exportCuadroClienteCuartoFrio = async ({
     const wb = XLSX.utils.book_new();
     const sheetName = (safeStart.length >= 5 && safeEnd.length >= 5 ? `${safeStart.slice(5)}_al_${safeEnd.slice(5)}` : 'Cuadro_Cliente').substring(0, 31);
     XLSX.utils.book_append_sheet(wb, ws, sheetName);
-    await downloadXLSX(wb, `Cuadro_cliente_cuarto_frio_${safeStart}_al_${safeEnd}.xlsx`);
+    return await downloadXLSX(wb, `Cuadro_cliente_cuarto_frio_${safeStart}_al_${safeEnd}.xlsx`, { returnFile });
   } else {
     // Exportación a CSV formateado
     const lines = [];
@@ -740,7 +783,7 @@ export const exportCuadroClienteCuartoFrio = async ({
     lines.push(['', `IVA ${ivaPercent}%`, '', '', Number(iva).toFixed(2)].map(escapeCsvCell).join(','));
     lines.push(['', 'TOTAL GENERAL', '', '', Number(totalGeneral).toFixed(2)].map(escapeCsvCell).join(','));
 
-    downloadCSV(lines, `Cuadro_cliente_cuarto_frio_${safeStart}_al_${safeEnd}.csv`);
+    return downloadCSV(lines, `Cuadro_cliente_cuarto_frio_${safeStart}_al_${safeEnd}.csv`, { returnFile });
   }
 };
 
@@ -755,7 +798,8 @@ export const exportResumenCompleto = async ({
   summaryData = [],
   extraServices = [],
   totals = {},
-  format = 'xlsx'
+  format = 'xlsx',
+  returnFile = false
 }) => {
   const safeStart = startDate ? String(startDate) : toLocalDateISO();
   const safeEnd = endDate ? String(endDate) : toLocalDateISO();
@@ -1069,7 +1113,7 @@ export const exportResumenCompleto = async ({
     const ws = builder.build(totalCols);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Resumen_Actividad');
-    await downloadXLSX(wb, `resumen_actividad_${safeStart}_al_${safeEnd}.xlsx`);
+    return await downloadXLSX(wb, `resumen_actividad_${safeStart}_al_${safeEnd}.xlsx`, { returnFile });
   } else {
     const lines = [];
     lines.push(escapeCsvCell(title));
@@ -1117,7 +1161,7 @@ export const exportResumenCompleto = async ({
     lines.push([`IVA (${ivaPercent}%)`, '', '', '', '', iva.toFixed(2)].map(escapeCsvCell).join(','));
     lines.push(['GRAN TOTAL FACTURABLE', '', '', '', '', totalGeneral.toFixed(2)].map(escapeCsvCell).join(','));
 
-    downloadCSV(lines, `resumen_actividad_${safeStart}_al_${safeEnd}.csv`);
+    return downloadCSV(lines, `resumen_actividad_${safeStart}_al_${safeEnd}.csv`, { returnFile });
   }
 };
 
@@ -1131,7 +1175,8 @@ export const exportCorteSeguro = async ({
   premiumRate = CONTRACT_INFO.insuranceRate ?? 0.10,
   reportRows = [],
   totals = {},
-  format = 'xlsx'
+  format = 'xlsx',
+  returnFile = false
 }) => {
   const safeCutoff = cutoffDate ? String(cutoffDate).slice(0, 10) : toLocalDateISO();
   const formattedDate = formatDate(safeCutoff);
@@ -1339,7 +1384,7 @@ export const exportCorteSeguro = async ({
     const ws = builder.build(totalCols);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Corte_Seguro');
-    await downloadXLSX(wb, `corte_seguro_${safeCutoff}.xlsx`);
+    return await downloadXLSX(wb, `corte_seguro_${safeCutoff}.xlsx`, { returnFile });
   } else {
     const lines = [];
     lines.push(escapeCsvCell(title));
@@ -1370,8 +1415,144 @@ export const exportCorteSeguro = async ({
     lines.push(['', `IVA (${ivaPercent}%)`, '', '', '', '', '', '', totalIva.toFixed(2)].map(escapeCsvCell).join(','));
     lines.push(['', 'Total a facturar con IVA', '', '', '', '', '', '', totalWithIva.toFixed(2)].map(escapeCsvCell).join(','));
 
-    downloadCSV(lines, `corte_seguro_${safeCutoff}.csv`);
+    return downloadCSV(lines, `corte_seguro_${safeCutoff}.csv`, { returnFile });
   }
+};
+
+/**
+ * EXPORTADOR PDF REUTILIZABLE: CORTE DE SEGURO (descarga o adjunto por correo)
+ */
+export const exportCorteSeguroPDF = async ({
+  customerName = 'AVICOLA SALVADOREÑA S.A. DE C.V.',
+  warehouseName = 'ALMACENADORA LIL',
+  cutoffDate,
+  periodLabel = '',
+  premiumRate = CONTRACT_INFO.insuranceRate ?? 0.10,
+  reportRows = [],
+  totalPounds = 0,
+  totalBaskets = 0,
+  totalInsuredValue = 0,
+  totalPremium = 0,
+  totalIva = null,
+  totalWithIva = null,
+  ivaRate = CONTRACT_INFO.ivaRate ?? 0.13,
+  returnFile = false
+}) => {
+  const safeCutoff = cutoffDate ? String(cutoffDate).slice(0, 10) : toLocalDateISO();
+  const effectiveIvaRate = Number(ivaRate ?? CONTRACT_INFO.ivaRate ?? 0.13);
+  const ivaPercent = Math.round(effectiveIvaRate * 100);
+  const computedIva = totalIva ?? Number((Number(totalPremium || 0) * effectiveIvaRate).toFixed(2));
+  const computedTotalWithIva = totalWithIva ?? Number((Number(totalPremium || 0) + computedIva).toFixed(2));
+
+  let resolvedPeriodLabel = periodLabel;
+  if (!resolvedPeriodLabel) {
+    const periodDate = new Date(`${safeCutoff}T12:00:00`);
+    resolvedPeriodLabel = !Number.isNaN(periodDate.getTime())
+      ? periodDate.toLocaleDateString('es-SV', { month: 'long', year: 'numeric' })
+      : safeCutoff;
+  }
+
+  const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable')
+  ]);
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'letter' });
+  const reportDate = formatDate(safeCutoff);
+
+  doc.setFontSize(10);
+  doc.text(`San Martín, ${reportDate}`, 14, 14);
+  doc.setFont(undefined, 'bold');
+  doc.text('Señores', 14, 22);
+  doc.text(customerName || 'Cliente', 14, 28);
+  doc.setFont(undefined, 'normal');
+  doc.text('Presente', 14, 34);
+  doc.text(
+    `Estimados, a continuación presentamos el cierre de inventario para el seguro de ${resolvedPeriodLabel}, ${warehouseName}.`,
+    14,
+    43
+  );
+
+  autoTable(doc, {
+    startY: 49,
+    head: [[
+      'Código',
+      'Material',
+      'Unidades',
+      'Total LB',
+      'Total Cesta',
+      'Valor por LB $',
+      'Valor por Cestas $',
+      'Total $',
+      `${premiumRate}%`
+    ]],
+    body: reportRows.map(row => [
+      row.code,
+      row.material,
+      Number(row.units || 0).toLocaleString('en-US'),
+      Number(row.pounds || 0).toLocaleString('en-US', { maximumFractionDigits: 2 }),
+      Number(row.baskets || 0).toLocaleString('en-US', { maximumFractionDigits: 2 }),
+      row.poundRate == null ? '' : `$${formatPrice(row.poundRate)}`,
+      row.basketRate == null ? '' : `$${formatPrice(row.basketRate)}`,
+      `$${formatCurrency(row.insuredValue)}`,
+      `$${formatCurrency(row.premium)}`
+    ]),
+    foot: [[
+      '',
+      'TOTAL',
+      '',
+      Number(totalPounds || 0).toLocaleString('en-US', { maximumFractionDigits: 2 }),
+      Number(totalBaskets || 0).toLocaleString('en-US', { maximumFractionDigits: 2 }),
+      '',
+      '',
+      `$${formatCurrency(totalInsuredValue)}`,
+      `$${formatCurrency(totalPremium)}`
+    ]],
+    styles: { fontSize: 6.5, cellPadding: 1.5 },
+    headStyles: { fillColor: [30, 64, 175], textColor: 255, fontStyle: 'bold' },
+    footStyles: { fillColor: [226, 232, 240], textColor: [15, 23, 42], fontStyle: 'bold' },
+    columnStyles: {
+      0: { cellWidth: 20 },
+      1: { cellWidth: 58 },
+      2: { halign: 'right' },
+      3: { halign: 'right' },
+      4: { halign: 'right' },
+      5: { halign: 'right' },
+      6: { halign: 'right' },
+      7: { halign: 'right' },
+      8: { halign: 'right' }
+    },
+    margin: { left: 10, right: 10 }
+  });
+
+  let finalY = doc.lastAutoTable.finalY + 9;
+  if (finalY > 175) {
+    doc.addPage();
+    finalY = 20;
+  }
+
+  doc.setFontSize(10);
+  doc.setFont(undefined, 'normal');
+  doc.text(`Prima Neta (antes de IVA): $ ${formatCurrency(totalPremium)}`, 14, finalY);
+  doc.text(`IVA (${ivaPercent}%): $ ${formatCurrency(computedIva)}`, 14, finalY + 6);
+  doc.setFontSize(11);
+  doc.setFont(undefined, 'bold');
+  doc.text(`Total a facturar con IVA: $ ${formatCurrency(computedTotalWithIva)}`, 14, finalY + 13);
+  doc.setFont(undefined, 'normal');
+  doc.text('Atentamente,', 14, finalY + 25);
+  doc.text('Ing. Raúl Sosa', 14, finalY + 32);
+
+  const filename = `corte_seguro_${safeCutoff}.pdf`;
+  if (returnFile) {
+    const bytes = new Uint8Array(doc.output('arraybuffer'));
+    return {
+      filename,
+      contentType: 'application/pdf',
+      contentBase64: uint8ArrayToBase64(bytes),
+      size: bytes.byteLength
+    };
+  }
+
+  doc.save(filename);
 };
 
 /**
@@ -1380,7 +1561,8 @@ export const exportCorteSeguro = async ({
 export const exportMovimientos = async ({
   movements = [],
   products = [],
-  format = 'xlsx'
+  format = 'xlsx',
+  returnFile = false
 }) => {
   const getProductName = (id) => {
     const p = products.find(prod => prod.id === id);
@@ -1489,7 +1671,7 @@ export const exportMovimientos = async ({
 
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Movimientos');
-    await downloadXLSX(wb, `movimientos_${todayStr}.xlsx`);
+    return await downloadXLSX(wb, `movimientos_${todayStr}.xlsx`, { returnFile });
   } else {
     const lines = [];
     lines.push(escapeCsvCell(title));
@@ -1557,7 +1739,7 @@ export const exportMovimientos = async ({
       }
     });
 
-    downloadCSV(lines, `movimientos_${todayStr}.csv`);
+    return downloadCSV(lines, `movimientos_${todayStr}.csv`, { returnFile });
   }
 };
 

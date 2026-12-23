@@ -3,7 +3,7 @@ import { useInventory } from '../../context/InventoryContext';
 import { 
   FileText, Download, FileSpreadsheet, FileOutput, Layers, Package, 
   Snowflake, Lock, Unlock, History, RotateCcw, Save, Receipt,
-  CheckCircle2, RefreshCw, Search, X, Check, Eye, Pencil, Plus, Trash2, Zap
+  CheckCircle2, RefreshCw, Search, X, Check, Eye, Pencil, Plus, Trash2, Zap, Mail
 } from 'lucide-react';
 import { formatDate, formatCurrency, formatPrice } from '../../utils/formatUtils';
 import { CONTRACT_INFO, EXTRA_SERVICE_PRESETS, resolveServiceDetails } from '../../utils/contractRates';
@@ -17,6 +17,8 @@ import {
 } from '../../utils/dailyCutDateUtils';
 import MovementForm from '../Movements/MovementForm';
 import SipeBillingModal from '../Billing/SipeBillingModal';
+import SendDocumentEmailModal from '../Email/SendDocumentEmailModal';
+import { buildSummaryTableHtml } from '../../utils/emailHtmlUtils';
 import { ensureCascadingIntegrity, calculateStorageTotals } from '../../utils/summary2Engine';
 import { exportSummary2PDF, exportSummary2Word } from '../../utils/summary2Exporters';
 
@@ -82,6 +84,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
   const [cutsList, setCutsList] = useState(() => (Array.isArray(dailyCuts) ? dailyCuts : []));
   const [freezeModalOpen, setFreezeModalOpen] = useState(false);
   const [billingModalOpen, setBillingModalOpen] = useState(false);
+  const [emailModalOpen, setEmailModalOpen] = useState(false);
   const [freezeTitle, setFreezeTitle] = useState('');
   const [isSavingCut, setIsSavingCut] = useState(false);
   const [saveStatus, setSaveStatus] = useState(null); // 'saving' | 'saved' | null
@@ -1341,6 +1344,149 @@ const Summary2 = ({ openHistoryOnLoad }) => {
     });
   };
 
+  const emailAttachmentOptions = useMemo(() => {
+    const sharedSummaryParams = {
+      clientName,
+      startDate,
+      endDate,
+      daysCount,
+      activeCut,
+      showCongelados,
+      showPreparados,
+      congeladosRows,
+      preparadosRows,
+      congTotals,
+      prepTotals,
+      servicesData,
+      totalServicios,
+      totalServiciosQty,
+      reportSubtotal,
+      reportIva,
+      reportGrandTotal
+    };
+    const sharedExcelParams = {
+      clientName,
+      startDate,
+      endDate,
+      congeladosRows: showCongelados ? congeladosRows : [],
+      preparadosRows: showPreparados ? preparadosRows : [],
+      extraServices: servicesData,
+      totals: {
+        totalAlmacenaje: reportTotalAlmacenaje,
+        subtotal: reportSubtotal,
+        iva: reportIva,
+        totalGeneral: reportGrandTotal
+      }
+    };
+    return [
+      {
+        id: 'pdf',
+        label: 'Reporte PDF (.pdf)',
+        defaultChecked: true,
+        generator: () => exportSummary2PDF({ ...sharedSummaryParams, returnFile: true })
+      },
+      {
+        id: 'xlsx',
+        label: 'Excel (.xlsx)',
+        defaultChecked: true,
+        generator: async () => {
+          const { exportCuadroClienteCuartoFrio } = await import('../../utils/exportManager');
+          return exportCuadroClienteCuartoFrio({ ...sharedExcelParams, format: 'xlsx', returnFile: true });
+        }
+      },
+      {
+        id: 'word',
+        label: 'Word (.doc)',
+        defaultChecked: false,
+        generator: () => exportSummary2Word({ ...sharedSummaryParams, returnFile: true })
+      },
+      {
+        id: 'csv',
+        label: 'CSV (.csv)',
+        defaultChecked: false,
+        generator: async () => {
+          const { exportCuadroClienteCuartoFrio } = await import('../../utils/exportManager');
+          return exportCuadroClienteCuartoFrio({ ...sharedExcelParams, format: 'csv', returnFile: true });
+        }
+      }
+    ];
+  }, [
+    clientName,
+    startDate,
+    endDate,
+    daysCount,
+    activeCut,
+    showCongelados,
+    showPreparados,
+    congeladosRows,
+    preparadosRows,
+    congTotals,
+    prepTotals,
+    servicesData,
+    totalServicios,
+    totalServiciosQty,
+    reportTotalAlmacenaje,
+    reportSubtotal,
+    reportIva,
+    reportGrandTotal
+  ]);
+
+  const emailSubject = activeCut?.title
+    ? `Corte Diario: ${activeCut.title} (${formatDate(startDate)} al ${formatDate(endDate)})`
+    : `Cuadro Cliente Cuarto Frío (${formatDate(startDate)} al ${formatDate(endDate)})`;
+
+  const emailBody = `Estimados,\n\nSe adjunta el reporte de Cuadro Cliente Cuarto Frío (${clientName}) correspondiente al período del ${formatDate(startDate)} al ${formatDate(endDate)} (${daysCount} días).\n\nResumen financiero:\n- Almacenaje: $${formatCurrency(reportTotalAlmacenaje)}\n- Servicios extraordinarios: $${formatCurrency(totalServicios)}\n- Subtotal: $${formatCurrency(reportSubtotal)}\n- IVA (${ivaPercent}%): $${formatCurrency(reportIva)}\n- Total General: $${formatCurrency(reportGrandTotal)}\n\nSaludos cordiales.`;
+
+  const emailDocumentTableHtml = useMemo(() => {
+    const rows = [];
+    if (showCongelados) {
+      rows.push([
+        'Almacenaje Congelados (Libras)',
+        Number(congTotals?.stockFinal || 0).toLocaleString('en-US', { maximumFractionDigits: 2 }),
+        `$${formatCurrency(congTotals?.totalMonto || 0)}`
+      ]);
+    }
+    if (showPreparados) {
+      rows.push([
+        'Almacenaje Preparados (Cestas)',
+        Number(prepTotals?.stockFinal || 0).toLocaleString('en-US', { maximumFractionDigits: 2 }),
+        `$${formatCurrency(prepTotals?.totalMonto || 0)}`
+      ]);
+    }
+    rows.push(['Total Almacenaje', '—', `$${formatCurrency(reportTotalAlmacenaje)}`]);
+    rows.push(['Servicios Extraordinarios', `${servicesData.length} reg.`, `$${formatCurrency(totalServicios)}`]);
+    rows.push(['Subtotal', '—', `$${formatCurrency(reportSubtotal)}`]);
+    rows.push([`IVA (${ivaPercent}%)`, '—', `$${formatCurrency(reportIva)}`]);
+    return buildSummaryTableHtml({
+      title: activeCut?.title ? `Resumen Corte Diario: ${activeCut.title}` : 'Resumen Cuadro Cliente Cuarto Frío',
+      subtitle: `${clientName} · Período: ${formatDate(startDate)} al ${formatDate(endDate)} (${daysCount} días)`,
+      columns: [
+        { label: 'Concepto', align: 'left' },
+        { label: 'Saldo / Cant.', align: 'right' },
+        { label: 'Monto (USD)', align: 'right' }
+      ],
+      rows,
+      footerRows: [['TOTAL GENERAL', '', `$${formatCurrency(reportGrandTotal)}`]]
+    });
+  }, [
+    showCongelados,
+    showPreparados,
+    congTotals,
+    prepTotals,
+    servicesData.length,
+    reportTotalAlmacenaje,
+    totalServicios,
+    reportSubtotal,
+    ivaPercent,
+    reportIva,
+    reportGrandTotal,
+    activeCut,
+    clientName,
+    startDate,
+    endDate,
+    daysCount
+  ]);
+
   return (
     <div>
       {/* Topbar Principal */}
@@ -1429,6 +1575,14 @@ const Summary2 = ({ openHistoryOnLoad }) => {
               </button>
               <button className="btn btn-outline" onClick={handleExportWord} title="Descargar reporte en Word">
                 <FileText size={16} /> Word
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setEmailModalOpen(true)}
+                title="Enviar corte diario por correo electrónico (SMTP)"
+              >
+                <Mail size={16} /> Enviar Correo
               </button>
             </div>
           )}
@@ -2923,6 +3077,18 @@ const Summary2 = ({ openHistoryOnLoad }) => {
             if (Array.isArray(cuts)) setCutsList(cuts);
           });
         }}
+      />
+
+      <SendDocumentEmailModal
+        isOpen={emailModalOpen}
+        onClose={() => setEmailModalOpen(false)}
+        title="Enviar Corte Diario por Correo"
+        entityType="daily_cut"
+        entityId={activeCut?.id || null}
+        defaultSubject={emailSubject}
+        defaultBody={emailBody}
+        attachmentOptions={emailAttachmentOptions}
+        documentTableHtml={emailDocumentTableHtml}
       />
     </div>
   );

@@ -29,6 +29,13 @@ export const SYSTEM_MODULES = [
     desc: 'Entradas, salidas, transporte y remisiones',
     actions: ['view', 'create', 'edit', 'delete', 'export']
   },
+  {
+    id: 'email',
+    name: 'Correo Corporativo (IMAP/SMTP)',
+    group: 'Operaciones',
+    desc: 'Configuración IMAP/SMTP, bandeja de correo y envío de cortes y movimientos',
+    actions: ['view', 'create', 'edit', 'delete']
+  },
 
   // 2. Reportes
   {

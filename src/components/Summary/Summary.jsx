@@ -1,9 +1,11 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import { useInventory } from '../../context/InventoryContext';
-import { FileText, Download, FileSpreadsheet, FileOutput } from 'lucide-react';
+import { FileText, Download, FileSpreadsheet, FileOutput, Mail } from 'lucide-react';
 import { formatDate, formatCurrency, formatPrice } from '../../utils/formatUtils';
 import { CONTRACT_INFO, resolveServiceDetails } from '../../utils/contractRates';
 import { calculateSummaryReport } from '../../utils/summaryReportUtils';
+import SendDocumentEmailModal from '../Email/SendDocumentEmailModal';
+import { buildSummaryTableHtml } from '../../utils/emailHtmlUtils';
 
 import { toast } from 'react-hot-toast';
 import { DatePicker, DateQuickPresets, getLocalDateStr } from '../Common/DatePicker';
@@ -20,6 +22,7 @@ const Summary = () => {
   });
   const [endDate, setEndDate] = useState(() => getLocalDateStr(new Date()));
   const [clientName, _setClientName] = useState(() => contractRates?.clientName || CONTRACT_INFO.clientName);
+  const [emailModalOpen, setEmailModalOpen] = useState(false);
 
   const handleStartDateChange = (newStart) => {
     setStartDate(newStart);
@@ -150,21 +153,20 @@ const Summary = () => {
     }
   };
 
-  const handleExportPDF = async () => {
-    try {
-      const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
-        import('jspdf'),
-        import('jspdf-autotable')
-      ]);
-      const doc = new jsPDF();
-      doc.text(`Resumen de Actividad (${startDate} al ${endDate})`, 14, 15);
-    
+  const buildSummaryPdf = useCallback(async ({ returnFile = false } = {}) => {
+    const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
+      import('jspdf'),
+      import('jspdf-autotable')
+    ]);
+    const doc = new jsPDF();
+    doc.text(`Resumen de Actividad (${startDate} al ${endDate})`, 14, 15);
+
     const tableColumn = ["Producto", "UM", "S. Inicial", "Ent.", "Sal.", "S. Final", "Precio", "Total"];
     const tableRows = [];
 
     Object.keys(groupedData).forEach(cat => {
       tableRows.push([{ content: cat, colSpan: 8, styles: { fillColor: [240, 240, 240], fontStyle: 'bold' } }]);
-      
+
       groupedData[cat].items.forEach(row => {
         tableRows.push([
           row.producto,
@@ -206,10 +208,10 @@ const Summary = () => {
 
     if (servicesData.length > 0) {
       if (currentY > 250) { doc.addPage(); currentY = 20; }
-      
+
       doc.setFont(undefined, 'bold');
       doc.text("Detalle de Servicios Extraordinarios", 14, currentY);
-      
+
       autoTable(doc, {
         head: [["Fecha", "Ref. Mov", "Descripción Servicio", "Valor"]],
         body: servicesData.map(s => [formatDate(s.date), s.ref, s.description, `$${formatCurrency(s.value)}`]),
@@ -221,15 +223,15 @@ const Summary = () => {
     }
 
     if (currentY > 250) { doc.addPage(); currentY = 20; }
-    
+
     doc.setFontSize(10);
     doc.setFont(undefined, 'normal');
-    
+
     if (totalServices > 0) {
       doc.text(`Total Servicios: $${formatCurrency(totalServices)}`, 140, currentY);
       currentY += 6;
     }
-    
+
     doc.text(`Subtotal: $${formatCurrency(reportSubtotal)}`, 140, currentY);
     currentY += 6;
     doc.text(`IVA (${ivaPercent}%): $${formatCurrency(reportIva)}`, 140, currentY);
@@ -237,12 +239,100 @@ const Summary = () => {
     doc.setFont(undefined, 'bold');
     doc.text(`TOTAL REPORTE: $${formatCurrency(reportGrandTotal)}`, 140, currentY);
 
-    doc.save(`resumen_${startDate}_al_${endDate}.pdf`);
+    const filename = `resumen_${startDate}_al_${endDate}.pdf`;
+    if (returnFile) {
+      const { uint8ArrayToBase64 } = await import('../../utils/exportManager');
+      const bytes = new Uint8Array(doc.output('arraybuffer'));
+      return {
+        filename,
+        contentType: 'application/pdf',
+        contentBase64: uint8ArrayToBase64(bytes),
+        size: bytes.byteLength
+      };
+    }
+
+    doc.save(filename);
+    return undefined;
+  }, [startDate, endDate, groupedData, servicesData, totalServices, reportSubtotal, ivaPercent, reportIva, reportGrandTotal]);
+
+  const handleExportPDF = async () => {
+    try {
+      await buildSummaryPdf({ returnFile: false });
     } catch (err) {
       console.error('Error al generar PDF:', err);
       toast.error('Error al generar PDF: ' + err.message);
     }
   };
+
+  const emailAttachmentOptions = useMemo(() => {
+    const sharedParams = {
+      clientName,
+      startDate,
+      endDate,
+      summaryData,
+      groupedData,
+      extraServices: servicesData,
+      totals: {
+        invTotal,
+        totalServicios,
+        subtotal: reportSubtotal,
+        iva: reportIva,
+        totalGeneral: reportGrandTotal
+      }
+    };
+    return [
+      {
+        id: 'xlsx',
+        label: 'Excel (.xlsx)',
+        defaultChecked: true,
+        generator: async () => {
+          const { exportResumenCompleto } = await import('../../utils/exportManager');
+          return exportResumenCompleto({ ...sharedParams, format: 'xlsx', returnFile: true });
+        }
+      },
+      {
+        id: 'pdf',
+        label: 'Reporte PDF (.pdf)',
+        defaultChecked: true,
+        generator: () => buildSummaryPdf({ returnFile: true })
+      },
+      {
+        id: 'csv',
+        label: 'CSV (.csv)',
+        defaultChecked: false,
+        generator: async () => {
+          const { exportResumenCompleto } = await import('../../utils/exportManager');
+          return exportResumenCompleto({ ...sharedParams, format: 'csv', returnFile: true });
+        }
+      }
+    ];
+  }, [clientName, startDate, endDate, summaryData, groupedData, servicesData, invTotal, totalServicios, reportSubtotal, reportIva, reportGrandTotal, buildSummaryPdf]);
+
+  const emailSubject = `Resumen de Actividad (${formatDate(startDate)} al ${formatDate(endDate)})`;
+  const emailBody = `Estimados,\n\nSe adjunta el Resumen de Actividad (${clientName}) del ${formatDate(startDate)} al ${formatDate(endDate)}.\n\nResumen:\n- Valoración inventario: $${formatCurrency(invTotal)}\n- Servicios extraordinarios: $${formatCurrency(totalServices)}\n- Subtotal: $${formatCurrency(reportSubtotal)}\n- IVA (${ivaPercent}%): $${formatCurrency(reportIva)}\n- Gran Total: $${formatCurrency(reportGrandTotal)}\n\nSaludos cordiales.`;
+
+  const emailDocumentTableHtml = useMemo(() => {
+    const catRows = Object.keys(groupedData).map((cat) => [
+      cat,
+      String(groupedData[cat].totalStock),
+      `$${formatCurrency(groupedData[cat].totalMonto)}`
+    ]);
+    catRows.push(['Valoración Inventario', '—', `$${formatCurrency(invTotal)}`]);
+    catRows.push(['Servicios Extraordinarios', `${servicesData.length} reg.`, `$${formatCurrency(totalServices)}`]);
+    catRows.push(['Subtotal', '—', `$${formatCurrency(reportSubtotal)}`]);
+    catRows.push([`IVA (${ivaPercent}%)`, '—', `$${formatCurrency(reportIva)}`]);
+    return buildSummaryTableHtml({
+      title: 'Resumen de Actividad por Categoría',
+      subtitle: `${clientName} · Del ${formatDate(startDate)} al ${formatDate(endDate)}`,
+      columns: [
+        { label: 'Categoría / Concepto', align: 'left' },
+        { label: 'Stock Final / Cant.', align: 'right' },
+        { label: 'Monto (USD)', align: 'right' }
+      ],
+      rows: catRows,
+      footerRows: [['GRAN TOTAL', '', `$${formatCurrency(reportGrandTotal)}`]]
+    });
+  }, [groupedData, invTotal, servicesData.length, totalServices, reportSubtotal, ivaPercent, reportIva, reportGrandTotal, clientName, startDate, endDate]);
 
   return (
     <div>
@@ -258,6 +348,14 @@ const Summary = () => {
             </button>
             <button className="btn btn-outline" onClick={handleExportPDF}>
               <FileOutput size={18} /> Exportar PDF
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setEmailModalOpen(true)}
+              title="Enviar resumen de actividad por correo electrónico (SMTP)"
+            >
+              <Mail size={18} /> Enviar Correo
             </button>
           </div>
         )}
@@ -412,6 +510,17 @@ const Summary = () => {
           </div>
         </div>
       )}
+
+      <SendDocumentEmailModal
+        isOpen={emailModalOpen}
+        onClose={() => setEmailModalOpen(false)}
+        title="Enviar Resumen de Actividad por Correo"
+        entityType="summary"
+        defaultSubject={emailSubject}
+        defaultBody={emailBody}
+        attachmentOptions={emailAttachmentOptions}
+        documentTableHtml={emailDocumentTableHtml}
+      />
     </div>
   );
 };

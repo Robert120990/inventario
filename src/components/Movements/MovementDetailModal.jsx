@@ -13,11 +13,14 @@ import {
   ThermometerSnowflake,
   Layers,
   Wrench,
-  Clock
+  Clock,
+  Mail
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { useInventory } from '../../context/InventoryContext';
 import { formatCurrency, formatPrice } from '../../utils/formatUtils';
+import SendDocumentEmailModal from '../Email/SendDocumentEmailModal';
+import { buildSummaryTableHtml } from '../../utils/emailHtmlUtils';
 import {
   buildMovementNoteData,
   formatMovementPounds,
@@ -42,17 +45,18 @@ const MovementDetailModal = ({
   const [observations, setObservations] = useState('');
   const [includeServices, setIncludeServices] = useState(true);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [emailModalOpen, setEmailModalOpen] = useState(false);
 
-  // Cerrar modal con tecla Escape
+  // Cerrar modal con tecla Escape (solo si el modal de correo no está abierto)
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !emailModalOpen) {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  }, [onClose, emailModalOpen]);
 
   const noteData = useMemo(() => {
     if (!movement) return null;
@@ -65,6 +69,61 @@ const MovementDetailModal = ({
       includeServices
     });
   }, [movement, products, settings, contractRates, observations, includeServices]);
+
+  const emailAttachmentOptions = useMemo(() => {
+    if (!movement) return [];
+    const noteParams = {
+      movement,
+      products,
+      settings,
+      contractRates,
+      observations,
+      includeServices
+    };
+    return [
+      {
+        id: 'pdf',
+        label: 'Comprobante PDF (.pdf)',
+        defaultChecked: true,
+        generator: () => downloadMovementNotePdf({ ...noteParams, returnFile: true })
+      },
+      {
+        id: 'word',
+        label: 'Comprobante Word (.doc)',
+        defaultChecked: false,
+        generator: () => downloadMovementNoteWord({ ...noteParams, returnFile: true })
+      }
+    ];
+  }, [movement, products, settings, contractRates, observations, includeServices]);
+
+  const emailDocumentTableHtml = useMemo(() => {
+    if (!noteData || !movement) return '';
+    return buildSummaryTableHtml({
+      title: `${noteData.noteTitle} — ${movement.refType || 'Doc.'} #${movement.refNumber || 'S/N'}`,
+      subtitle: `Fecha: ${noteData.formattedDate || movement.date || ''}`,
+      columns: [
+        { label: 'SKU', align: 'left' },
+        { label: 'Producto', align: 'left' },
+        { label: 'Unid.', align: 'right' },
+        { label: 'Libras', align: 'right' },
+        { label: 'Cestas', align: 'right' }
+      ],
+      rows: (noteData.items || []).map((it) => [
+        it.sku || '—',
+        it.description || '—',
+        Number(it.qtyUnits || 0).toLocaleString('en-US'),
+        formatMovementPounds(it.qtyPounds || 0),
+        Number(it.qtyBaskets || 0).toLocaleString('en-US')
+      ]),
+      footerRows: [[
+        'TOTAL',
+        `${(noteData.items || []).length} ítem(s)`,
+        Number(noteData.totals?.totalUnits || 0).toLocaleString('en-US'),
+        formatMovementPounds(noteData.totals?.totalPounds || 0),
+        Number(noteData.totals?.totalBaskets || 0).toLocaleString('en-US')
+      ]]
+    });
+  }, [noteData, movement]);
 
   if (!movement || !noteData) return null;
 
@@ -846,6 +905,15 @@ const MovementDetailModal = ({
 
                 <button
                   type="button"
+                  className="btn btn-outline"
+                  onClick={() => setEmailModalOpen(true)}
+                  title={`Enviar ${noteData.noteShortLabel} por correo electrónico (SMTP)`}
+                >
+                  <Mail size={16} /> Enviar Correo
+                </button>
+
+                <button
+                  type="button"
                   className="btn btn-primary"
                   onClick={handlePrint}
                   style={
@@ -866,6 +934,18 @@ const MovementDetailModal = ({
           </div>
         </div>
       </div>
+
+      <SendDocumentEmailModal
+        isOpen={emailModalOpen}
+        onClose={() => setEmailModalOpen(false)}
+        title={`Enviar ${noteData.noteShortLabel} por Correo`}
+        entityType="movement"
+        entityId={movement?.id || null}
+        defaultSubject={`${noteData.noteShortLabel} - ${movement.refType || 'Doc.'} #${movement.refNumber || 'S/N'}`}
+        defaultBody={`Estimados,\n\nSe adjunta el comprobante ${noteData.noteTitle} (${movement.refType || 'Documento'} #${movement.refNumber || 'S/N'}) con fecha ${noteData.formattedDate || movement.date || ''}.\n\nTotales:\n- Unidades: ${Number(totals?.totalUnits || 0).toLocaleString('en-US')}\n- Libras: ${formatMovementPounds(totals?.totalPounds || 0)}\n- Cestas: ${Number(totals?.totalBaskets || 0).toLocaleString('en-US')}\n\nSaludos cordiales.`}
+        attachmentOptions={emailAttachmentOptions}
+        documentTableHtml={emailDocumentTableHtml}
+      />
     </div>
   );
 };

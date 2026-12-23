@@ -29,6 +29,7 @@ import { registerConfigRoutes } from './routes/config.js';
 import { registerCutRoutes } from './routes/cuts.js';
 import { registerBillingRoutes } from './routes/billing.js';
 import { registerSystemRoutes } from './routes/system.js';
+import { registerEmailRoutes } from './routes/email.js';
 
 const _require = createRequire(import.meta.url);
 const bcrypt = (() => {
@@ -65,7 +66,7 @@ app.use(cors({
 const defaultJsonParser = express.json({ limit: '2mb' });
 const largeJsonParser = express.json({ limit: '15mb' });
 app.use((req, res, next) => {
-    if (req.path === '/api/system/restore' || req.path === '/api/settings') {
+    if (req.path === '/api/system/restore' || req.path === '/api/settings' || req.path === '/api/email/send') {
         return largeJsonParser(req, res, next);
     }
     return defaultJsonParser(req, res, next);
@@ -309,6 +310,7 @@ registerConfigRoutes(router);
 registerCutRoutes(router);
 registerBillingRoutes(router);
 registerSystemRoutes(router);
+registerEmailRoutes(router);
 
 // Mount router under /api
 app.use('/api', apiLimiter, (req, res, next) => {

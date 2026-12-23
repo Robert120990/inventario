@@ -10,6 +10,38 @@ import { formatTemperatureDisplay, resolveServiceDetails } from './contractRates
 
 export { formatTimeShort, findProductForMovementItem };
 
+const uint8ToBase64 = (bytes) => {
+  const chunkSize = 8192;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+};
+
+const buildWordFileResult = (html, filename) => {
+  const safeName = filename.endsWith('.doc') ? filename : `${filename}.doc`;
+  const bytes = new TextEncoder().encode('\ufeff' + html);
+  return {
+    filename: safeName,
+    contentType: 'application/msword',
+    contentBase64: uint8ToBase64(bytes),
+    size: bytes.byteLength
+  };
+};
+
+const buildPdfFileResult = (doc, filename) => {
+  const safeName = filename.endsWith('.pdf') ? filename : `${filename}.pdf`;
+  const bytes = new Uint8Array(doc.output('arraybuffer'));
+  return {
+    filename: safeName,
+    contentType: 'application/pdf',
+    contentBase64: uint8ToBase64(bytes),
+    size: bytes.byteLength
+  };
+};
+
 /**
  * Escapa caracteres especiales HTML para prevenir XSS en plantillas de impresión
  */
@@ -1186,7 +1218,13 @@ export const downloadMovementNotePdf = async (options) => {
   const safeRef = String(data.refNumber || 'SN').replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeDate = String(data.rawDate || toLocalDateISO()).replace(/[^0-9-]/g, '') || toLocalDateISO();
   const prefix = data.isExit ? 'Nota_de_Envio' : 'Nota_de_Recibido';
-  doc.save(`${prefix}_${safeRef}_${safeDate}.pdf`);
+  const pdfFilename = `${prefix}_${safeRef}_${safeDate}.pdf`;
+
+  if (options?.returnFile === true) {
+    return buildPdfFileResult(doc, pdfFilename);
+  }
+
+  doc.save(pdfFilename);
 
   return { success: true, noteTitle: data.noteShortLabel };
 };
@@ -1516,7 +1554,11 @@ export const downloadMovementNoteWord = (options) => {
   const safeRef = String(data.refNumber || 'SN').replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeDate = String(data.rawDate || toLocalDateISO()).replace(/[^0-9-]/g, '') || toLocalDateISO();
   const prefix = data.isExit ? 'Nota_de_Envio' : 'Nota_de_Recibido';
-  triggerWordDownload(html, `${prefix}_${safeRef}_${safeDate}.doc`);
+  const docFilename = `${prefix}_${safeRef}_${safeDate}.doc`;
+  if (options?.returnFile === true) {
+    return buildWordFileResult(html, docFilename);
+  }
+  triggerWordDownload(html, docFilename);
   return { success: true, noteTitle: data.noteShortLabel };
 };
 
@@ -1689,7 +1731,11 @@ export const downloadMovementsListPdf = async (options) => {
     margin: { left: 14, right: 14 }
   });
 
-  doc.save(`Movimientos_${report.dateStamp}.pdf`);
+  const listPdfName = `Movimientos_${report.dateStamp}.pdf`;
+  if (options?.returnFile === true) {
+    return buildPdfFileResult(doc, listPdfName);
+  }
+  doc.save(listPdfName);
   return { success: true };
 };
 
@@ -1773,6 +1819,10 @@ export const downloadMovementsListWord = (options) => {
   </body>
 </html>`;
 
-  triggerWordDownload(html, `Movimientos_${report.dateStamp}.doc`);
+  const listDocName = `Movimientos_${report.dateStamp}.doc`;
+  if (options?.returnFile === true) {
+    return buildWordFileResult(html, listDocName);
+  }
+  triggerWordDownload(html, listDocName);
   return { success: true };
 };
