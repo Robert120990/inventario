@@ -1,5 +1,41 @@
 [
   {
+    "id": "7dfdb22",
+    "version": "v2.7.181",
+    "commit": "7dfdb22",
+    "fullCommit": "7dfdb22e9a5565d38cb5831771d125f17fe7284e",
+    "description": "Restaurar fallback determinista de JWT/cifrado y carga perezosa de emailService en Serverless",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-23",
+    "time": "13:44",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "fix",
+        "text": "Restaurar fallback determinista de JWT/cifrado y carga perezosa de emailService en Serverless"
+      }
+    ]
+  },
+  {
+    "id": "fdc924c",
+    "version": "v2.7.180",
+    "commit": "fdc924c",
+    "fullCommit": "fdc924c0023a23aa7500ff99b1bec62dae5e325b",
+    "description": "Bump version to v2.7.179",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-23",
+    "time": "13:40",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "improvement",
+        "text": "Bump version to v2.7.179"
+      }
+    ]
+  },
+  {
     "id": "c2bf8b7",
     "version": "v2.7.179",
     "commit": "c2bf8b7",
@@ -152,7 +188,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-11-19",
     "time": "14:35",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -170,7 +206,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-11-10",
     "time": "13:17",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -2664,42 +2700,6 @@
       {
         "type": "feature",
         "text": "Add 30-second auto-refresh (polling) for multi-device sync"
-      }
-    ]
-  },
-  {
-    "id": "fdf0877",
-    "version": "v2.7.31",
-    "commit": "fdf0877",
-    "fullCommit": "fdf0877e39cea3f1322d34147895b59e3fbc085f",
-    "description": "Make login username comparison case-insensitive and handle MySQL 0 for isActive",
-    "author": "Roberto",
-    "date": "2026-03-20",
-    "time": "11:27",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "fix",
-        "text": "Make login username comparison case-insensitive and handle MySQL 0 for isActive"
-      }
-    ]
-  },
-  {
-    "id": "8dcb29d",
-    "version": "v2.7.30",
-    "commit": "8dcb29d",
-    "fullCommit": "8dcb29dc1289eb2bcf6b98a97a0986e638254e07",
-    "description": "Prevent 504 timeout by locking schema initialization; debug: add user count to health check",
-    "author": "Roberto",
-    "date": "2026-03-20",
-    "time": "11:26",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "fix",
-        "text": "Prevent 504 timeout by locking schema initialization; debug: add user count to health check"
       }
     ]
   }
