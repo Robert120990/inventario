@@ -1,5 +1,41 @@
 [
   {
+    "id": "c2bf8b7",
+    "version": "v2.7.179",
+    "commit": "c2bf8b7",
+    "fullCommit": "c2bf8b79e631b2a46e3fcfc04c1e151a7c6d3a4f",
+    "description": "Mover modulos internos del backend a server/ para cumplir limite de 12 funciones Serverless en Vercel",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-23",
+    "time": "13:40",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "fix",
+        "text": "Mover modulos internos del backend a server/ para cumplir limite de 12 funciones Serverless en Vercel"
+      }
+    ]
+  },
+  {
+    "id": "cdf64f0",
+    "version": "v2.7.178",
+    "commit": "cdf64f0",
+    "fullCommit": "cdf64f07dc502dd53a66453c611ceece36297f26",
+    "description": "Bump version to v2.7.177",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-23",
+    "time": "13:05",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "improvement",
+        "text": "Bump version to v2.7.177"
+      }
+    ]
+  },
+  {
     "id": "a80376b",
     "version": "v2.7.177",
     "commit": "a80376b",
@@ -152,7 +188,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-11-10",
     "time": "12:38",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -170,7 +206,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-11-10",
     "time": "12:38",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -2664,42 +2700,6 @@
       {
         "type": "fix",
         "text": "Prevent 504 timeout by locking schema initialization; debug: add user count to health check"
-      }
-    ]
-  },
-  {
-    "id": "38acc9f",
-    "version": "v2.7.29",
-    "commit": "38acc9f",
-    "fullCommit": "38acc9f51a3ba03de5d8d907ee0d498be79a3688",
-    "description": "Optimize DB connection and movements query to prevent timeouts; add frontend loading fail-safe",
-    "author": "Roberto",
-    "date": "2026-03-20",
-    "time": "11:12",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "fix",
-        "text": "Optimize DB connection and movements query to prevent timeouts; add frontend loading fail-safe"
-      }
-    ]
-  },
-  {
-    "id": "8168d56",
-    "version": "v2.7.28",
-    "commit": "8168d56",
-    "fullCommit": "8168d56f6e1cd97e0e1032fd7b2a41d73962b7af",
-    "description": "Debug: enhanced health check for database connection and env vars",
-    "author": "Roberto",
-    "date": "2026-03-20",
-    "time": "11:08",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Debug: enhanced health check for database connection and env vars"
       }
     ]
   }
