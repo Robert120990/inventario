@@ -380,8 +380,8 @@ const Summary = () => {
           />
         </div>
 
-        <div style={{ display: 'flex', gap: '1.25rem', alignItems: 'flex-end', flexWrap: 'wrap' }}>
-          <div className="form-group" style={{ marginBottom: 0, minWidth: '180px', flex: '1 1 200px' }}>
+        <div style={{ display: 'flex', gap: '1rem', alignItems: 'flex-end', flexWrap: 'wrap' }}>
+          <div className="form-group" style={{ marginBottom: 0, minWidth: 0, flex: '1 1 min(100%, 170px)' }}>
             <DatePicker
               label="Fecha Inicio"
               value={startDate}
@@ -389,7 +389,7 @@ const Summary = () => {
               max={endDate}
             />
           </div>
-          <div className="form-group" style={{ marginBottom: 0, minWidth: '180px', flex: '1 1 200px' }}>
+          <div className="form-group" style={{ marginBottom: 0, minWidth: 0, flex: '1 1 min(100%, 170px)' }}>
             <DatePicker
               label="Fecha Fin"
               value={endDate}
@@ -397,9 +397,9 @@ const Summary = () => {
               min={startDate}
             />
           </div>
-          <div style={{ marginLeft: 'auto', textAlign: 'right', minWidth: '220px' }}>
+          <div style={{ marginLeft: 'auto', textAlign: 'right', minWidth: 0, flex: '1 1 min(100%, 180px)' }}>
             <h3 style={{ fontSize: '0.875rem', color: 'var(--color-text-light)' }}>Valoración Total (C/Impuestos)</h3>
-            <p style={{ fontSize: '1.5rem', fontWeight: 'bold', color: 'var(--color-primary)' }}>${reportGrandTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+            <p style={{ fontSize: 'clamp(1.2rem, 5vw, 1.5rem)', fontWeight: 'bold', color: 'var(--color-primary)' }}>${reportGrandTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
           </div>
         </div>
       </div>
@@ -513,7 +513,7 @@ const Summary = () => {
               <span>IVA ({ivaPercent}%):</span>
               <span>${formatCurrency(reportIva)}</span>
             </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '1.5rem', fontWeight: 'bold' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.35rem', fontSize: 'clamp(1.1rem, 5vw, 1.5rem)', fontWeight: 'bold' }}>
               <span>GRAN TOTAL:</span>
               <span>${formatCurrency(reportGrandTotal)}</span>
             </div>

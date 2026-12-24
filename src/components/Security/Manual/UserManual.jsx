@@ -168,7 +168,7 @@ const SECTIONS = [
           <div className="card" style={{ padding: '1rem' }}>
             <h4 style={{ color: 'var(--color-primary)', margin: '0 0 0.5rem 0' }}>¿Cómo cambio mi contraseña?</h4>
             <p style={{ fontSize: '0.85rem', color: 'var(--color-text-light)', margin: 0 }}>
-              El Administrador del sistema puede cambiar o restablecer tu contraseña en cualquier momento desde el menú <em>Seguridad &gt; Usuarios</em>.
+              Puedes cambiar tu propia contraseña y administrar tus sesiones activas haciendo clic en tu tarjeta de usuario (<em>Mi Perfil</em>) en la parte inferior de la barra lateral. El Administrador también puede restablecerla desde <em>Seguridad &gt; Usuarios</em>.
             </p>
           </div>
           <div className="card" style={{ padding: '1rem' }}>

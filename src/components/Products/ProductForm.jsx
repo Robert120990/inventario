@@ -164,7 +164,7 @@ const ProductForm = ({ onCancel, initialData }) => {
             </div>
           )}
 
-          <div style={{ marginTop: '2rem', display: 'flex', justifyContent: 'flex-end', gap: '1rem' }}>
+          <div style={{ marginTop: '2rem', display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', flexWrap: 'wrap' }}>
             <button type="button" className="btn btn-outline" onClick={onCancel}>Cancelar</button>
             <button type="submit" className="btn btn-primary"><Save size={18} /> Guardar Producto</button>
           </div>

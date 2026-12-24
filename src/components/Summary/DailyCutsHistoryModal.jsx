@@ -358,7 +358,7 @@ export default function DailyCutsHistoryModal({ isOpen, onClose, onSelectCut, ac
             backgroundColor: 'var(--color-card)'
           }}>
             {/* Buscador de cortes */}
-            <div style={{ position: 'relative', flex: '1 1 220px', minWidth: '180px' }}>
+            <div style={{ position: 'relative', flex: '1 1 min(100%, 180px)', minWidth: 0 }}>
               <Search 
                 size={16} 
                 style={{ position: 'absolute', left: '0.85rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-muted)' }} 

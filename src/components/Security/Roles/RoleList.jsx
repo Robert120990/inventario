@@ -86,7 +86,7 @@ const RoleList = () => {
           return (
             <div key={role.id} className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', border: isAdmin ? '1px solid var(--color-primary)' : '1px solid var(--color-border)' }}>
               <div>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.75rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.75rem' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                     {isAdmin ? <ShieldCheck size={22} style={{ color: 'var(--color-primary)' }} /> : <Shield size={22} style={{ color: 'var(--color-text-light)' }} />}
                     <h3 style={{ fontSize: '1.15rem', fontWeight: '600', margin: 0, color: 'var(--color-primary)' }}>

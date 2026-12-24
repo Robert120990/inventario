@@ -674,7 +674,7 @@ const EmailAttachmentPreviewModal = ({
                 </div>
 
                 <div style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', flexWrap: 'wrap' }}>
-                  <div style={{ position: 'relative', minWidth: '190px' }}>
+                  <div style={{ position: 'relative', minWidth: 0, flex: '1 1 min(100%, 170px)' }}>
                     <Search size={14} style={{ position: 'absolute', left: '0.6rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-light)' }} />
                     <input
                       type="text"

@@ -183,11 +183,11 @@ const UserAccess = ({ initialSelectedUserId }) => {
         {/* User Selection & Preset Actions Card */}
         <div className="card" style={{ padding: '1.25rem 1.5rem' }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '1rem' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flex: 1, minWidth: '280px' }}>
-              <div style={{ width: '38px', height: '38px', borderRadius: '50%', backgroundColor: 'rgba(59, 130, 246, 0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-primary)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flex: '1 1 min(100%, 240px)', minWidth: 0 }}>
+              <div style={{ width: '38px', height: '38px', borderRadius: '50%', backgroundColor: 'rgba(59, 130, 246, 0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-primary)', flexShrink: 0 }}>
                 <User size={20} />
               </div>
-              <div>
+              <div style={{ flex: 1, minWidth: 0 }}>
                 <label className="form-label" style={{ marginBottom: '0.2rem', fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                   Seleccionar Usuario para Gestionar
                 </label>
@@ -195,7 +195,7 @@ const UserAccess = ({ initialSelectedUserId }) => {
                   className="form-select"
                   value={selectedUserId}
                   onChange={(e) => setSelectedUserId(e.target.value)}
-                  style={{ minWidth: '200px', width: '100%', maxWidth: '380px', padding: '0.45rem 0.75rem', fontWeight: '600' }}
+                  style={{ minWidth: 0, width: '100%', maxWidth: '380px', padding: '0.45rem 0.75rem', fontWeight: '600' }}
                 >
                   {users.map(u => (
                     <option key={u.id} value={String(u.id)}>

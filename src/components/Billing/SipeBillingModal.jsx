@@ -1030,17 +1030,17 @@ export default function SipeBillingModal({
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))',
                   gap: '0.75rem'
                 }}
               >
                 {/* Número de Control */}
-                <div style={{ padding: '0.65rem 0.85rem', backgroundColor: 'var(--color-card)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-border)' }}>
+                <div style={{ padding: '0.65rem 0.85rem', backgroundColor: 'var(--color-card)', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-border)', minWidth: 0 }}>
                   <div style={{ fontSize: '0.68rem', color: 'var(--color-text-muted)', textTransform: 'uppercase', fontWeight: 700 }}>
                     Número de Control
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem', marginTop: '0.2rem' }}>
-                    <code style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--color-primary)' }}>
+                    <code style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--color-primary)', wordBreak: 'break-all' }}>
                       {existingDteInfo.dteNumeroControl || 'DTE-03-S001P001-000000000000001'}
                     </code>
                     {existingDteInfo.dteNumeroControl && (
@@ -1141,7 +1141,7 @@ export default function SipeBillingModal({
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 210px), 1fr))',
                   gap: '0.85rem',
                   alignItems: 'end'
                 }}

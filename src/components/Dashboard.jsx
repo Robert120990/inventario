@@ -656,7 +656,7 @@ const Dashboard = ({ onNavigate }) => {
             </div>
 
             {/* Quick Search Input */}
-            <div style={{ position: 'relative', minWidth: '160px', flex: '1 1 180px', maxWidth: '100%' }}>
+            <div style={{ position: 'relative', minWidth: 0, flex: '1 1 min(100%, 160px)', maxWidth: '100%' }}>
               <Search size={15} style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-muted)', pointerEvents: 'none' }} />
               <input
                 type="text"

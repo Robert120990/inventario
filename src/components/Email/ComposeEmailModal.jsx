@@ -43,9 +43,10 @@ import {
   buildMovementsListEmailTable,
   generateMovementsListAttachmentFile
 } from '../../utils/emailSystemDataBuilders';
-import { formatDate } from '../../utils/formatUtils';
+import { formatDate, formatCurrency } from '../../utils/formatUtils';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
+const EMPTY_ATTACHMENTS = [];
 
 const readFileAsBase64 = (file) => new Promise((resolve, reject) => {
   const reader = new FileReader();
@@ -70,7 +71,7 @@ const ComposeEmailModal = ({
   replyTo = null,
   replyAll = false,
   forwardFrom = null,
-  initialAttachments = [],
+  initialAttachments = EMPTY_ATTACHMENTS,
   signature = '',
   emailConfig = null
 }) => {
@@ -83,6 +84,8 @@ const ComposeEmailModal = ({
     users = [],
     settings = {},
     contractRates,
+    fetchMovements,
+    fetchDailyCuts,
     fetchDailyCutById,
     fetchInsuranceCuts,
     fetchInsuranceCutById,
@@ -90,6 +93,8 @@ const ComposeEmailModal = ({
   } = useInventory();
 
   const editorApiRef = useRef(null);
+  const lastInitKeyRef = useRef(null);
+  const fetchedSourcesRef = useRef({ movements: false, daily_cuts: false, insurance_cuts: false });
   const draftOwnerId = currentUser?.id || 'anon';
   const [restoredDraftAt, setRestoredDraftAt] = useState(null);
 
@@ -121,8 +126,26 @@ const ComposeEmailModal = ({
 
   const [selectedDailyCutId, setSelectedDailyCutId] = useState('');
   const [selectedInsuranceCutId, setSelectedInsuranceCutId] = useState('');
+  const [dailyCutSearch, setDailyCutSearch] = useState('');
+  const [insuranceCutSearch, setInsuranceCutSearch] = useState('');
   const [includeFullCutDetail, setIncludeFullCutDetail] = useState(true);
   const [busySystemAction, setBusySystemAction] = useState('');
+  const [loadingSources, setLoadingSources] = useState({
+    movements: false,
+    daily_cuts: false,
+    insurance_cuts: false
+  });
+
+  const canUseMovements = typeof canView === 'function'
+    ? (canView('movements') || canView('summary') || canView('summary2') || movements.length > 0)
+    : true;
+  const canUseDailyCuts = typeof canView === 'function'
+    ? (canView('summary2') || dailyCuts.length > 0)
+    : true;
+  const canUseInsuranceCuts = typeof canView === 'function'
+    ? (canView('insurance') || insuranceCuts.length > 0)
+    : true;
+  const hasAnySystemPickerSource = canUseMovements || canUseDailyCuts || canUseInsuranceCuts;
 
   const maxFiles = Math.min(Number(emailConfig?.globalSettings?.maxAttachmentsCount || MAX_EMAIL_ATTACHMENTS), MAX_EMAIL_ATTACHMENTS);
   const maxTotalBytes = Math.min(Number(emailConfig?.globalSettings?.maxAttachmentMb || 10) * 1024 * 1024, MAX_EMAIL_TOTAL_BYTES);
@@ -148,7 +171,15 @@ const ComposeEmailModal = ({
   }, [rawContacts, users]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      lastInitKeyRef.current = null;
+      fetchedSourcesRef.current = { movements: false, daily_cuts: false, insurance_cuts: false };
+      return;
+    }
+    const initKey = `${forwardFrom?.uid || 'none'}::${replyTo?.uid || 'none'}::${replyAll ? '1' : '0'}::${draftOwnerId}`;
+    if (lastInitKeyRef.current === initKey) return;
+    lastInitKeyRef.current = initKey;
+
     const effectiveSigText = signature || emailConfig?.signature || emailConfig?.globalSettings?.defaultSignature || '';
     const effectiveSigHtml = emailConfig?.signature_html
       || (effectiveSigText ? `<p style="margin: 12px 0 8px 0; color: #475569;">--<br>${escapeHtml(effectiveSigText).replace(/\r\n?|\n/g, '<br>')}</p>` : '')
@@ -164,6 +195,9 @@ const ComposeEmailModal = ({
     setPendingCc('');
     setPendingBcc('');
     setShowSystemPicker(false);
+    setMovementSearch('');
+    setDailyCutSearch('');
+    setInsuranceCutSearch('');
     setRestoredDraftAt(null);
 
     let nextInitialHtml = '';
@@ -270,43 +304,154 @@ const ComposeEmailModal = ({
     return () => clearTimeout(timer);
   }, [isOpen, replyTo, forwardFrom, sending, draftOwnerId, to, cc, bcc, pendingTo, pendingCc, pendingBcc, subject, bodyHtml]);
 
-  // Cargar cortes de seguro bajo demanda al abrir el selector si aún no están en memoria
+  // Garantizar que la pestaña activa del selector corresponda a una fuente habilitada
   useEffect(() => {
-    if (isOpen && showSystemPicker && pickerSource === 'insurance_cuts' && insuranceCuts.length === 0 && canView?.('insurance')) {
-      fetchInsuranceCuts?.();
+    if (!hasAnySystemPickerSource) return;
+    if (pickerSource === 'movements' && !canUseMovements) {
+      setPickerSource(canUseDailyCuts ? 'daily_cuts' : 'insurance_cuts');
+    } else if (pickerSource === 'daily_cuts' && !canUseDailyCuts) {
+      setPickerSource(canUseMovements ? 'movements' : 'insurance_cuts');
+    } else if (pickerSource === 'insurance_cuts' && !canUseInsuranceCuts) {
+      setPickerSource(canUseMovements ? 'movements' : 'daily_cuts');
     }
-  }, [isOpen, showSystemPicker, pickerSource, insuranceCuts.length, canView, fetchInsuranceCuts]);
+  }, [hasAnySystemPickerSource, pickerSource, canUseMovements, canUseDailyCuts, canUseInsuranceCuts]);
+
+  const loadPickerSource = useCallback(async (source, { force = false, silent = true } = {}) => {
+    if (!force && fetchedSourcesRef.current[source]) return;
+    fetchedSourcesRef.current[source] = true;
+    setLoadingSources((prev) => ({ ...prev, [source]: true }));
+    try {
+      if (source === 'movements' && typeof fetchMovements === 'function') {
+        await fetchMovements();
+      } else if (source === 'daily_cuts' && typeof fetchDailyCuts === 'function') {
+        await fetchDailyCuts({ summary: true });
+      } else if (source === 'insurance_cuts' && typeof fetchInsuranceCuts === 'function') {
+        await fetchInsuranceCuts();
+      }
+      if (!silent) {
+        toast.success('Lista actualizada.');
+      }
+    } catch {
+      fetchedSourcesRef.current[source] = false;
+      if (!silent) {
+        toast.error('No se pudo actualizar la lista desde el servidor.');
+      }
+    } finally {
+      setLoadingSources((prev) => ({ ...prev, [source]: false }));
+    }
+  }, [fetchMovements, fetchDailyCuts, fetchInsuranceCuts]);
+
+  // Precargar colecciones faltantes al abrir el modal o expandir el selector (incl. cortes de seguro que no vienen en /api/bootstrap)
+  useEffect(() => {
+    if (!isOpen) return;
+    if (canUseMovements && movements.length === 0) {
+      loadPickerSource('movements');
+    }
+    if (canUseDailyCuts && dailyCuts.length === 0) {
+      loadPickerSource('daily_cuts');
+    }
+    if (canUseInsuranceCuts && insuranceCuts.length === 0) {
+      loadPickerSource('insurance_cuts');
+    }
+  }, [
+    isOpen,
+    showSystemPicker,
+    canUseMovements,
+    canUseDailyCuts,
+    canUseInsuranceCuts,
+    movements.length,
+    dailyCuts.length,
+    insuranceCuts.length,
+    loadPickerSource
+  ]);
 
   const filteredSingleMovements = useMemo(() => {
     const q = movementSearch.trim().toLowerCase();
     const sorted = [...movements].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
-    if (!q) return sorted.slice(0, 80);
+    if (!q) return sorted.slice(0, 120);
     return sorted.filter((m) => (
       String(m.equipment || '').toLowerCase().includes(q) ||
       String(m.refNumber || '').toLowerCase().includes(q) ||
       String(m.refType || '').toLowerCase().includes(q) ||
       String(m.carrier || '').toLowerCase().includes(q) ||
       String(m.date || '').toLowerCase().includes(q)
-    )).slice(0, 80);
+    )).slice(0, 120);
   }, [movements, movementSearch]);
 
+  const filteredDailyCuts = useMemo(() => {
+    const q = dailyCutSearch.trim().toLowerCase();
+    const sorted = [...dailyCuts].sort((a, b) => (
+      String(b.endDate || b.startDate || b.created_at || '').localeCompare(
+        String(a.endDate || a.startDate || a.created_at || '')
+      )
+    ));
+    if (!q) return sorted;
+    return sorted.filter((c) => (
+      String(c.title || '').toLowerCase().includes(q) ||
+      String(c.startDate || '').toLowerCase().includes(q) ||
+      String(c.endDate || '').toLowerCase().includes(q) ||
+      String(c.clientName || '').toLowerCase().includes(q)
+    ));
+  }, [dailyCuts, dailyCutSearch]);
+
+  const filteredInsuranceCuts = useMemo(() => {
+    const q = insuranceCutSearch.trim().toLowerCase();
+    const sorted = [...insuranceCuts].sort((a, b) => (
+      String(b.cutoffDate || b.created_at || '').localeCompare(
+        String(a.cutoffDate || a.created_at || '')
+      )
+    ));
+    if (!q) return sorted;
+    return sorted.filter((c) => (
+      String(c.title || '').toLowerCase().includes(q) ||
+      String(c.cutoffDate || '').toLowerCase().includes(q) ||
+      String(c.customerName || '').toLowerCase().includes(q) ||
+      String(c.warehouseName || '').toLowerCase().includes(q)
+    ));
+  }, [insuranceCuts, insuranceCutSearch]);
+
   useEffect(() => {
-    if (filteredSingleMovements.length > 0 && !filteredSingleMovements.some((m) => String(m.id) === String(selectedMovementId))) {
+    if (filteredSingleMovements.length === 0) {
+      if (selectedMovementId) setSelectedMovementId('');
+      return;
+    }
+    if (!filteredSingleMovements.some((m) => String(m.id) === String(selectedMovementId))) {
       setSelectedMovementId(String(filteredSingleMovements[0].id));
     }
   }, [filteredSingleMovements, selectedMovementId]);
 
   useEffect(() => {
-    if (dailyCuts.length > 0 && !selectedDailyCutId) {
-      setSelectedDailyCutId(String(dailyCuts[0].id));
+    if (filteredDailyCuts.length === 0) {
+      if (selectedDailyCutId) setSelectedDailyCutId('');
+      return;
     }
-  }, [dailyCuts, selectedDailyCutId]);
+    if (!filteredDailyCuts.some((c) => String(c.id) === String(selectedDailyCutId))) {
+      setSelectedDailyCutId(String(filteredDailyCuts[0].id));
+    }
+  }, [filteredDailyCuts, selectedDailyCutId]);
 
   useEffect(() => {
-    if (insuranceCuts.length > 0 && !selectedInsuranceCutId) {
-      setSelectedInsuranceCutId(String(insuranceCuts[0].id));
+    if (filteredInsuranceCuts.length === 0) {
+      if (selectedInsuranceCutId) setSelectedInsuranceCutId('');
+      return;
     }
-  }, [insuranceCuts, selectedInsuranceCutId]);
+    if (!filteredInsuranceCuts.some((c) => String(c.id) === String(selectedInsuranceCutId))) {
+      setSelectedInsuranceCutId(String(filteredInsuranceCuts[0].id));
+    }
+  }, [filteredInsuranceCuts, selectedInsuranceCutId]);
+
+  const selectedMovementObj = useMemo(
+    () => movements.find((m) => String(m.id) === String(selectedMovementId)) || null,
+    [movements, selectedMovementId]
+  );
+  const selectedDailyCutObj = useMemo(
+    () => dailyCuts.find((c) => String(c.id) === String(selectedDailyCutId)) || null,
+    [dailyCuts, selectedDailyCutId]
+  );
+  const selectedInsuranceCutObj = useMemo(
+    () => insuranceCuts.find((c) => String(c.id) === String(selectedInsuranceCutId)) || null,
+    [insuranceCuts, selectedInsuranceCutId]
+  );
 
   const rangeFilteredMovements = useMemo(() => {
     return [...movements]
@@ -779,260 +924,351 @@ const ComposeEmailModal = ({
             </div>
 
             {/* Selector integrado de Datos / Excel / PDF desde Movimientos y Cortes del sistema */}
-            <div
-              style={{
-                border: '1px solid var(--color-border)',
-                borderRadius: 'var(--radius)',
-                backgroundColor: 'var(--color-surface)',
-                overflow: 'hidden'
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => setShowSystemPicker((prev) => !prev)}
+            {hasAnySystemPickerSource && (
+              <div
                 style={{
-                  width: '100%',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: '0.5rem',
-                  padding: '0.55rem 0.85rem',
-                  background: 'transparent',
-                  border: 'none',
-                  color: 'var(--color-text)',
-                  cursor: 'pointer',
-                  fontSize: '0.81rem',
-                  fontWeight: 700,
-                  textAlign: 'left'
+                  flexShrink: 0,
+                  border: `1px solid ${showSystemPicker ? 'var(--color-primary)' : 'rgba(var(--color-primary-rgb, 0, 103, 192), 0.35)'}`,
+                  borderRadius: 'var(--radius)',
+                  backgroundColor: 'var(--color-surface)'
                 }}
               >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
-                  <Database size={15} style={{ color: 'var(--color-primary)' }} />
-                  Copiar / Insertar Datos o Adjuntar Excel y PDF de Movimientos o Cortes
-                </span>
-                {showSystemPicker ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSystemPicker((prev) => !prev)}
+                  aria-expanded={showSystemPicker}
+                  style={{
+                    width: '100%',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '0.5rem',
+                    padding: '0.62rem 0.85rem',
+                    background: 'rgba(var(--color-primary-rgb, 0, 103, 192), 0.07)',
+                    border: 'none',
+                    borderRadius: showSystemPicker ? 'calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0' : 'calc(var(--radius) - 1px)',
+                    color: 'var(--color-text)',
+                    cursor: 'pointer',
+                    fontSize: '0.82rem',
+                    fontWeight: 700,
+                    textAlign: 'left',
+                    flexWrap: 'wrap'
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', minWidth: 0 }}>
+                    <Database size={15} style={{ color: 'var(--color-primary)', flexShrink: 0 }} />
+                    <span>Adjuntar o Insertar Movimientos / Cortes (Tabla, Excel, PDF)</span>
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.73rem', color: 'var(--color-primary)', flexShrink: 0 }}>
+                    <span>{showSystemPicker ? 'Ocultar' : 'Seleccionar'}</span>
+                    {showSystemPicker ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                  </span>
+                </button>
 
-              {showSystemPicker && (
-                <div style={{ padding: '0.8rem 0.85rem', borderTop: '1px solid var(--color-border)', display: 'flex', flexDirection: 'column', gap: '0.7rem', backgroundColor: 'var(--color-card)' }}>
-                  <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      className={`btn ${pickerSource === 'movements' ? 'btn-primary' : 'btn-outline'}`}
-                      onClick={() => setPickerSource('movements')}
-                      style={{ fontSize: '0.76rem', padding: '0.3rem 0.65rem' }}
-                    >
-                      Movimientos ({movements.length})
-                    </button>
-                    {canView?.('summary2') && (
-                      <button
-                        type="button"
-                        className={`btn ${pickerSource === 'daily_cuts' ? 'btn-primary' : 'btn-outline'}`}
-                        onClick={() => setPickerSource('daily_cuts')}
-                        style={{ fontSize: '0.76rem', padding: '0.3rem 0.65rem' }}
-                      >
-                        Cortes Diarios ({dailyCuts.length})
-                      </button>
-                    )}
-                    {canView?.('insurance') && (
-                      <button
-                        type="button"
-                        className={`btn ${pickerSource === 'insurance_cuts' ? 'btn-primary' : 'btn-outline'}`}
-                        onClick={() => setPickerSource('insurance_cuts')}
-                        style={{ fontSize: '0.76rem', padding: '0.3rem 0.65rem' }}
-                      >
-                        Cortes de Seguro ({insuranceCuts.length})
-                      </button>
-                    )}
-                  </div>
-
-                  {pickerSource === 'movements' && (
-                    <>
-                      <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                        <button
-                          type="button"
-                          className={`btn ${movementMode === 'single' ? 'btn-primary' : 'btn-outline'}`}
-                          onClick={() => setMovementMode('single')}
-                          style={{ fontSize: '0.73rem', padding: '0.24rem 0.55rem' }}
-                        >
-                          Movimiento individual
-                        </button>
-                        <button
-                          type="button"
-                          className={`btn ${movementMode === 'range' ? 'btn-primary' : 'btn-outline'}`}
-                          onClick={() => setMovementMode('range')}
-                          style={{ fontSize: '0.73rem', padding: '0.24rem 0.55rem' }}
-                        >
-                          Listado por rango de fechas
-                        </button>
+                {showSystemPicker && (
+                  <div
+                    style={{
+                      padding: '0.85rem',
+                      borderTop: '1px solid var(--color-border)',
+                      borderRadius: '0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.7rem',
+                      backgroundColor: 'var(--color-card)'
+                    }}
+                  >
+                    <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                        {canUseMovements && (
+                          <button
+                            type="button"
+                            className={`btn ${pickerSource === 'movements' ? 'btn-primary' : 'btn-outline'}`}
+                            onClick={() => setPickerSource('movements')}
+                            style={{ fontSize: '0.76rem', padding: '0.32rem 0.65rem' }}
+                          >
+                            Movimientos ({movements.length})
+                          </button>
+                        )}
+                        {canUseDailyCuts && (
+                          <button
+                            type="button"
+                            className={`btn ${pickerSource === 'daily_cuts' ? 'btn-primary' : 'btn-outline'}`}
+                            onClick={() => setPickerSource('daily_cuts')}
+                            style={{ fontSize: '0.76rem', padding: '0.32rem 0.65rem' }}
+                          >
+                            Cortes Diarios ({dailyCuts.length})
+                          </button>
+                        )}
+                        {canUseInsuranceCuts && (
+                          <button
+                            type="button"
+                            className={`btn ${pickerSource === 'insurance_cuts' ? 'btn-primary' : 'btn-outline'}`}
+                            onClick={() => setPickerSource('insurance_cuts')}
+                            style={{ fontSize: '0.76rem', padding: '0.32rem 0.65rem' }}
+                          >
+                            Cortes de Seguro ({insuranceCuts.length})
+                          </button>
+                        )}
                       </div>
 
-                      {movementMode === 'single' ? (
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        disabled={Boolean(loadingSources[pickerSource])}
+                        onClick={() => loadPickerSource(pickerSource, { force: true, silent: false })}
+                        title="Recargar registros desde el servidor"
+                        style={{ fontSize: '0.72rem', padding: '0.26rem 0.55rem', minHeight: '30px' }}
+                      >
+                        <RefreshCw size={13} className={loadingSources[pickerSource] ? 'spin' : ''} />
+                        {loadingSources[pickerSource] ? 'Cargando...' : 'Actualizar'}
+                      </button>
+                    </div>
+
+                    {pickerSource === 'movements' && (
+                      <>
+                        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                          <button
+                            type="button"
+                            className={`btn ${movementMode === 'single' ? 'btn-primary' : 'btn-outline'}`}
+                            onClick={() => setMovementMode('single')}
+                            style={{ fontSize: '0.73rem', padding: '0.25rem 0.55rem' }}
+                          >
+                            Movimiento individual
+                          </button>
+                          <button
+                            type="button"
+                            className={`btn ${movementMode === 'range' ? 'btn-primary' : 'btn-outline'}`}
+                            onClick={() => setMovementMode('range')}
+                            style={{ fontSize: '0.73rem', padding: '0.25rem 0.55rem' }}
+                          >
+                            Listado por rango de fechas
+                          </button>
+                        </div>
+
+                        {movementMode === 'single' ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '0.55rem' }}>
+                              <input
+                                type="text"
+                                className="form-input"
+                                placeholder="Filtrar contenedor, #doc, transporte o fecha..."
+                                value={movementSearch}
+                                onChange={(e) => setMovementSearch(e.target.value)}
+                                style={{ marginBottom: 0, fontSize: '0.8rem' }}
+                              />
+                              <select
+                                className="form-select"
+                                aria-label="Seleccionar movimiento"
+                                value={selectedMovementId}
+                                onChange={(e) => setSelectedMovementId(e.target.value)}
+                                disabled={loadingSources.movements && filteredSingleMovements.length === 0}
+                                style={{ marginBottom: 0, fontSize: '0.8rem' }}
+                              >
+                                {loadingSources.movements && filteredSingleMovements.length === 0 ? (
+                                  <option value="">Cargando movimientos...</option>
+                                ) : filteredSingleMovements.length === 0 ? (
+                                  <option value="">Sin movimientos coincidentes</option>
+                                ) : (
+                                  filteredSingleMovements.map((m) => (
+                                    <option key={m.id} value={String(m.id)}>
+                                      {formatDate(m.date)} · {m.type === 'out' ? 'SALIDA' : 'ENTRADA'} · {m.equipment || 'Sin equipo'} · #{m.refNumber || 'S/N'}
+                                    </option>
+                                  ))
+                                )}
+                              </select>
+                            </div>
+                            {selectedMovementObj && (
+                              <div style={{ fontSize: '0.74rem', color: 'var(--color-text-light)', backgroundColor: 'var(--color-surface)', padding: '0.42rem 0.65rem', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-border-subtle)' }}>
+                                <strong>Seleccionado:</strong> {formatDate(selectedMovementObj.date)} · {selectedMovementObj.type === 'out' ? 'SALIDA' : 'ENTRADA'} · {selectedMovementObj.equipment || 'Sin contenedor'} · {selectedMovementObj.refType || 'Doc.'} #{selectedMovementObj.refNumber || 'S/N'} · {(selectedMovementObj.items || []).length} producto(s)
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 150px), 1fr))', gap: '0.55rem', alignItems: 'end' }}>
+                              <div>
+                                <label className="form-label" style={{ fontSize: '0.72rem' }}>Desde</label>
+                                <input type="date" className="form-input" value={movStartDate} onChange={(e) => setMovStartDate(e.target.value)} style={{ marginBottom: 0, fontSize: '0.8rem' }} />
+                              </div>
+                              <div>
+                                <label className="form-label" style={{ fontSize: '0.72rem' }}>Hasta</label>
+                                <input type="date" className="form-input" value={movEndDate} onChange={(e) => setMovEndDate(e.target.value)} style={{ marginBottom: 0, fontSize: '0.8rem' }} />
+                              </div>
+                              <div>
+                                <label className="form-label" style={{ fontSize: '0.72rem' }}>Tipo</label>
+                                <select className="form-select" value={movTypeFilter} onChange={(e) => setMovTypeFilter(e.target.value)} style={{ marginBottom: 0, fontSize: '0.8rem' }}>
+                                  <option value="all">Todos ({rangeFilteredMovements.length})</option>
+                                  <option value="in">Solo Entradas</option>
+                                  <option value="out">Solo Salidas</option>
+                                </select>
+                              </div>
+                            </div>
+                            <div style={{ fontSize: '0.74rem', color: 'var(--color-text-light)' }}>
+                              {rangeFilteredMovements.length} movimiento(s) en el rango seleccionado.
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
+
+                    {pickerSource === 'daily_cuts' && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '0.55rem' }}>
                           <input
                             type="text"
                             className="form-input"
-                            placeholder="Buscar contenedor, #doc o fecha..."
-                            value={movementSearch}
-                            onChange={(e) => setMovementSearch(e.target.value)}
+                            placeholder="Filtrar corte diario por nombre o fecha..."
+                            value={dailyCutSearch}
+                            onChange={(e) => setDailyCutSearch(e.target.value)}
                             style={{ marginBottom: 0, fontSize: '0.8rem' }}
                           />
                           <select
                             className="form-select"
-                            aria-label="Seleccionar movimiento"
-                            value={selectedMovementId}
-                            onChange={(e) => setSelectedMovementId(e.target.value)}
-                            style={{ marginBottom: 0, fontSize: '0.8rem' }}
+                            aria-label="Seleccionar corte diario"
+                            value={selectedDailyCutId}
+                            onChange={(e) => setSelectedDailyCutId(e.target.value)}
+                            disabled={loadingSources.daily_cuts && filteredDailyCuts.length === 0}
+                            style={{ marginBottom: 0, fontSize: '0.82rem' }}
                           >
-                            {filteredSingleMovements.length === 0 ? (
-                              <option value="">Sin movimientos coincidentes</option>
+                            {loadingSources.daily_cuts && filteredDailyCuts.length === 0 ? (
+                              <option value="">Cargando cortes diarios...</option>
+                            ) : filteredDailyCuts.length === 0 ? (
+                              <option value="">No hay cortes diarios guardados</option>
                             ) : (
-                              filteredSingleMovements.map((m) => (
-                                <option key={m.id} value={m.id}>
-                                  {formatDate(m.date)} · {m.type === 'out' ? 'SALIDA' : 'ENTRADA'} · {m.equipment || 'Sin equipo'} · #{m.refNumber || 'S/N'}
+                              filteredDailyCuts.map((c) => (
+                                <option key={c.id} value={String(c.id)}>
+                                  {c.title || `Corte ${formatDate(c.startDate)} al ${formatDate(c.endDate)}`}
                                 </option>
                               ))
                             )}
                           </select>
                         </div>
-                      ) : (
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 150px), 1fr))', gap: '0.55rem', alignItems: 'end' }}>
-                          <div>
-                            <label className="form-label" style={{ fontSize: '0.72rem' }}>Desde</label>
-                            <input type="date" className="form-input" value={movStartDate} onChange={(e) => setMovStartDate(e.target.value)} style={{ marginBottom: 0, fontSize: '0.8rem' }} />
+                        {selectedDailyCutObj && (
+                          <div style={{ fontSize: '0.74rem', color: 'var(--color-text-light)', backgroundColor: 'var(--color-surface)', padding: '0.42rem 0.65rem', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-border-subtle)' }}>
+                            <strong>Seleccionado:</strong> {selectedDailyCutObj.title || 'Corte Diario'} · Período {formatDate(selectedDailyCutObj.startDate)} al {formatDate(selectedDailyCutObj.endDate)}
+                            {(selectedDailyCutObj.totals?.grandTotal ?? selectedDailyCutObj.totalsData?.grandTotal) !== undefined
+                              ? ` · Total $${formatCurrency(selectedDailyCutObj.totals?.grandTotal ?? selectedDailyCutObj.totalsData?.grandTotal)}`
+                              : ''}
                           </div>
-                          <div>
-                            <label className="form-label" style={{ fontSize: '0.72rem' }}>Hasta</label>
-                            <input type="date" className="form-input" value={movEndDate} onChange={(e) => setMovEndDate(e.target.value)} style={{ marginBottom: 0, fontSize: '0.8rem' }} />
-                          </div>
-                          <div>
-                            <label className="form-label" style={{ fontSize: '0.72rem' }}>Tipo</label>
-                            <select className="form-select" value={movTypeFilter} onChange={(e) => setMovTypeFilter(e.target.value)} style={{ marginBottom: 0, fontSize: '0.8rem' }}>
-                              <option value="all">Todos ({rangeFilteredMovements.length})</option>
-                              <option value="in">Solo Entradas</option>
-                              <option value="out">Solo Salidas</option>
-                            </select>
-                          </div>
+                        )}
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.76rem', cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={includeFullCutDetail}
+                            onChange={(e) => setIncludeFullCutDetail(e.target.checked)}
+                          />
+                          Incluir tablas detalladas tipo Excel (Congelados, Preparados y Servicios) al insertar/copiar
+                        </label>
+                      </div>
+                    )}
+
+                    {pickerSource === 'insurance_cuts' && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '0.55rem' }}>
+                          <input
+                            type="text"
+                            className="form-input"
+                            placeholder="Filtrar corte de seguro por título o fecha..."
+                            value={insuranceCutSearch}
+                            onChange={(e) => setInsuranceCutSearch(e.target.value)}
+                            style={{ marginBottom: 0, fontSize: '0.8rem' }}
+                          />
+                          <select
+                            className="form-select"
+                            aria-label="Seleccionar corte de seguro"
+                            value={selectedInsuranceCutId}
+                            onChange={(e) => setSelectedInsuranceCutId(e.target.value)}
+                            disabled={loadingSources.insurance_cuts && filteredInsuranceCuts.length === 0}
+                            style={{ marginBottom: 0, fontSize: '0.82rem' }}
+                          >
+                            {loadingSources.insurance_cuts && filteredInsuranceCuts.length === 0 ? (
+                              <option value="">Cargando cortes de seguro...</option>
+                            ) : filteredInsuranceCuts.length === 0 ? (
+                              <option value="">No hay cortes de seguro guardados</option>
+                            ) : (
+                              filteredInsuranceCuts.map((c) => (
+                                <option key={c.id} value={String(c.id)}>
+                                  {c.title || `Corte de Seguro al ${formatDate(c.cutoffDate)}`}
+                                </option>
+                              ))
+                            )}
+                          </select>
                         </div>
-                      )}
-                    </>
-                  )}
-
-                  {pickerSource === 'daily_cuts' && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                      <select
-                        className="form-select"
-                        aria-label="Seleccionar corte diario"
-                        value={selectedDailyCutId}
-                        onChange={(e) => setSelectedDailyCutId(e.target.value)}
-                        style={{ marginBottom: 0, fontSize: '0.82rem' }}
-                      >
-                        {dailyCuts.length === 0 ? (
-                          <option value="">No hay cortes diarios guardados</option>
-                        ) : (
-                          dailyCuts.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.title || `Corte ${formatDate(c.startDate)} al ${formatDate(c.endDate)}`}
-                            </option>
-                          ))
+                        {selectedInsuranceCutObj && (
+                          <div style={{ fontSize: '0.74rem', color: 'var(--color-text-light)', backgroundColor: 'var(--color-surface)', padding: '0.42rem 0.65rem', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-border-subtle)' }}>
+                            <strong>Seleccionado:</strong> {selectedInsuranceCutObj.title || 'Corte de Seguro'} · Corte al {formatDate(selectedInsuranceCutObj.cutoffDate)}
+                            {(selectedInsuranceCutObj.totals?.totalWithIva ?? selectedInsuranceCutObj.totalsData?.totalWithIva) !== undefined
+                              ? ` · Prima c/IVA $${formatCurrency(selectedInsuranceCutObj.totals?.totalWithIva ?? selectedInsuranceCutObj.totalsData?.totalWithIva)}`
+                              : ''}
+                          </div>
                         )}
-                      </select>
-                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.76rem', cursor: 'pointer' }}>
-                        <input
-                          type="checkbox"
-                          checked={includeFullCutDetail}
-                          onChange={(e) => setIncludeFullCutDetail(e.target.checked)}
-                        />
-                        Incluir tablas detalladas tipo Excel (Congelados, Preparados y Servicios) al insertar/copiar
-                      </label>
-                    </div>
-                  )}
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.76rem', cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            checked={includeFullCutDetail}
+                            onChange={(e) => setIncludeFullCutDetail(e.target.checked)}
+                          />
+                          Incluir tabla detallada de productos asegurados al insertar/copiar
+                        </label>
+                      </div>
+                    )}
 
-                  {pickerSource === 'insurance_cuts' && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                      <select
-                        className="form-select"
-                        aria-label="Seleccionar corte de seguro"
-                        value={selectedInsuranceCutId}
-                        onChange={(e) => setSelectedInsuranceCutId(e.target.value)}
-                        style={{ marginBottom: 0, fontSize: '0.82rem' }}
+                    <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', paddingTop: '0.2rem' }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={Boolean(busySystemAction) || Boolean(loadingSources[pickerSource])}
+                        onClick={() => handleSystemAction('insert', 'table')}
+                        style={{ fontSize: '0.76rem', padding: '0.34rem 0.7rem' }}
                       >
-                        {insuranceCuts.length === 0 ? (
-                          <option value="">No hay cortes de seguro guardados</option>
-                        ) : (
-                          insuranceCuts.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.title || `Corte de Seguro al ${formatDate(c.cutoffDate)}`}
-                            </option>
-                          ))
-                        )}
-                      </select>
-                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.76rem', cursor: 'pointer' }}>
-                        <input
-                          type="checkbox"
-                          checked={includeFullCutDetail}
-                          onChange={(e) => setIncludeFullCutDetail(e.target.checked)}
-                        />
-                        Incluir tabla detallada de productos asegurados al insertar/copiar
-                      </label>
-                    </div>
-                  )}
-
-                  <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', paddingTop: '0.2rem' }}>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      disabled={Boolean(busySystemAction)}
-                      onClick={() => handleSystemAction('insert', 'table')}
-                      style={{ fontSize: '0.76rem', padding: '0.34rem 0.7rem' }}
-                    >
-                      <Table2 size={14} /> Insertar Tabla en el Correo
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-outline"
-                      disabled={Boolean(busySystemAction)}
-                      onClick={() => handleSystemAction('copy', 'table')}
-                      style={{ fontSize: '0.76rem', padding: '0.34rem 0.7rem' }}
-                    >
-                      <ClipboardCopy size={14} /> Copiar Datos (Excel)
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-outline"
-                      disabled={Boolean(busySystemAction)}
-                      onClick={() => handleSystemAction('attach', 'pdf')}
-                      style={{ fontSize: '0.76rem', padding: '0.34rem 0.7rem' }}
-                    >
-                      {busySystemAction === 'attach:pdf' ? <RefreshCw size={14} className="spin" /> : <FileOutput size={14} style={{ color: '#ef4444' }} />}
-                      Adjuntar PDF (.pdf)
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-outline"
-                      disabled={Boolean(busySystemAction)}
-                      onClick={() => handleSystemAction('attach', 'xlsx')}
-                      style={{ fontSize: '0.76rem', padding: '0.34rem 0.7rem' }}
-                    >
-                      {busySystemAction === 'attach:xlsx' ? <RefreshCw size={14} className="spin" /> : <FileSpreadsheet size={14} style={{ color: '#10b981' }} />}
-                      Adjuntar Excel (.xlsx)
-                    </button>
-                    {pickerSource !== 'insurance_cuts' && (
+                        <Table2 size={14} /> Insertar Tabla en el Correo
+                      </button>
                       <button
                         type="button"
                         className="btn btn-outline"
-                        disabled={Boolean(busySystemAction)}
-                        onClick={() => handleSystemAction('attach', 'word')}
+                        disabled={Boolean(busySystemAction) || Boolean(loadingSources[pickerSource])}
+                        onClick={() => handleSystemAction('copy', 'table')}
                         style={{ fontSize: '0.76rem', padding: '0.34rem 0.7rem' }}
                       >
-                        {busySystemAction === 'attach:word' ? <RefreshCw size={14} className="spin" /> : <FileText size={14} style={{ color: '#3b82f6' }} />}
-                        Adjuntar Word (.doc)
+                        <ClipboardCopy size={14} /> Copiar Datos (Excel)
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        disabled={Boolean(busySystemAction) || Boolean(loadingSources[pickerSource])}
+                        onClick={() => handleSystemAction('attach', 'pdf')}
+                        style={{ fontSize: '0.76rem', padding: '0.34rem 0.7rem' }}
+                      >
+                        {busySystemAction === 'attach:pdf' ? <RefreshCw size={14} className="spin" /> : <FileOutput size={14} style={{ color: '#ef4444' }} />}
+                        Adjuntar PDF (.pdf)
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        disabled={Boolean(busySystemAction) || Boolean(loadingSources[pickerSource])}
+                        onClick={() => handleSystemAction('attach', 'xlsx')}
+                        style={{ fontSize: '0.76rem', padding: '0.34rem 0.7rem' }}
+                      >
+                        {busySystemAction === 'attach:xlsx' ? <RefreshCw size={14} className="spin" /> : <FileSpreadsheet size={14} style={{ color: '#10b981' }} />}
+                        Adjuntar Excel (.xlsx)
+                      </button>
+                      {pickerSource !== 'insurance_cuts' && (
+                        <button
+                          type="button"
+                          className="btn btn-outline"
+                          disabled={Boolean(busySystemAction) || Boolean(loadingSources[pickerSource])}
+                          onClick={() => handleSystemAction('attach', 'word')}
+                          style={{ fontSize: '0.76rem', padding: '0.34rem 0.7rem' }}
+                        >
+                          {busySystemAction === 'attach:word' ? <RefreshCw size={14} className="spin" /> : <FileText size={14} style={{ color: '#3b82f6' }} />}
+                          Adjuntar Word (.doc)
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
-            </div>
+                )}
+              </div>
+            )}
 
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label className="form-label">Mensaje</label>

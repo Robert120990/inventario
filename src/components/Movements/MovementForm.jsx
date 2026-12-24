@@ -374,7 +374,7 @@ const MovementForm = ({ onCancel, initialData }) => {
 
         {/* Section 3: Productos */}
         <div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', borderBottom: '2px solid var(--color-border)', paddingBottom: '0.5rem', marginBottom: '1.5rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: '0.5rem', borderBottom: '2px solid var(--color-border)', paddingBottom: '0.5rem', marginBottom: '1.5rem' }}>
             <h3 style={{ fontSize: '1.125rem', color: 'var(--color-primary)', margin: 0 }}>
               Selección de Productos
             </h3>
@@ -442,7 +442,7 @@ const MovementForm = ({ onCancel, initialData }) => {
                         </div>
                       )}
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(75px, 1fr))', gap: '0.5rem' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 110px), 1fr))', gap: '0.5rem' }}>
                       <div className="form-group" style={{ marginBottom: 0 }}>
                         <label className="form-label" style={{ fontSize: '0.75rem' }}>Temp °C</label>
                         <input type="number" step="0.1" className="form-input" value={item.temperature} onChange={(e) => handleItemChange(index, 'temperature', e.target.value)} placeholder="-18.0" />

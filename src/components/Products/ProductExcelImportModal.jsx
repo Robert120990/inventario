@@ -327,7 +327,7 @@ const ProductExcelImportModal = ({ onClose }) => {
             </div>
 
             {/* Summary Metrics */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '0.75rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 150px), 1fr))', gap: '0.75rem' }}>
               <div className="card" style={{ padding: '0.75rem 1rem', textAlign: 'center', borderLeft: '3px solid var(--color-primary)' }}>
                 <div style={{ fontSize: '1.25rem', fontWeight: '700', color: 'var(--color-primary)' }}>{parsedItems.length}</div>
                 <div style={{ fontSize: '0.75rem', color: 'var(--color-text-light)' }}>Productos en Archivo</div>
@@ -356,7 +356,7 @@ const ProductExcelImportModal = ({ onClose }) => {
                 <span>Crear automáticamente productos nuevos no registrados (Stock = 0)</span>
               </label>
 
-              <div style={{ position: 'relative', minWidth: '180px', flex: '1 1 200px' }}>
+              <div style={{ position: 'relative', minWidth: 0, flex: '1 1 min(100%, 180px)' }}>
                 <Search size={14} style={{ position: 'absolute', left: '8px', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-light)' }} />
                 <input
                   type="text"

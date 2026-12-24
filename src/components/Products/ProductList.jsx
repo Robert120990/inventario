@@ -183,7 +183,7 @@ const ProductList = () => {
           <SlidersHorizontal size={18} /> Búsqueda avanzada
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.75rem', alignItems: 'end' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 150px), 1fr))', gap: '0.75rem', alignItems: 'end' }}>
           <div className="form-group" style={{ marginBottom: 0, gridColumn: '1 / -1' }}>
             <label className="form-label" htmlFor="product-search">Código o descripción</label>
             <div style={{ position: 'relative' }}>

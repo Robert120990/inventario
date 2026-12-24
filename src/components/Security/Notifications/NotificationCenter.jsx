@@ -188,9 +188,9 @@ const NotificationCenter = () => {
             aria-labelledby="notification-modal-title"
             style={{ maxWidth: '500px', width: '95%' }}
           >
-            <div className="topbar" style={{ marginBottom: '1.5rem', borderBottom: 'none' }}>
-              <h2 id="notification-modal-title" style={{ fontSize: '1.25rem', color: 'var(--color-primary)' }}>Crear Notificación del Sistema</h2>
-              <button type="button" className="btn btn-outline" onClick={() => setIsModalOpen(false)} aria-label="Cerrar modal de notificación" style={{ padding: '0.25rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '1.25rem' }}>
+              <h2 id="notification-modal-title" style={{ fontSize: '1.15rem', margin: 0, color: 'var(--color-primary)' }}>Crear Notificación del Sistema</h2>
+              <button type="button" className="btn btn-outline" onClick={() => setIsModalOpen(false)} aria-label="Cerrar modal de notificación" style={{ padding: '0.35rem', minWidth: '36px', minHeight: '36px', flexShrink: 0 }}>
                 <X size={18} />
               </button>
             </div>

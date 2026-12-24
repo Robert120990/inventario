@@ -167,7 +167,7 @@ const RoleForm = ({ onCancel, initialData }) => {
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
             <span style={{ fontSize: '0.85rem', fontWeight: '600' }}>Matriz de Permisos del Rol:</span>
-            <div style={{ display: 'flex', gap: '0.4rem' }}>
+            <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
               <button type="button" className="btn btn-outline" onClick={() => handleSetAll(true)} style={{ fontSize: '0.75rem', padding: '0.25rem 0.5rem' }}>
                 <Check size={13} style={{ color: 'var(--color-success)' }} /> Todo
               </button>
@@ -201,7 +201,7 @@ const RoleForm = ({ onCancel, initialData }) => {
                           <strong style={{ fontSize: '0.75rem', color: 'var(--color-primary)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                             {groupObj.group}
                           </strong>
-                          <div style={{ display: 'flex', gap: '0.4rem' }}>
+                          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
                             <button
                               type="button"
                               onClick={() => handleToggleGroup(groupObj.group, true)}

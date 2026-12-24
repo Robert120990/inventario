@@ -683,7 +683,7 @@ const MovementList = ({ initialDraft = null, onDraftConsumed = null }) => {
       <div className="card" style={{ marginBottom: '1.15rem', padding: '0.85rem 1.1rem' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
           {/* Search Input */}
-          <div style={{ position: 'relative', flex: '1 1 220px', minWidth: '180px', maxWidth: '420px' }}>
+          <div style={{ position: 'relative', flex: '1 1 min(100%, 200px)', minWidth: 0, maxWidth: '420px' }}>
             <Search size={16} style={{ position: 'absolute', left: '11px', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-light)' }} />
             <input
               type="text"

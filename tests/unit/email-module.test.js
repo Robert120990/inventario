@@ -1,6 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { zipSync, strToU8 } from 'fflate';
 import pool, { MIGRATIONS } from '../../server/db.js';
 import app from '../../api/index.js';
@@ -1412,5 +1415,35 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
 
         const zipPreview = parseZipDirectoryPreview(docxZip);
         assert.ok(zipPreview.entries.some((e) => e.path === 'word/document.xml'));
+    });
+
+    it('ComposeEmailModal mantiene visible y seleccionable el selector de Movimientos y Cortes sin colapso flex', () => {
+        const currentDir = path.dirname(fileURLToPath(import.meta.url));
+        const rootDir = path.resolve(currentDir, '../..');
+        const composeSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/ComposeEmailModal.jsx'), 'utf8');
+        const cssSrc = fs.readFileSync(path.join(rootDir, 'src/index.css'), 'utf8');
+
+        // 1. Protección global contra colapso flex-shrink en cuerpos de modales con scroll
+        assert.match(cssSrc, /\.modal-scroll-body\s*>\s*\*\s*\{[\s\S]*flex-shrink:\s*0;/);
+
+        // 2. Contraste legible de <option> y color-scheme en temas oscuros
+        assert.match(cssSrc, /select option,\s*\r?\n\s*select optgroup\s*\{[\s\S]*background-color:\s*var\(--color-card\)/);
+        assert.match(cssSrc, /\[data-theme="motion"\][\s\S]*color-scheme:\s*dark;/);
+
+        // 3. El contenedor del selector de Movimientos/Cortes tiene flexShrink: 0 y NO usa overflow: 'hidden'
+        const pickerBlockMatch = composeSrc.match(/Selector integrado de Datos[\s\S]{0,650}aria-expanded=\{showSystemPicker\}/);
+        assert.ok(pickerBlockMatch, 'Debe existir el bloque del selector integrado de Movimientos y Cortes');
+        assert.match(pickerBlockMatch[0], /flexShrink:\s*0/);
+        assert.doesNotMatch(pickerBlockMatch[0], /overflow:\s*['"]hidden['"]/);
+
+        // 4. Precarga bajo demanda de las 3 fuentes (Movimientos, Cortes Diarios y Cortes de Seguro) + guarda contra reinicio del modal
+        assert.match(composeSrc, /fetchMovements/);
+        assert.match(composeSrc, /fetchDailyCuts/);
+        assert.match(composeSrc, /fetchInsuranceCuts/);
+        assert.match(composeSrc, /lastInitKeyRef/);
+        assert.match(composeSrc, /EMPTY_ATTACHMENTS/);
+        assert.match(composeSrc, /aria-label="Seleccionar movimiento"/);
+        assert.match(composeSrc, /aria-label="Seleccionar corte diario"/);
+        assert.match(composeSrc, /aria-label="Seleccionar corte de seguro"/);
     });
 });

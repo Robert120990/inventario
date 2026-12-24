@@ -161,7 +161,7 @@ const SystemLog = () => {
       {/* Filters */}
       <div className="card" style={{ marginBottom: '1.5rem', padding: '1rem 1.5rem' }}>
         <form onSubmit={handleSearchSubmit} style={{ display: 'flex', flexWrap: 'wrap', gap: '1rem', alignItems: 'flex-end' }}>
-          <div className="form-group" style={{ flex: 2, minWidth: '220px', marginBottom: 0 }}>
+          <div className="form-group" style={{ flex: '2 1 min(100%, 200px)', minWidth: 0, marginBottom: 0 }}>
             <label className="form-label" style={{ fontSize: '0.75rem' }}>Buscar por usuario o detalle</label>
             <div style={{ position: 'relative' }}>
               <input
@@ -176,7 +176,7 @@ const SystemLog = () => {
             </div>
           </div>
 
-          <div className="form-group" style={{ flex: 1, minWidth: '160px', marginBottom: 0 }}>
+          <div className="form-group" style={{ flex: '1 1 min(100%, 145px)', minWidth: 0, marginBottom: 0 }}>
             <label className="form-label" style={{ fontSize: '0.75rem' }}>Filtrar por Módulo</label>
             <select className="form-select" value={selectedModule} onChange={(e) => setSelectedModule(e.target.value)}>
               <option value="all">Todos los Módulos</option>
@@ -190,7 +190,7 @@ const SystemLog = () => {
             </select>
           </div>
 
-          <div className="form-group" style={{ flex: 1, minWidth: '160px', marginBottom: 0 }}>
+          <div className="form-group" style={{ flex: '1 1 min(100%, 145px)', minWidth: 0, marginBottom: 0 }}>
             <label className="form-label" style={{ fontSize: '0.75rem' }}>Filtrar por Acción</label>
             <select className="form-select" value={selectedAction} onChange={(e) => setSelectedAction(e.target.value)}>
               <option value="all">Todas las Acciones</option>

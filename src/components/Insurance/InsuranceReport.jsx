@@ -1099,7 +1099,7 @@ const InsuranceReport = () => {
           backgroundColor: 'rgba(79, 70, 229, 0.08)',
           border: '1px solid rgba(79, 70, 229, 0.3)'
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flex: '1 1 min(100%, 240px)', minWidth: 0 }}>
             <div style={{
               width: '36px',
               height: '36px',
@@ -1108,12 +1108,13 @@ const InsuranceReport = () => {
               color: isLocked ? '#4f46e5' : '#f59e0b',
               display: 'flex',
               alignItems: 'center',
-              justifyContent: 'center'
+              justifyContent: 'center',
+              flexShrink: 0
             }}>
               {isLocked ? <Lock size={18} /> : <Unlock size={18} />}
             </div>
 
-            <div>
+            <div style={{ minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <strong style={{ fontSize: '0.95rem', color: 'var(--color-text)' }}>
                   Corte Congelado: {activeCut.title}
@@ -1163,7 +1164,7 @@ const InsuranceReport = () => {
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
             {(allowEditCut ||
               (activeCut.dteStatus && activeCut.dteStatus !== 'UNBILLED') ||
               (activeCut.dte_status && activeCut.dte_status !== 'UNBILLED') ||
