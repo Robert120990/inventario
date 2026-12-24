@@ -1,5 +1,41 @@
 [
   {
+    "id": "5dc185d",
+    "version": "v2.7.185",
+    "commit": "5dc185d",
+    "fullCommit": "5dc185df79f04cbd3c8d27649ca9fcbd68037ebd",
+    "description": "Selector de movimientos y cortes en correo y responsive movil 320px",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-24",
+    "time": "13:09",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "fix",
+        "text": "Selector de movimientos y cortes en correo y responsive movil 320px"
+      }
+    ]
+  },
+  {
+    "id": "d701b19",
+    "version": "v2.7.184",
+    "commit": "d701b19",
+    "fullCommit": "d701b19313029ce2728ec503b63ea05a7f34d98b",
+    "description": "Bump version to v2.7.183",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-24",
+    "time": "12:44",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "improvement",
+        "text": "Bump version to v2.7.183"
+      }
+    ]
+  },
+  {
     "id": "6d65b10",
     "version": "v2.7.183",
     "commit": "6d65b10",
@@ -152,7 +188,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-12-23",
     "time": "12:49",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -170,7 +206,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-12-09",
     "time": "21:32",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -2664,42 +2700,6 @@
       {
         "type": "improvement",
         "text": "Change DB_HOST and DB_PASS values"
-      }
-    ]
-  },
-  {
-    "id": "0412712",
-    "version": "v2.7.35",
-    "commit": "0412712",
-    "fullCommit": "0412712ca3589c23ce55145a4f0263529c71452a",
-    "description": "Ux: add retry button to loading screen",
-    "author": "Roberto",
-    "date": "2026-03-20",
-    "time": "11:55",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Ux: add retry button to loading screen"
-      }
-    ]
-  },
-  {
-    "id": "07df411",
-    "version": "v2.7.34",
-    "commit": "07df411",
-    "fullCommit": "07df4119413063cacda05796bc4dd1ccc55a7ece",
-    "description": "Reduce connection timeouts for faster fail-fast behavior",
-    "author": "Roberto",
-    "date": "2026-03-20",
-    "time": "11:55",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Reduce connection timeouts for faster fail-fast behavior"
       }
     ]
   }
