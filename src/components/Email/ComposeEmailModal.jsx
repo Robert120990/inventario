@@ -34,6 +34,7 @@ import {
   clearEmailDraft
 } from '../../utils/emailSettingsUtils';
 import {
+  formatCutEmailSubject,
   buildDailyCutEmailTables,
   generateDailyCutAttachmentFile,
   buildInsuranceCutEmailTables,
@@ -611,8 +612,8 @@ const ComposeEmailModal = ({
           }
         } else {
           const file = await generateDailyCutAttachmentFile(cut, format, { contractRates });
-          if (!subject.trim() && cut.title) {
-            setSubject(`Corte Diario: ${cut.title}`);
+          if (!subject.trim()) {
+            setSubject(formatCutEmailSubject(cut));
           }
           appendGeneratedAttachment(file);
         }

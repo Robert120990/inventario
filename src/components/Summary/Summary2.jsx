@@ -1432,9 +1432,9 @@ const Summary2 = ({ openHistoryOnLoad }) => {
     reportGrandTotal
   ]);
 
-  const emailSubject = activeCut?.title
-    ? `Corte Diario: ${activeCut.title} (${formatDate(startDate)} al ${formatDate(endDate)})`
-    : `Cuadro Cliente Cuarto Frío (${formatDate(startDate)} al ${formatDate(endDate)})`;
+  const emailSubject = (startDate && endDate)
+    ? `Corte del día ${formatDate(startDate)} al día ${formatDate(endDate)}`
+    : (activeCut?.title || 'Corte de Almacenamiento');
 
   const emailTemplateVariables = useMemo(() => ({
     cliente: clientName,

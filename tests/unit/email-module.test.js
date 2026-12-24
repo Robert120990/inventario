@@ -1247,7 +1247,8 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
         };
 
         const dailyBuilt = buildDailyCutEmailTables(sampleDailyCut, { includeDetail: true });
-        assert.match(dailyBuilt.subject, /22 de diciembre 2026/);
+        assert.equal(dailyBuilt.subject, 'Corte del día 16/12/2026 al día 22/12/2026');
+        assert.doesNotMatch(dailyBuilt.subject, /Corte Diario/i);
         assert.match(dailyBuilt.html, /Almacenamiento Producto Congelado/);
         assert.match(dailyBuilt.html, /Almacenamiento Productos Preparados/);
         assert.match(dailyBuilt.html, /Rastra hábil/);

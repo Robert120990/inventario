@@ -22,8 +22,20 @@ const countInclusiveDays = (startDate, endDate) => {
   return Math.max(1, Math.round((d2.getTime() - d1.getTime()) / 86400000) + 1);
 };
 
+export const formatCutEmailSubject = (cut = {}) => {
+  const startDate = String(cut?.startDate || '').slice(0, 10);
+  const endDate = String(cut?.endDate || '').slice(0, 10);
+  if (startDate && endDate) {
+    return `Corte del día ${formatDate(startDate)} al día ${formatDate(endDate)}`;
+  }
+  if (startDate || endDate) {
+    return `Corte del día ${formatDate(startDate || endDate)}`;
+  }
+  return cut?.title || 'Corte de Almacenamiento';
+};
+
 /**
- * Normaliza parámetros completos y genera tablas HTML (resumen + detalle tipo Excel) para un Corte Diario.
+ * Normaliza parámetros completos y genera tablas HTML (resumen + detalle tipo Excel) para un Corte.
  */
 export const buildDailyCutEmailTables = (cut = {}, { includeDetail = true, contractRates = CONTRACT_INFO } = {}) => {
   const rates = contractRates || CONTRACT_INFO;
@@ -64,8 +76,8 @@ export const buildDailyCutEmailTables = (cut = {}, { includeDetail = true, contr
     ? Number(savedTotals.grandTotal)
     : Number((reportSubtotal + reportIva).toFixed(2));
 
-  const titleLabel = cut?.title || `Corte Diario (${formatDate(startDate)} al ${formatDate(endDate)})`;
-  const subject = `Corte Diario: ${titleLabel}`;
+  const subject = formatCutEmailSubject({ ...cut, startDate, endDate });
+  const titleLabel = cut?.title || subject;
 
   const summaryHtml = buildSummaryTableHtml({
     title: titleLabel,

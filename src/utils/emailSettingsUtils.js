@@ -78,7 +78,7 @@ export const DOCUMENT_TEMPLATE_DEFS = [
     ],
     defaultFormats: ['pdf', 'xlsx'],
     variables: ['{{cliente}}', '{{titulo}}', '{{fecha_inicio}}', '{{fecha_fin}}', '{{dias}}', '{{almacenaje}}', '{{servicios}}', '{{subtotal}}', '{{iva}}', '{{total}}'],
-    defaultSubject: 'Corte Diario: {{titulo}} ({{fecha_inicio}} al {{fecha_fin}})',
+    defaultSubject: 'Corte del día {{fecha_inicio}} al día {{fecha_fin}}',
     defaultBody: 'Estimados,\n\nSe adjunta el reporte de Cuadro Cliente Cuarto Frío ({{cliente}}) correspondiente al período del {{fecha_inicio}} al {{fecha_fin}} ({{dias}} días).\n\nResumen financiero:\n- Almacenaje: {{almacenaje}}\n- Servicios extraordinarios: {{servicios}}\n- Subtotal: {{subtotal}}\n- IVA: {{iva}}\n- Total General: {{total}}\n\nSaludos cordiales.'
   },
   {
