@@ -1,5 +1,41 @@
 [
   {
+    "id": "b204ce3",
+    "version": "v2.7.187",
+    "commit": "b204ce3",
+    "fullCommit": "b204ce315b5d8b8baf68b60959cf296738711db7",
+    "description": "Usar formato de asunto Corte del dia X al dia Y en correos de cortes",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-24",
+    "time": "13:29",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "fix",
+        "text": "Usar formato de asunto Corte del dia X al dia Y en correos de cortes"
+      }
+    ]
+  },
+  {
+    "id": "6a9439c",
+    "version": "v2.7.186",
+    "commit": "6a9439c",
+    "fullCommit": "6a9439c5d3d00bafd17a7444042f6a754d4967fc",
+    "description": "Bump version to v2.7.185",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-24",
+    "time": "13:09",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "improvement",
+        "text": "Bump version to v2.7.185"
+      }
+    ]
+  },
+  {
     "id": "5dc185d",
     "version": "v2.7.185",
     "commit": "5dc185d",
@@ -152,7 +188,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-12-23",
     "time": "13:05",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -170,7 +206,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-12-23",
     "time": "12:49",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -2664,42 +2700,6 @@
       {
         "type": "improvement",
         "text": "Use atomic movement update endpoint"
-      }
-    ]
-  },
-  {
-    "id": "fd05fc3",
-    "version": "v2.7.37",
-    "commit": "fd05fc3",
-    "fullCommit": "fd05fc3d5be5596134ac7ea223a06eff06e557db",
-    "description": "Add atomic movement update endpoint",
-    "author": "Ing. Raúl Sosa",
-    "date": "2026-08-11",
-    "time": "21:48",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Add atomic movement update endpoint"
-      }
-    ]
-  },
-  {
-    "id": "bb57e76",
-    "version": "v2.7.36",
-    "commit": "bb57e76",
-    "fullCommit": "bb57e76b91c046ab6f66d81ebfb0fc30135e17ac",
-    "description": "Change DB_HOST and DB_PASS values",
-    "author": "Roberto Orellana",
-    "date": "2026-07-30",
-    "time": "23:46",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Change DB_HOST and DB_PASS values"
       }
     ]
   }
