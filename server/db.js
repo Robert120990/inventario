@@ -43,6 +43,7 @@ export const MIGRATIONS = [
                 `CREATE TABLE IF NOT EXISTS users (
                     id INT AUTO_INCREMENT PRIMARY KEY,
                     username VARCHAR(50) UNIQUE NOT NULL,
+                    email VARCHAR(150) UNIQUE NULL,
                     password VARCHAR(255) NOT NULL,
                     role ENUM('admin', 'user') DEFAULT 'user',
                     isActive TINYINT(1) DEFAULT 1,
@@ -513,6 +514,72 @@ export const MIGRATIONS = [
             await addColIfMissing('user_email_accounts', 'preferences_json LONGTEXT NULL AFTER signature_html', 'preferences_json');
             await addColIfMissing('user_email_accounts', 'templates_json LONGTEXT NULL AFTER preferences_json', 'templates_json');
             await addColIfMissing('user_email_accounts', 'contacts_json LONGTEXT NULL AFTER templates_json', 'contacts_json');
+        }
+    },
+    {
+        version: '010_user_assigned_email_and_login',
+        description: 'Asignación única de correo electrónico por usuario (users.email) y sincronización con cuentas IMAP/SMTP',
+        run: async (connection) => {
+            const [cols] = await connection.query("SHOW COLUMNS FROM users LIKE 'email'");
+            if (cols.length === 0) {
+                await connection.query('ALTER TABLE users ADD COLUMN email VARCHAR(150) NULL AFTER username');
+            }
+
+            await connection.query("UPDATE users SET email = NULL WHERE email = ''");
+
+            // Vincular automáticamente el correo configurado en user_email_accounts al usuario propietario si aún no tiene email asignado
+            try {
+                const [existingUsers] = await connection.query('SELECT id, email FROM users');
+                const usedEmails = new Set(
+                    (existingUsers || [])
+                        .map((u) => String(u.email || '').trim().toLowerCase())
+                        .filter(Boolean)
+                );
+                const usersWithoutEmail = new Set(
+                    (existingUsers || [])
+                        .filter((u) => !String(u.email || '').trim())
+                        .map((u) => Number(u.id))
+                );
+
+                const [emailAccounts] = await connection.query(
+                    'SELECT userId, email FROM user_email_accounts ORDER BY updated_at DESC'
+                );
+                for (const acc of emailAccounts || []) {
+                    const uid = Number(acc.userId);
+                    const clean = String(acc.email || '').trim().toLowerCase();
+                    if (!clean || !usersWithoutEmail.has(uid) || usedEmails.has(clean)) continue;
+                    await connection.query(
+                        "UPDATE users SET email = ? WHERE id = ? AND (email IS NULL OR email = '')",
+                        [clean, uid]
+                    );
+                    usedEmails.add(clean);
+                    usersWithoutEmail.delete(uid);
+                }
+            } catch {
+                // Continuar si user_email_accounts aún está vacía o en mocks de pruebas
+            }
+
+            const [userEmailIdx] = await connection.query("SHOW INDEX FROM users WHERE Key_name = 'idx_users_email'");
+            if (userEmailIdx.length === 0) {
+                try {
+                    await connection.query('CREATE UNIQUE INDEX idx_users_email ON users (email)');
+                } catch {
+                    try {
+                        await connection.query('CREATE INDEX idx_users_email ON users (email)');
+                    } catch {
+                        // Ignorar si ya existe otro índice sobre email
+                    }
+                }
+            }
+
+            try {
+                const [accEmailIdx] = await connection.query("SHOW INDEX FROM user_email_accounts WHERE Key_name = 'idx_user_email_accounts_email'");
+                if (accEmailIdx.length === 0) {
+                    await connection.query('CREATE INDEX idx_user_email_accounts_email ON user_email_accounts (email)');
+                }
+            } catch {
+                // Ignorar en entornos sin tabla user_email_accounts
+            }
         }
     }
 ];

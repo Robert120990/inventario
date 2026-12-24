@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useInventory } from '../../context/InventoryContext';
-import { Plus, UserCheck, UserX, User, Shield, Key, Edit2, Trash2, GitBranch } from 'lucide-react';
+import { Plus, UserCheck, UserX, User, Edit2, Trash2, GitBranch, Mail, CheckCircle2 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import UserForm from './UserForm';
 import { formatDate } from '../../utils/formatUtils';
@@ -71,7 +71,7 @@ const UserList = ({ onConfigureAccess }) => {
             <User size={24} style={{ color: 'var(--color-primary)' }} /> Gestión de Cuentas de Usuario
           </h1>
           <p style={{ color: 'var(--color-text-light)', fontSize: '0.875rem' }}>
-            Administra los usuarios con acceso al sistema, asignación de roles y credenciales.
+            Administra los usuarios con acceso al sistema, correo electrónico asignado, roles y credenciales.
           </p>
         </div>
         {allowCreate && (
@@ -87,6 +87,7 @@ const UserList = ({ onConfigureAccess }) => {
             <thead>
               <tr>
                 <th>Usuario</th>
+                <th>Correo Asignado</th>
                 <th>Rol Asignado</th>
                 <th>Estado</th>
                 <th>Último Acceso</th>
@@ -105,6 +106,27 @@ const UserList = ({ onConfigureAccess }) => {
                           <span className="badge badge-primary" style={{ fontSize: '0.65rem' }}>Tú</span>
                         )}
                       </div>
+                    </td>
+                    <td>
+                      {u.email ? (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap', fontSize: '0.82rem' }}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', color: 'var(--color-text)' }}>
+                            <Mail size={13} style={{ color: 'var(--color-primary)', flexShrink: 0 }} />
+                            {u.email}
+                          </span>
+                          {u.hasEmailConfigured && (
+                            <span
+                              className="badge badge-success"
+                              style={{ fontSize: '0.64rem', display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}
+                              title="Buzón IMAP/SMTP sincronizado para este usuario"
+                            >
+                              <CheckCircle2 size={10} /> IMAP/SMTP
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <span style={{ fontSize: '0.78rem', color: 'var(--color-text-muted)' }}>Sin correo asignado</span>
+                      )}
                     </td>
                     <td>
                       <span className={`badge ${u.role === 'admin' ? 'badge-primary' : 'badge-gray'}`}>
@@ -169,7 +191,7 @@ const UserList = ({ onConfigureAccess }) => {
               })}
               {users.length === 0 && (
                 <tr>
-                  <td colSpan="5" style={{ textAlign: 'center', padding: '2rem' }}>No hay usuarios registrados.</td>
+                  <td colSpan="6" style={{ textAlign: 'center', padding: '2rem' }}>No hay usuarios registrados.</td>
                 </tr>
               )}
             </tbody>

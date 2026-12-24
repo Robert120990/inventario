@@ -1,6 +1,18 @@
 const CACHE_NAME = 'inventario-shell-v5-ondemand';
 const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg', '/pwa-icon.svg'];
 
+const isValidStaticAssetResponse = (pathname, response) => {
+  if (!response || !response.ok) return false;
+  const ct = String(response.headers.get('content-type') || '').toLowerCase();
+  if ((pathname.endsWith('.js') || pathname.endsWith('.mjs')) && ct.includes('text/html')) {
+    return false;
+  }
+  if (pathname.endsWith('.css') && ct.includes('text/html')) {
+    return false;
+  }
+  return true;
+};
+
 self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE_NAME).then(cache => cache.addAll(APP_SHELL))
@@ -25,6 +37,15 @@ self.addEventListener('message', event => {
     return;
   }
 
+  if (event.data.type === 'CLEAR_RUNTIME_CACHE') {
+    event.waitUntil(
+      caches.delete(CACHE_NAME).then(() =>
+        caches.open(CACHE_NAME).then(cache => cache.addAll(APP_SHELL).catch(() => {}))
+      )
+    );
+    return;
+  }
+
   if (event.data.type === 'CACHE_ACTIVE_ASSETS' && Array.isArray(event.data.urls)) {
     event.waitUntil(
       caches.open(CACHE_NAME).then(cache =>
@@ -44,7 +65,7 @@ self.addEventListener('message', event => {
             const cached = await cache.match(normalizedUrl);
             if (cached) return;
             const res = await fetch(normalizedUrl);
-            if (res && res.ok) {
+            if (isValidStaticAssetResponse(parsed.pathname, res)) {
               await cache.put(normalizedUrl, res);
             }
           })
@@ -56,7 +77,7 @@ self.addEventListener('message', event => {
 
 self.addEventListener('fetch', event => {
   const request = event.request;
-  if (request.method !== 'GET') return;
+  if (request.method !== 'GET' || !request.url || !request.url.startsWith('http')) return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
 
@@ -98,12 +119,12 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Chunks JS y hojas CSS: Network-first con fallback exacto al asset cacheado
-  if (url.pathname.endsWith('.js') || url.pathname.endsWith('.css')) {
+  // Chunks JS y hojas CSS: Network-first con validación MIME anti-HTML fallback y respaldo al asset cacheado
+  if (url.pathname.endsWith('.js') || url.pathname.endsWith('.mjs') || url.pathname.endsWith('.css')) {
     event.respondWith(
       fetch(request)
         .then(response => {
-          if (response.ok) {
+          if (isValidStaticAssetResponse(url.pathname, response)) {
             const clone = response.clone();
             caches.open(CACHE_NAME).then(cache => cache.put(request, clone));
           }

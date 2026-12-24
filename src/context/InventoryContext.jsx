@@ -44,7 +44,11 @@ export const apiFetch = async (url, options = {}) => {
     headers['Authorization'] = `Bearer ${token}`;
   }
   try {
-    const response = await window.fetch(url, { ...options, headers });
+    const response = await window.fetch(url, {
+      cache: options.cache || 'no-store',
+      ...options,
+      headers
+    });
     if (response.status === 502 || response.status === 503 || response.status === 504) {
       setOnDemandConnectivity({
         isOnline: typeof navigator !== 'undefined' ? Boolean(navigator.onLine) : true,
@@ -442,20 +446,31 @@ export const InventoryProvider = ({ children }) => {
         if (!prev?.id) return prev;
         const freshSelf = bootData.users.find(u => Number(u.id) === Number(prev.id));
         if (freshSelf && freshSelf.permissions !== undefined) {
+          const nextEmail = freshSelf.email !== undefined ? (freshSelf.email || null) : (prev.email || null);
           const hasChanged =
+            prev.username !== freshSelf.username ||
+            (prev.email || null) !== nextEmail ||
             prev.role !== freshSelf.role ||
             prev.role_id !== freshSelf.role_id ||
             prev.roleName !== freshSelf.roleName ||
             JSON.stringify(prev.permissions) !== JSON.stringify(freshSelf.permissions);
 
           if (hasChanged) {
-            return {
+            const updatedSelf = {
               ...prev,
+              username: freshSelf.username || prev.username,
+              email: nextEmail,
               permissions: freshSelf.permissions,
               role: freshSelf.role,
               role_id: freshSelf.role_id,
               roleName: freshSelf.roleName
             };
+            try {
+              localStorage.setItem('inv_current_user', JSON.stringify(updatedSelf));
+            } catch {
+              // noop
+            }
+            return updatedSelf;
           }
         }
         return prev;
@@ -1731,6 +1746,22 @@ export const InventoryProvider = ({ children }) => {
       const data = await res.json().catch(() => null);
       if (Array.isArray(data)) {
         setUsers(data);
+        setCurrentUser(prev => {
+          if (!prev?.id) return prev;
+          const freshSelf = data.find(u => Number(u.id) === Number(prev.id));
+          if (!freshSelf) return prev;
+          const nextEmail = freshSelf.email || null;
+          if (prev.username !== freshSelf.username || (prev.email || null) !== nextEmail) {
+            const updatedSelf = { ...prev, username: freshSelf.username, email: nextEmail };
+            try {
+              localStorage.setItem('inv_current_user', JSON.stringify(updatedSelf));
+            } catch {
+              // noop
+            }
+            return updatedSelf;
+          }
+          return prev;
+        });
         return data;
       }
       return [];
@@ -2526,25 +2557,52 @@ export const InventoryProvider = ({ children }) => {
     }
   };
 
-  // Secure Server-Side Login
-  const login = async (username, password) => {
-    const cleanUser = (username || '').trim();
+  const syncCurrentUserEmail = useCallback((nextEmail) => {
+    const normalized = String(nextEmail || '').trim().toLowerCase() || null;
+    setCurrentUser((prev) => {
+      if (!prev?.id || (prev.email || null) === normalized) return prev;
+      const updated = { ...prev, email: normalized };
+      try {
+        localStorage.setItem('inv_current_user', JSON.stringify(updated));
+      } catch {
+        // noop
+      }
+      return updated;
+    });
+    setUsers((prev) => (
+      Array.isArray(prev)
+        ? prev.map((u) => (Number(u?.id) === Number(currentUserId) ? { ...u, email: normalized } : u))
+        : prev
+    ));
+  }, [currentUserId]);
+
+  // Secure Server-Side Login (soporta usuario o correo electrónico)
+  const login = async (identifier, password) => {
+    const cleanUser = (identifier || '').trim();
     const cleanPass = (password || '').trim();
 
     if (!cleanUser || !cleanPass) {
-      return { success: false, message: 'Ingresa usuario y contraseña.' };
+      return { success: false, message: 'Ingresa tu usuario o correo electrónico y contraseña.' };
     }
 
     try {
       const res = await apiFetch(`${API_BASE_URL}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: cleanUser, password: cleanPass })
+        body: JSON.stringify({ username: cleanUser, identifier: cleanUser, password: cleanPass })
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (res.ok && data.success) {
+        try {
+          const prevSaved = JSON.parse(localStorage.getItem('inv_current_user') || 'null');
+          if (prevSaved?.id && String(prevSaved.id) !== String(data.user?.id)) {
+            clearSensitiveOfflineSnapshots();
+          }
+        } catch {
+          // noop
+        }
         localStorage.setItem('inv_token', data.token);
         localStorage.setItem('inv_current_user', JSON.stringify(data.user));
         localStorage.setItem('inv_session_id', data.sessionId);
@@ -2789,6 +2847,7 @@ export const InventoryProvider = ({ children }) => {
     refreshData,
     login,
     logout,
+    syncCurrentUserEmail,
     totalStock,
     theme,
     setTheme,
@@ -2849,6 +2908,7 @@ export const InventoryProvider = ({ children }) => {
     fetchInventoryAdjustments,
     refreshModule,
     refreshData,
+    syncCurrentUserEmail,
     totalStock,
     theme,
     setTheme,

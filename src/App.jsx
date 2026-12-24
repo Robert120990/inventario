@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import { Menu, ShieldAlert } from 'lucide-react';
 import Sidebar from './components/Sidebar';
-import { Toaster } from 'react-hot-toast';
+import { Toaster, toast } from 'react-hot-toast';
 import Dashboard from './components/Dashboard';
 import { InventoryProvider, useInventory } from './context/InventoryContext';
 import Login from './components/Login/Login';
@@ -31,6 +31,7 @@ const ChangeHistory = lazy(() => import('./components/Security/Changelog/ChangeH
 const NotificationCenter = lazy(() => import('./components/Security/Notifications/NotificationCenter'));
 const UserManual = lazy(() => import('./components/Security/Manual/UserManual'));
 const EmailClient = lazy(() => import('./components/Email/EmailClient'));
+const MyProfileModal = lazy(() => import('./components/Security/Profile/MyProfileModal'));
 
 // Cola escalonada de módulos secundarios filtrada por permisos RBAC para disponibilidad offline OnDemand
 const OFFLINE_LAZY_MODULES = [
@@ -77,6 +78,8 @@ function AppContent() {
   } = useInventory();
   const [currentView, setCurrentView] = useState('dashboard');
   const [targetAccessUserId, setTargetAccessUserId] = useState(null);
+  const [pendingMovementDraft, setPendingMovementDraft] = useState(null);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
@@ -235,7 +238,12 @@ function AppContent() {
       case 'products':
         return canView('products') ? <ProductList /> : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
       case 'movements':
-        return canView('movements') ? <MovementList /> : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
+        return canView('movements') ? (
+          <MovementList
+            initialDraft={pendingMovementDraft}
+            onDraftConsumed={() => setPendingMovementDraft(null)}
+          />
+        ) : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
       case 'inventory-count':
         return canView('inventory-count') ? <InventoryCount /> : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
       case 'summary':
@@ -283,7 +291,21 @@ function AppContent() {
 
       case 'email':
         return canView('email')
-          ? <EmailClient />
+          ? (
+            <EmailClient
+              onPrefillMovement={(draft, stats) => {
+                setPendingMovementDraft(draft);
+                handleNavigate('movements');
+                const matched = Number(stats?.matchedItemsCount || 0);
+                const rows = Number(stats?.totalExtractedRows || 0);
+                toast.success(
+                  rows > 0
+                    ? `Formulario prellenado desde correo (${matched}/${rows} producto(s) reconocidos).`
+                    : 'Formulario de movimiento prellenado con datos del correo.'
+                );
+              }}
+            />
+          )
           : <UnauthorizedView onGoHome={goHome} canGoHome={allowDashboard} />;
 
       case 'settings':
@@ -307,6 +329,7 @@ function AppContent() {
         setIsCollapsed={setIsSidebarCollapsed}
         isMobileOpen={isMobileMenuOpen}
         closeMobileMenu={() => setIsMobileMenuOpen(false)}
+        onOpenProfile={() => { setProfileModalOpen(true); setIsMobileMenuOpen(false); }}
       />
       {isMobileMenuOpen && (
         <button type="button" className="sidebar-backdrop" aria-label="Cerrar menú" onClick={() => setIsMobileMenuOpen(false)} />
@@ -369,6 +392,14 @@ function AppContent() {
           onSelectCut={handleSelectCutFromModal} 
           activeCutId={activeDailyCutId || selectedCutForSummary?.id}
         />
+      )}
+      {profileModalOpen && (
+        <Suspense fallback={null}>
+          <MyProfileModal
+            isOpen={profileModalOpen}
+            onClose={() => setProfileModalOpen(false)}
+          />
+        </Suspense>
       )}
     </div>
   );

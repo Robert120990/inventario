@@ -140,9 +140,12 @@ export const registerCutRoutes = (router) => {
             if (!cleanStartDate || !cleanEndDate) {
                 return res.status(400).json({ error: 'Las fechas de inicio y fin son obligatorias.' });
             }
+            if (cleanStartDate > cleanEndDate) {
+                return res.status(400).json({ error: 'La fecha de inicio no puede ser posterior a la fecha de fin del corte.' });
+            }
 
-            const autoTitle = title || `Corte ${cleanStartDate} al ${cleanEndDate}`;
-            const autoClient = clientName || 'SUPER SELECTOS';
+            const autoTitle = String(title || '').trim() || `Corte ${cleanStartDate} al ${cleanEndDate}`;
+            const autoClient = String(clientName || '').trim() || 'Avícola Salvadoreña S.A. DE C.V.';
 
             const jsonCongelados = typeof congeladosData === 'string' ? congeladosData : JSON.stringify(congeladosData);
             const jsonPreparados = typeof preparadosData === 'string' ? preparadosData : JSON.stringify(preparadosData);
@@ -242,6 +245,11 @@ export const registerCutRoutes = (router) => {
             const newClient = clientName !== undefined ? clientName : current.clientName;
             const newStartDate = formatSqlDateOnly(startDate !== undefined ? startDate : current.startDate);
             const newEndDate = formatSqlDateOnly(endDate !== undefined ? endDate : current.endDate);
+            if (!newStartDate || !newEndDate || newStartDate > newEndDate) {
+                await connection.rollback();
+                txStarted = false;
+                return res.status(400).json({ error: 'El rango de fechas del corte diario es inválido (la fecha de inicio debe ser menor o igual a la fecha final).' });
+            }
             const newIsLocked = isLocked !== undefined ? (isLocked ? 1 : 0) : current.isLocked;
 
             const newCongelados = congeladosData !== undefined
@@ -479,8 +487,15 @@ export const registerCutRoutes = (router) => {
             if (!cleanCutoffDate) {
                 return res.status(400).json({ error: 'La fecha de corte es obligatoria.' });
             }
+            if (cleanStartDate && cleanStartDate > cleanCutoffDate) {
+                return res.status(400).json({ error: 'La fecha de inicio no puede ser posterior a la fecha de corte de seguro.' });
+            }
+            const safePremiumRate = Number(premiumRate);
+            if (!Number.isFinite(safePremiumRate) || safePremiumRate < 0 || safePremiumRate > 100) {
+                return res.status(400).json({ error: 'La tasa de prima de seguro debe ser un valor numérico válido no negativo.' });
+            }
 
-            const autoTitle = title || `Corte de Seguro al ${cleanCutoffDate}`;
+            const autoTitle = String(title || '').trim() || `Corte de Seguro al ${cleanCutoffDate}`;
             const jsonRows = typeof rowsData === 'string' ? rowsData : JSON.stringify(rowsData);
             const jsonTotals = typeof totalsData === 'string' ? totalsData : JSON.stringify(totalsData);
 
@@ -488,7 +503,7 @@ export const registerCutRoutes = (router) => {
                 `INSERT INTO insurance_cuts 
                 (id, title, customerName, warehouseName, startDate, cutoffDate, premiumRate, isLocked, rowsData, totalsData, created_by)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                [id, autoTitle, customerName, warehouseName, cleanStartDate, cleanCutoffDate, premiumRate, isLocked ? 1 : 0, jsonRows, jsonTotals, actor]
+                [id, autoTitle, customerName, warehouseName, cleanStartDate, cleanCutoffDate, safePremiumRate, isLocked ? 1 : 0, jsonRows, jsonTotals, actor]
             );
 
             await logSystemEvent({
@@ -507,7 +522,7 @@ export const registerCutRoutes = (router) => {
                 warehouseName,
                 startDate: cleanStartDate,
                 cutoffDate: cleanCutoffDate,
-                premiumRate,
+                premiumRate: safePremiumRate,
                 isLocked: Boolean(isLocked),
                 dteStatus: 'UNBILLED',
                 created_by: actor
@@ -580,7 +595,17 @@ export const registerCutRoutes = (router) => {
             const newWarehouse = warehouseName !== undefined ? warehouseName : current.warehouseName;
             const newStartDate = formatSqlDateOnly(startDate !== undefined ? startDate : current.startDate);
             const newCutoffDate = formatSqlDateOnly(cutoffDate !== undefined ? cutoffDate : current.cutoffDate);
-            const newPremiumRate = premiumRate !== undefined ? premiumRate : current.premiumRate;
+            if (!newCutoffDate || (newStartDate && newStartDate > newCutoffDate)) {
+                await connection.rollback();
+                txStarted = false;
+                return res.status(400).json({ error: 'El rango de fechas del corte de seguro es inválido.' });
+            }
+            const newPremiumRate = premiumRate !== undefined ? Number(premiumRate) : Number(current.premiumRate);
+            if (!Number.isFinite(newPremiumRate) || newPremiumRate < 0 || newPremiumRate > 100) {
+                await connection.rollback();
+                txStarted = false;
+                return res.status(400).json({ error: 'La tasa de prima de seguro debe ser un valor numérico válido no negativo.' });
+            }
             const newIsLocked = isLocked !== undefined ? (isLocked ? 1 : 0) : current.isLocked;
 
             const newRows = rowsData !== undefined

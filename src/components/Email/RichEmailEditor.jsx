@@ -1,14 +1,17 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useImperativeHandle } from 'react';
 import DOMPurify from 'dompurify';
 import {
-  Bold, Italic, Underline, List, ListOrdered,
-  AlignLeft, AlignCenter, AlignRight, Palette,
+  Bold, Italic, Underline, Strikethrough, List, ListOrdered,
+  AlignLeft, AlignCenter, AlignRight, AlignJustify, Palette, Highlighter,
   Table2, Image as ImageIcon, Link2, RemoveFormatting,
-  FileSpreadsheet, Check, X
+  FileSpreadsheet, Check, X, Indent, Outdent, Minus, Undo2, Redo2
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import {
   MAX_INLINE_IMAGE_BYTES,
+  EMAIL_FONT_SIZES,
+  EMAIL_FONT_FAMILIES,
+  convertLegacyFontTagsToSpans,
   escapeHtml,
   buildEditableTableHtml,
   normalizeEmailTableHtml,
@@ -20,10 +23,31 @@ const TEXT_COLORS = [
   { label: 'Negro', value: '#0f172a' },
   { label: 'Gris', value: '#475569' },
   { label: 'Azul', value: '#0067c0' },
+  { label: 'Azul marino', value: '#1e3a8a' },
   { label: 'Verde', value: '#059669' },
   { label: 'Ámbar', value: '#b45309' },
+  { label: 'Naranja', value: '#ea580c' },
   { label: 'Rojo', value: '#c42b1c' },
   { label: 'Morado', value: '#7c3aed' }
+];
+
+const HIGHLIGHT_COLORS = [
+  { label: 'Amarillo intenso', value: '#ffff00' },
+  { label: 'Amarillo suave', value: '#fef08a' },
+  { label: 'Verde claro', value: '#bbf7d0' },
+  { label: 'Celeste', value: '#bae6fd' },
+  { label: 'Durazno', value: '#fed7aa' },
+  { label: 'Rosa suave', value: '#fbcfe8' },
+  { label: 'Gris claro', value: '#e2e8f0' }
+];
+
+const BLOCK_FORMATS = [
+  { label: 'Texto normal', value: 'P' },
+  { label: 'Título grande', value: 'H1' },
+  { label: 'Subtítulo', value: 'H2' },
+  { label: 'Encabezado', value: 'H3' },
+  { label: 'Cita', value: 'BLOCKQUOTE' },
+  { label: 'Monoespaciado', value: 'PRE' }
 ];
 
 const PURIFY_CONFIG = {
@@ -42,7 +66,8 @@ const PURIFY_CONFIG = {
 };
 
 const sanitizeEditorHtml = (rawHtml) => {
-  const purified = DOMPurify.sanitize(String(rawHtml || ''), PURIFY_CONFIG);
+  const normalizedFonts = convertLegacyFontTagsToSpans(String(rawHtml || ''));
+  const purified = DOMPurify.sanitize(normalizedFonts, PURIFY_CONFIG);
   if (typeof document === 'undefined') return purified;
 
   const wrapper = document.createElement('div');
@@ -107,6 +132,7 @@ const RichEmailEditor = ({
   onChange,
   onFilesAdded,
   documentTableHtml = '',
+  ref = null,
   placeholder = 'Escribe tu mensaje, pega tablas desde Excel/Word o capturas de pantalla (Ctrl+V)...',
   minHeight = 190
 }) => {
@@ -116,7 +142,12 @@ const RichEmailEditor = ({
   const lastResetKeyRef = useRef(null);
 
   const [isDragging, setIsDragging] = useState(false);
-  const [openPopover, setOpenPopover] = useState(null); // 'color' | 'table' | 'link' | null
+  const [openPopover, setOpenPopover] = useState(null); // 'color' | 'highlight' | 'table' | 'link' | null
+  const [fontSize, setFontSize] = useState('14px');
+  const [fontFamily, setFontFamily] = useState(EMAIL_FONT_FAMILIES[0].value);
+  const [blockFormat, setBlockFormat] = useState('P');
+  const [customTextColor, setCustomTextColor] = useState('#0067c0');
+  const [customHighlightColor, setCustomHighlightColor] = useState('#fef08a');
   const [tableRows, setTableRows] = useState(3);
   const [tableCols, setTableCols] = useState(3);
   const [linkUrl, setLinkUrl] = useState('https://');
@@ -218,9 +249,122 @@ const RichEmailEditor = ({
     if (typeof document.execCommand === 'function') {
       document.execCommand(command, false, value);
     }
+    if (editorRef.current && /<font\b/i.test(editorRef.current.innerHTML)) {
+      editorRef.current.innerHTML = convertLegacyFontTagsToSpans(editorRef.current.innerHTML);
+    }
     saveSelection();
     emitChange();
   };
+
+  const applyFontSize = useCallback((targetPx) => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    setFontSize(targetPx);
+    restoreSelection();
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+
+    const range = sel.getRangeAt(0);
+    if (!range.collapsed && typeof document.execCommand === 'function') {
+      document.execCommand('fontSize', false, '7');
+      editor.querySelectorAll('font[size="7"]').forEach((fontEl) => {
+        const span = document.createElement('span');
+        span.style.fontSize = targetPx;
+        while (fontEl.firstChild) {
+          span.appendChild(fontEl.firstChild);
+        }
+        fontEl.replaceWith(span);
+      });
+      saveSelection();
+      emitChange();
+      return;
+    }
+
+    // Si no hay texto seleccionado, insertar contenedor con tamaño activo para lo que el usuario escriba a continuación
+    const span = document.createElement('span');
+    span.style.fontSize = targetPx;
+    span.appendChild(document.createTextNode('\u200B'));
+    range.insertNode(span);
+    const caret = document.createRange();
+    caret.setStart(span.firstChild, 1);
+    caret.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(caret);
+    savedRangeRef.current = caret.cloneRange();
+    emitChange();
+  }, [restoreSelection, saveSelection, emitChange]);
+
+  const stepFontSize = (delta) => {
+    const idx = EMAIL_FONT_SIZES.findIndex((s) => s.value === fontSize);
+    const baseIdx = idx >= 0 ? idx : 4; // 14px
+    const nextIdx = Math.min(EMAIL_FONT_SIZES.length - 1, Math.max(0, baseIdx + delta));
+    applyFontSize(EMAIL_FONT_SIZES[nextIdx].value);
+  };
+
+  const applyFontFamily = (nextFamily) => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    setFontFamily(nextFamily);
+    restoreSelection();
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+
+    const range = sel.getRangeAt(0);
+    if (!range.collapsed && typeof document.execCommand === 'function') {
+      document.execCommand('fontName', false, '__INV_FONT_MARKER__');
+      editor.querySelectorAll('font[face="__INV_FONT_MARKER__"]').forEach((fontEl) => {
+        const span = document.createElement('span');
+        span.style.fontFamily = nextFamily;
+        while (fontEl.firstChild) {
+          span.appendChild(fontEl.firstChild);
+        }
+        fontEl.replaceWith(span);
+      });
+      saveSelection();
+      emitChange();
+      return;
+    }
+
+    const span = document.createElement('span');
+    span.style.fontFamily = nextFamily;
+    span.appendChild(document.createTextNode('\u200B'));
+    range.insertNode(span);
+    const caret = document.createRange();
+    caret.setStart(span.firstChild, 1);
+    caret.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(caret);
+    savedRangeRef.current = caret.cloneRange();
+    emitChange();
+  };
+
+  const applyHighlightColor = (colorValue) => {
+    restoreSelection();
+    if (typeof document.execCommand === 'function') {
+      const applied = document.execCommand('hiliteColor', false, colorValue);
+      if (!applied) {
+        document.execCommand('backColor', false, colorValue);
+      }
+    }
+    saveSelection();
+    emitChange();
+  };
+
+  const applyBlockFormat = (tagValue) => {
+    setBlockFormat(tagValue);
+    restoreSelection();
+    if (typeof document.execCommand === 'function') {
+      document.execCommand('formatBlock', false, `<${tagValue}>`);
+    }
+    saveSelection();
+    emitChange();
+  };
+
+  useImperativeHandle(ref, () => ({
+    insertHtml: (html, opts) => insertHtmlAtCursor(html, opts),
+    getHtml: () => editorRef.current?.innerHTML || '',
+    focus: () => editorRef.current?.focus()
+  }), [insertHtmlAtCursor]);
 
   const handleInsertInlineImages = async (imageFiles) => {
     for (const file of imageFiles) {
@@ -359,25 +503,107 @@ const RichEmailEditor = ({
 
   return (
     <div className="rich-email-editor">
-      {/* Barra de herramientas */}
+      {/* Barra de herramientas completa */}
       <div className="rich-email-toolbar" role="toolbar" aria-label="Formato del mensaje">
-        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('bold')} title="Negrita" aria-label="Negrita">
-          <Bold size={15} />
+        {/* Tipo de fuente */}
+        <select
+          className="rich-email-select"
+          aria-label="Tipo de letra"
+          title="Tipo de letra"
+          value={fontFamily}
+          onMouseDown={saveSelection}
+          onChange={(e) => applyFontFamily(e.target.value)}
+        >
+          {EMAIL_FONT_FAMILIES.map((f) => (
+            <option key={f.label} value={f.value}>{f.label}</option>
+          ))}
+        </select>
+
+        {/* Tamaño de letra + botones A- / A+ */}
+        <select
+          className="rich-email-select rich-email-select-size"
+          aria-label="Tamaño de letra"
+          title="Tamaño de letra"
+          value={fontSize}
+          onMouseDown={saveSelection}
+          onChange={(e) => applyFontSize(e.target.value)}
+        >
+          {EMAIL_FONT_SIZES.map((s) => (
+            <option key={s.value} value={s.value}>{s.label}</option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="rich-email-tool-btn"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => stepFontSize(-1)}
+          title="Disminuir tamaño de letra (A-)"
+          aria-label="Disminuir tamaño de letra"
+          style={{ fontSize: '0.72rem', fontWeight: 700 }}
+        >
+          A-
         </button>
-        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('italic')} title="Cursiva" aria-label="Cursiva">
-          <Italic size={15} />
+        <button
+          type="button"
+          className="rich-email-tool-btn"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => stepFontSize(1)}
+          title="Aumentar tamaño de letra (A+)"
+          aria-label="Aumentar tamaño de letra"
+          style={{ fontSize: '0.76rem', fontWeight: 700 }}
+        >
+          A+
         </button>
-        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('underline')} title="Subrayado" aria-label="Subrayado">
-          <Underline size={15} />
-        </button>
+
+        {/* Formato de párrafo / títulos */}
+        <select
+          className="rich-email-select"
+          aria-label="Estilo de párrafo"
+          title="Estilo de párrafo o título"
+          value={blockFormat}
+          onMouseDown={saveSelection}
+          onChange={(e) => applyBlockFormat(e.target.value)}
+        >
+          {BLOCK_FORMATS.map((b) => (
+            <option key={b.value} value={b.value}>{b.label}</option>
+          ))}
+        </select>
 
         <span className="rich-email-toolbar-sep" aria-hidden="true" />
 
-        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('insertUnorderedList')} title="Lista con viñetas" aria-label="Lista con viñetas">
-          <List size={15} />
+        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('bold')} title="Negrita (Ctrl+B)" aria-label="Negrita">
+          <Bold size={15} />
         </button>
-        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('insertOrderedList')} title="Lista numerada" aria-label="Lista numerada">
-          <ListOrdered size={15} />
+        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('italic')} title="Cursiva (Ctrl+I)" aria-label="Cursiva">
+          <Italic size={15} />
+        </button>
+        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('underline')} title="Subrayado (Ctrl+U)" aria-label="Subrayado">
+          <Underline size={15} />
+        </button>
+        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('strikeThrough')} title="Tachado" aria-label="Tachado">
+          <Strikethrough size={15} />
+        </button>
+
+        <button
+          type="button"
+          className={`rich-email-tool-btn${openPopover === 'color' ? ' active' : ''}`}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => togglePopover('color')}
+          title="Color de letra"
+          aria-label="Color de letra"
+        >
+          <Palette size={15} />
+        </button>
+
+        <button
+          type="button"
+          className={`rich-email-tool-btn${openPopover === 'highlight' ? ' active' : ''}`}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => togglePopover('highlight')}
+          title="Color de resaltado / fondo"
+          aria-label="Color de resaltado"
+        >
+          <Highlighter size={15} />
         </button>
 
         <span className="rich-email-toolbar-sep" aria-hidden="true" />
@@ -391,19 +617,26 @@ const RichEmailEditor = ({
         <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('justifyRight')} title="Alinear a la derecha" aria-label="Alinear a la derecha">
           <AlignRight size={15} />
         </button>
+        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('justifyFull')} title="Justificar texto" aria-label="Justificar texto">
+          <AlignJustify size={15} />
+        </button>
 
         <span className="rich-email-toolbar-sep" aria-hidden="true" />
 
-        <button
-          type="button"
-          className={`rich-email-tool-btn${openPopover === 'color' ? ' active' : ''}`}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => togglePopover('color')}
-          title="Color de texto"
-          aria-label="Color de texto"
-        >
-          <Palette size={15} />
+        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('insertUnorderedList')} title="Lista con viñetas" aria-label="Lista con viñetas">
+          <List size={15} />
         </button>
+        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('insertOrderedList')} title="Lista numerada" aria-label="Lista numerada">
+          <ListOrdered size={15} />
+        </button>
+        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('outdent')} title="Disminuir sangría" aria-label="Disminuir sangría">
+          <Outdent size={15} />
+        </button>
+        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('indent')} title="Aumentar sangría" aria-label="Aumentar sangría">
+          <Indent size={15} />
+        </button>
+
+        <span className="rich-email-toolbar-sep" aria-hidden="true" />
 
         <button
           type="button"
@@ -453,6 +686,25 @@ const RichEmailEditor = ({
           type="button"
           className="rich-email-tool-btn"
           onMouseDown={(e) => e.preventDefault()}
+          onClick={() => insertHtmlAtCursor('<hr style="border: none; border-top: 1px solid #cbd5e1; margin: 12px 0;" />')}
+          title="Insertar línea divisoria"
+          aria-label="Insertar línea divisoria"
+        >
+          <Minus size={15} />
+        </button>
+
+        <span className="rich-email-toolbar-sep" aria-hidden="true" />
+
+        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('undo')} title="Deshacer (Ctrl+Z)" aria-label="Deshacer">
+          <Undo2 size={15} />
+        </button>
+        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('redo')} title="Rehacer (Ctrl+Y)" aria-label="Rehacer">
+          <Redo2 size={15} />
+        </button>
+        <button
+          type="button"
+          className="rich-email-tool-btn"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => execCommand('removeFormat')}
           title="Limpiar formato"
           aria-label="Limpiar formato"
@@ -473,10 +725,10 @@ const RichEmailEditor = ({
         )}
       </div>
 
-      {/* Paneles inline (Color, Tabla, Enlace) sin usar window.prompt */}
+      {/* Paneles inline (Color, Resaltado, Tabla, Enlace) sin usar window.prompt */}
       {openPopover === 'color' && (
         <div className="rich-email-popover">
-          <span style={{ fontSize: '0.75rem', fontWeight: 600 }}>Color:</span>
+          <span style={{ fontSize: '0.75rem', fontWeight: 600 }}>Color de letra:</span>
           {TEXT_COLORS.map((c) => (
             <button
               key={c.value}
@@ -492,7 +744,73 @@ const RichEmailEditor = ({
               }}
             />
           ))}
+          <label
+            title="Elegir color personalizado"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.73rem', cursor: 'pointer', marginLeft: '0.25rem' }}
+          >
+            Otro:
+            <input
+              type="color"
+              value={customTextColor}
+              onChange={(e) => {
+                setCustomTextColor(e.target.value);
+                execCommand('foreColor', e.target.value);
+              }}
+              style={{ width: '24px', height: '24px', padding: 0, border: 'none', background: 'none', cursor: 'pointer' }}
+            />
+          </label>
           <button type="button" className="rich-email-tool-btn" onClick={() => setOpenPopover(null)} aria-label="Cerrar selector de color">
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      {openPopover === 'highlight' && (
+        <div className="rich-email-popover">
+          <span style={{ fontSize: '0.75rem', fontWeight: 600 }}>Resaltado:</span>
+          {HIGHLIGHT_COLORS.map((c) => (
+            <button
+              key={c.value}
+              type="button"
+              className="rich-email-color-swatch"
+              style={{ backgroundColor: c.value }}
+              title={c.label}
+              aria-label={`Resaltado ${c.label}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                applyHighlightColor(c.value);
+                setOpenPopover(null);
+              }}
+            />
+          ))}
+          <button
+            type="button"
+            className="btn btn-outline"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              applyHighlightColor('transparent');
+              setOpenPopover(null);
+            }}
+            style={{ padding: '0.18rem 0.45rem', fontSize: '0.72rem', minHeight: '24px' }}
+          >
+            Sin fondo
+          </button>
+          <label
+            title="Resaltado personalizado"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.73rem', cursor: 'pointer' }}
+          >
+            Otro:
+            <input
+              type="color"
+              value={customHighlightColor}
+              onChange={(e) => {
+                setCustomHighlightColor(e.target.value);
+                applyHighlightColor(e.target.value);
+              }}
+              style={{ width: '24px', height: '24px', padding: 0, border: 'none', background: 'none', cursor: 'pointer' }}
+            />
+          </label>
+          <button type="button" className="rich-email-tool-btn" onClick={() => setOpenPopover(null)} aria-label="Cerrar selector de resaltado">
             <X size={14} />
           </button>
         </div>

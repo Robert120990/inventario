@@ -3,7 +3,7 @@ import { useInventory } from '../../context/InventoryContext';
 import { 
   FileText, Download, FileSpreadsheet, FileOutput, Layers, Package, 
   Snowflake, Lock, Unlock, History, RotateCcw, Save, Receipt,
-  CheckCircle2, RefreshCw, Search, X, Check, Eye, Pencil, Plus, Trash2, Zap, Mail
+  CheckCircle2, RefreshCw, Search, X, Check, Eye, Pencil, Plus, Trash2, Zap, Mail, ClipboardCopy
 } from 'lucide-react';
 import { formatDate, formatCurrency, formatPrice } from '../../utils/formatUtils';
 import { CONTRACT_INFO, EXTRA_SERVICE_PRESETS, resolveServiceDetails } from '../../utils/contractRates';
@@ -18,7 +18,8 @@ import {
 import MovementForm from '../Movements/MovementForm';
 import SipeBillingModal from '../Billing/SipeBillingModal';
 import SendDocumentEmailModal from '../Email/SendDocumentEmailModal';
-import { buildSummaryTableHtml } from '../../utils/emailHtmlUtils';
+import { buildSummaryTableHtml, copyRichTableToClipboard } from '../../utils/emailHtmlUtils';
+import { buildDailyCutEmailTables } from '../../utils/emailSystemDataBuilders';
 import { ensureCascadingIntegrity, calculateStorageTotals } from '../../utils/summary2Engine';
 import { exportSummary2PDF, exportSummary2Word } from '../../utils/summary2Exporters';
 
@@ -1588,6 +1589,38 @@ const Summary2 = ({ openHistoryOnLoad }) => {
               </button>
               <button className="btn btn-outline" onClick={handleExportWord} title="Descargar reporte en Word">
                 <FileText size={16} /> Word
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={async () => {
+                  const built = buildDailyCutEmailTables(
+                    {
+                      id: activeCut?.id || null,
+                      title: activeCut?.title || `Cuadro Cliente Cuarto Frío (${formatDate(startDate)} al ${formatDate(endDate)})`,
+                      clientName,
+                      startDate,
+                      endDate,
+                      congeladosData: showCongelados ? congeladosRows : [],
+                      preparadosData: showPreparados ? preparadosRows : [],
+                      servicesData,
+                      totals: {
+                        totalAlmacenaje: reportTotalAlmacenaje,
+                        totalServicios,
+                        subtotal: reportSubtotal,
+                        iva: reportIva,
+                        grandTotal: reportGrandTotal
+                      }
+                    },
+                    { includeDetail: true }
+                  );
+                  const cp = await copyRichTableToClipboard({ html: built.html });
+                  if (cp.ok) toast.success('Datos del corte copiados al portapapeles (listos para pegar en Excel o Correo).');
+                  else toast.error(cp.error);
+                }}
+                title="Copiar tablas completas del corte para pegar en Excel o en un correo"
+              >
+                <ClipboardCopy size={16} /> Copiar Datos
               </button>
               <button
                 type="button"

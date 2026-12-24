@@ -8,6 +8,8 @@ import { DatePicker, getLocalDateStr } from '../Common/DatePicker';
 const MovementForm = ({ onCancel, initialData }) => {
   const { products, addMovement, updateMovement, documentTypes, currentUser } = useInventory();
   const [error, setError] = useState('');
+  const isEditing = Boolean(initialData?.id);
+  const fromEmailSubject = initialData?._fromEmailSubject || '';
   
   const [formData, setFormData] = useState(() => {
     if (initialData) {
@@ -19,7 +21,7 @@ const MovementForm = ({ onCancel, initialData }) => {
           unitPrice: s.unitPrice !== undefined ? s.unitPrice : s.value,
           value: s.value || ''
         })),
-        items: initialData.items.map(it => {
+        items: (initialData.items || []).map(it => {
           const p = products.find(prod => 
             prod.id === it.productId || 
             String(prod.id) === String(it.productId) || 
@@ -28,7 +30,7 @@ const MovementForm = ({ onCancel, initialData }) => {
           );
           return {
             ...it,
-            searchQuery: p ? `${p.sku} - ${p.description}` : (it.sku ? `${it.sku}` : ''),
+            searchQuery: p ? `${p.sku} - ${p.description}` : (it.searchQuery || (it.sku ? `${it.sku}` : '')),
             showDropdown: false
           };
         })
@@ -209,6 +211,8 @@ const MovementForm = ({ onCancel, initialData }) => {
 
     const movementToSave = {
       ...formData,
+      _fromEmailSubject: undefined,
+      _fromEmailSender: undefined,
       items: formData.items.map(it => ({
         productId: it.productId,
         temperature: it.temperature !== '' && it.temperature !== null ? Number(it.temperature) : null,
@@ -224,7 +228,7 @@ const MovementForm = ({ onCancel, initialData }) => {
       }))
     };
 
-    if (initialData) {
+    if (isEditing) {
       const res = await updateMovement(initialData.id, movementToSave);
       if (!res?.success) {
         const msg = res?.message || 'Error al actualizar el movimiento.';
@@ -258,11 +262,27 @@ const MovementForm = ({ onCancel, initialData }) => {
   return (
     <div onClick={closeAllDropdowns}>
       <div className="topbar">
-        <h1 className="page-title">{initialData ? 'Editar Movimiento' : 'Registrar Movimiento'}</h1>
+        <h1 className="page-title">{isEditing ? 'Editar Movimiento' : 'Registrar Movimiento'}</h1>
         <button className="btn btn-outline" onClick={onCancel}>
           <X size={18} /> Cancelar
         </button>
       </div>
+
+      {fromEmailSubject && !isEditing && (
+        <div
+          style={{
+            marginBottom: '1rem',
+            padding: '0.75rem 1rem',
+            borderRadius: 'var(--radius)',
+            backgroundColor: 'rgba(var(--color-primary-rgb, 0, 103, 192), 0.1)',
+            border: '1px solid rgba(var(--color-primary-rgb, 0, 103, 192), 0.28)',
+            fontSize: '0.84rem',
+            color: 'var(--color-text)'
+          }}
+        >
+          <strong>Prellenado desde correo:</strong> &ldquo;{fromEmailSubject}&rdquo;. Verifica los productos detectados, cantidades y temperaturas antes de guardar.
+        </div>
+      )}
 
       {error && (
         <div style={{ backgroundColor: 'var(--color-danger)', color: 'var(--color-on-danger, #ffffff)', padding: '1rem', borderRadius: 'var(--radius)', marginBottom: '1.5rem' }}>

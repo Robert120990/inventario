@@ -11,6 +11,93 @@ const DEFAULT_TABLE_STYLE = 'border-collapse: collapse; width: auto; max-width: 
 const DEFAULT_TH_STYLE = 'border: 1px solid #cbd5e1; padding: 6px 9px; background-color: #f1f5f9; color: #0f172a; font-weight: 700; text-align: left; vertical-align: top;';
 const DEFAULT_TD_STYLE = 'border: 1px solid #cbd5e1; padding: 6px 9px; color: #1e293b; vertical-align: top;';
 
+export const EMAIL_FONT_SIZES = [
+  { label: '10 px', value: '10px' },
+  { label: '11 px', value: '11px' },
+  { label: '12 px', value: '12px' },
+  { label: '13 px', value: '13px' },
+  { label: '14 px', value: '14px' },
+  { label: '16 px', value: '16px' },
+  { label: '18 px', value: '18px' },
+  { label: '20 px', value: '20px' },
+  { label: '24 px', value: '24px' },
+  { label: '28 px', value: '28px' },
+  { label: '32 px', value: '32px' }
+];
+
+export const EMAIL_FONT_FAMILIES = [
+  { label: 'Arial', value: 'Arial, Helvetica, sans-serif' },
+  { label: 'Calibri', value: 'Calibri, Arial, sans-serif' },
+  { label: 'Verdana', value: 'Verdana, Geneva, sans-serif' },
+  { label: 'Tahoma', value: 'Tahoma, Geneva, sans-serif' },
+  { label: 'Trebuchet MS', value: '"Trebuchet MS", Arial, sans-serif' },
+  { label: 'Georgia', value: 'Georgia, serif' },
+  { label: 'Times New Roman', value: '"Times New Roman", Times, serif' },
+  { label: 'Courier New', value: '"Courier New", Courier, monospace' }
+];
+
+const LEGACY_FONT_SIZE_MAP = {
+  '1': '10px',
+  '2': '12px',
+  '3': '14px',
+  '4': '16px',
+  '5': '20px',
+  '6': '24px',
+  '7': '32px'
+};
+
+/**
+ * Convierte etiquetas HTML obsoletas <font size/face/color> generadas por contentEditable
+ * en <span style="..."> compatibles con todos los clientes de correo modernos.
+ */
+export const convertLegacyFontTagsToSpans = (rawHtml, { overrideSizeSeven = null } = {}) => {
+  let html = String(rawHtml ?? '');
+  if (!html || !/<font\b/i.test(html)) return html;
+
+  for (let pass = 0; pass < 6 && /<font\b/i.test(html); pass += 1) {
+    html = html.replace(/<font\b([^>]*)>([\s\S]*?)<\/font>/gi, (_full, attrs, inner) => {
+      const styles = [];
+      const existingStyleMatch = attrs.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+      if (existingStyleMatch) {
+        const rawStyle = (existingStyleMatch[1] ?? existingStyleMatch[2] ?? '').trim().replace(/;+\s*$/, '');
+        if (rawStyle) styles.push(rawStyle);
+      }
+
+      const sizeMatch = attrs.match(/\bsize\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+      if (sizeMatch) {
+        const sizeKey = String(sizeMatch[1] ?? sizeMatch[2] ?? sizeMatch[3] ?? '').trim();
+        const mappedSize = (sizeKey === '7' && overrideSizeSeven)
+          ? overrideSizeSeven
+          : (LEGACY_FONT_SIZE_MAP[sizeKey] || null);
+        if (mappedSize) {
+          styles.push(`font-size: ${mappedSize}`);
+        }
+      }
+
+      const faceMatch = attrs.match(/\bface\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+      if (faceMatch) {
+        const faceVal = String(faceMatch[1] ?? faceMatch[2] ?? faceMatch[3] ?? '').trim().replace(/"/g, "'");
+        if (faceVal) {
+          styles.push(`font-family: ${faceVal}`);
+        }
+      }
+
+      const colorMatch = attrs.match(/\bcolor\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+      if (colorMatch) {
+        const colorVal = String(colorMatch[1] ?? colorMatch[2] ?? colorMatch[3] ?? '').trim();
+        if (colorVal) {
+          styles.push(`color: ${colorVal}`);
+        }
+      }
+
+      const styleAttr = styles.length > 0 ? ` style="${styles.join('; ')};"` : '';
+      return `<span${styleAttr}>${inner}</span>`;
+    });
+  }
+
+  return html;
+};
+
 export const escapeHtml = (value) => String(value ?? '')
   .replace(/&/g, '&amp;')
   .replace(/</g, '&lt;')
@@ -163,6 +250,8 @@ export const normalizeEmailTableHtml = (rawHtml) => {
     .replace(/\sxmlns(?::[a-z0-9-]+)?\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
     .replace(/\s(?:mso-[a-z-]+|tab-stops)\s*:[^;"']*;?/gi, '');
 
+  clean = convertLegacyFontTagsToSpans(clean);
+
   clean = clean.replace(/<table\b([^>]*)>/gi, (_, attrs) => (
     `<table${ensureInlineStyleOnTag(attrs, DEFAULT_TABLE_STYLE)}>`
   ));
@@ -180,9 +269,86 @@ export const normalizeEmailTableHtml = (rawHtml) => {
  * Envuelve el fragmento HTML del editor en un contenedor estándar compatible con clientes de correo.
  */
 export const wrapEmailHtmlDocument = (innerHtml) => {
-  const content = String(innerHtml ?? '').trim();
+  const content = convertLegacyFontTagsToSpans(String(innerHtml ?? '').trim()).replace(/\u200B/g, '');
   if (!content) return '';
   return `<div style="font-family: Arial, Helvetica, sans-serif; font-size: 14px; color: #1e293b; line-height: 1.55;">${content}</div>`;
+};
+
+/**
+ * Copia simultáneamente una tabla HTML enriquecida (para Correo, Word, Excel) y su equivalente TSV
+ * (para pegar celdas exactas en Excel / Google Sheets) en el portapapeles del navegador.
+ */
+export const copyRichTableToClipboard = async ({ html = '', plainText = '' } = {}) => {
+  const cleanHtml = String(html || '').trim();
+  const cleanText = String(plainText || '').trim() || htmlToPlainText(cleanHtml);
+  if (!cleanHtml && !cleanText) {
+    return { ok: false, error: 'No hay datos disponibles para copiar.' };
+  }
+
+  const fullHtmlDoc = `<!doctype html><html><head><meta charset="utf-8"></head><body>${cleanHtml}</body></html>`;
+
+  if (typeof navigator !== 'undefined' && navigator.clipboard) {
+    if (cleanHtml && typeof navigator.clipboard.write === 'function' && typeof ClipboardItem !== 'undefined') {
+      try {
+        const item = new ClipboardItem({
+          'text/html': new Blob([fullHtmlDoc], { type: 'text/html' }),
+          'text/plain': new Blob([cleanText], { type: 'text/plain' })
+        });
+        await navigator.clipboard.write([item]);
+        return { ok: true, mode: 'rich' };
+      } catch {
+        // Continuar al fallback de texto / selección DOM
+      }
+    }
+
+    if (typeof navigator.clipboard.writeText === 'function' && !cleanHtml) {
+      try {
+        await navigator.clipboard.writeText(cleanText);
+        return { ok: true, mode: 'text' };
+      } catch {
+        // Continuar al fallback DOM
+      }
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    const host = document.createElement('div');
+    host.contentEditable = 'true';
+    host.setAttribute('aria-hidden', 'true');
+    host.style.position = 'fixed';
+    host.style.left = '-9999px';
+    host.style.top = '0';
+    host.style.opacity = '0';
+    host.innerHTML = cleanHtml || escapeHtml(cleanText).replace(/\n/g, '<br>');
+    document.body.appendChild(host);
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(host);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+      const copied = typeof document.execCommand === 'function' && document.execCommand('copy');
+      sel?.removeAllRanges();
+      if (copied) {
+        return { ok: true, mode: 'dom' };
+      }
+    } catch {
+      // Fallback final a writeText
+    } finally {
+      document.body.removeChild(host);
+    }
+  }
+
+  if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(cleanText);
+      return { ok: true, mode: 'text' };
+    } catch {
+      return { ok: false, error: 'El navegador bloqueó el acceso al portapapeles.' };
+    }
+  }
+
+  return { ok: false, error: 'No fue posible copiar al portapapeles en este navegador.' };
 };
 
 /**

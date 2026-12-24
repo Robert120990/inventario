@@ -7,8 +7,50 @@ import nodemailer from 'nodemailer';
 
 const GCM_PREFIX = 'gcm:';
 const GCM_IV_LENGTH = 12;
-const MAX_MESSAGE_BYTES = 25 * 1024 * 1024; // 25 MB
-const MAX_ATTACHMENT_PREVIEW_BYTES = 5 * 1024 * 1024; // 5 MB
+const MAX_MESSAGE_BYTES = 50 * 1024 * 1024; // 50 MB
+const MAX_ATTACHMENT_PREVIEW_BYTES = 3 * 1024 * 1024; // 3 MB inline JSON; mayores se sirven por streaming binario
+const ATTACHMENT_CACHE_TTL_MS = 90 * 1000;
+const ATTACHMENT_CACHE_MAX_ENTRIES = 3;
+const ATTACHMENT_CACHE_MAX_BYTES = 24 * 1024 * 1024;
+const ATTACHMENT_CACHE_TOTAL_MAX_BYTES = 24 * 1024 * 1024;
+const attachmentBufferCache = new Map();
+
+const MIME_BY_EXTENSION = {
+    '.pdf': 'application/pdf',
+    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.doc': 'application/msword',
+    '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    '.xls': 'application/vnd.ms-excel',
+    '.csv': 'text/csv',
+    '.txt': 'text/plain',
+    '.json': 'application/json',
+    '.xml': 'application/xml',
+    '.html': 'text/html',
+    '.htm': 'text/html',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+    '.bmp': 'image/bmp',
+    '.svg': 'image/svg+xml',
+    '.zip': 'application/zip',
+    '.mp3': 'audio/mpeg',
+    '.wav': 'audio/wav',
+    '.mp4': 'video/mp4',
+    '.webm': 'video/webm'
+};
+
+export const resolveAttachmentMimeType = (filename = '', rawMime = '') => {
+    const cleanMime = sanitizeHeaderValue(rawMime || '', 120).toLowerCase();
+    if (cleanMime && cleanMime !== 'application/octet-stream' && cleanMime !== 'binary/octet-stream') {
+        return cleanMime;
+    }
+    const lowerName = String(filename || '').toLowerCase();
+    const dotIdx = lowerName.lastIndexOf('.');
+    const ext = dotIdx >= 0 ? lowerName.slice(dotIdx) : '';
+    return MIME_BY_EXTENSION[ext] || cleanMime || 'application/octet-stream';
+};
 export const MAX_ATTACHMENTS_COUNT = 10;
 export const MAX_TOTAL_ATTACHMENTS_BYTES = 10 * 1024 * 1024; // 10 MB
 export const MAX_INLINE_IMAGES_COUNT = 15;
@@ -365,6 +407,58 @@ export async function resolveAndAssertSafeMailHost(rawHost, deps = {}) {
     return syntax.host;
 }
 
+/**
+ * Callback dns.lookup seguro que revalida en tiempo de conexión de socket que la IP resuelta no sea interna/privada (anti-TOCTOU DNS rebinding).
+ */
+export function createSafeDnsLookup(deps = {}) {
+    if (process.env.ALLOW_PRIVATE_MAIL_HOST === 'true') {
+        return undefined;
+    }
+    const customLookup = deps.lookup;
+    return (hostname, options, callback) => {
+        const cb = typeof options === 'function' ? options : callback;
+        const opts = typeof options === 'function' ? {} : (options || {});
+        if (customLookup) {
+            Promise.resolve(customLookup(hostname, { ...opts, all: true }))
+                .then((list) => {
+                    const entries = Array.isArray(list) ? list : (list ? [list] : []);
+                    if (entries.length === 0) {
+                        const err = new Error(`Sin registros DNS para "${hostname}".`);
+                        err.code = 'ENOTFOUND';
+                        return cb(err);
+                    }
+                    const unsafe = entries.find((e) => isPrivateIp(e.address));
+                    if (unsafe) {
+                        const err = new Error(`DNS rebinding bloqueado para "${hostname}".`);
+                        err.code = 'EACCES';
+                        return cb(err);
+                    }
+                    if (opts.all) return cb(null, entries);
+                    return cb(null, entries[0].address, entries[0].family || (net.isIP(entries[0].address) || 4));
+                })
+                .catch((err) => cb(err));
+            return;
+        }
+        dns.lookup(hostname, { ...opts, all: true }, (err, addresses) => {
+            if (err) return cb(err);
+            const entries = Array.isArray(addresses) ? addresses : [];
+            if (entries.length === 0) {
+                const notFound = new Error(`Sin registros DNS para "${hostname}".`);
+                notFound.code = 'ENOTFOUND';
+                return cb(notFound);
+            }
+            const unsafe = entries.find((e) => isPrivateIp(e.address));
+            if (unsafe) {
+                const blocked = new Error(`DNS rebinding bloqueado: "${hostname}" apunta a IP interna.`);
+                blocked.code = 'EACCES';
+                return cb(blocked);
+            }
+            if (opts.all) return cb(null, entries);
+            return cb(null, entries[0].address, entries[0].family || 4);
+        });
+    };
+}
+
 export function validatePort(rawPort, fallback) {
     if (rawPort === undefined || rawPort === null || rawPort === '') return fallback;
     const n = Number.parseInt(String(rawPort), 10);
@@ -381,7 +475,36 @@ export function isValidEmailAddress(email) {
 }
 
 /**
- * Parsea y valida una lista de correos (string separado por coma/punto y coma o array).
+ * Extrae una o más direcciones de correo desde un fragmento individual
+ * (soporta "Nombre Apellido <correo@dominio.com>" y listas separadas por espacios).
+ */
+export function extractEmailsFromSegment(rawSegment) {
+    const cleaned = sanitizeHeaderValue(rawSegment, 500);
+    if (!cleaned) return [];
+
+    // Caso 1: Formato RFC 5322 con paréntesis angulares, ej. "Juan Pérez <juan@empresa.com>"
+    if (cleaned.includes('<') && cleaned.includes('>')) {
+        const bracketMatches = Array.from(cleaned.matchAll(/<([^<>]+)>/g))
+            .map((m) => sanitizeHeaderValue(m[1], 254))
+            .filter(Boolean);
+        if (bracketMatches.length > 0) {
+            return bracketMatches;
+        }
+    }
+
+    // Caso 2: Varios correos simples separados únicamente por espacios (ej. pegado desde celdas/columnas)
+    if (/\s/.test(cleaned)) {
+        const spaceTokens = cleaned.split(/\s+/).filter(Boolean);
+        if (spaceTokens.length > 1 && spaceTokens.every((tok) => tok.includes('@'))) {
+            return spaceTokens.map((tok) => sanitizeHeaderValue(tok, 254)).filter(Boolean);
+        }
+    }
+
+    return [sanitizeHeaderValue(cleaned, 254)].filter(Boolean);
+}
+
+/**
+ * Parsea y valida una lista de correos (string separado por coma, punto y coma, salto de línea o espacio, o array).
  */
 export function parseEmailList(raw, { required = false, fieldLabel = 'destinatario' } = {}) {
     if (raw === undefined || raw === null || raw === '') {
@@ -391,14 +514,15 @@ export function parseEmailList(raw, { required = false, fieldLabel = 'destinatar
         return { valid: true, emails: [] };
     }
 
-    const parts = Array.isArray(raw)
-        ? raw.flatMap((entry) => String(entry ?? '').split(/[,;]+/))
-        : String(raw).split(/[,;]+/);
+    const segments = Array.isArray(raw)
+        ? raw.flatMap((entry) => String(entry ?? '').split(/[,;\r\n]+/))
+        : String(raw).split(/[,;\r\n]+/);
+
+    const parts = segments.flatMap(extractEmailsFromSegment);
 
     const seen = new Set();
     const clean = [];
-    for (const part of parts) {
-        const addr = sanitizeHeaderValue(part, 254);
+    for (const addr of parts) {
         if (!addr) continue;
         if (!isValidEmailAddress(addr)) {
             return { valid: false, emails: [], error: `Correo inválido en "${fieldLabel}": ${addr}` };
@@ -512,12 +636,14 @@ export function createSmtpTransport(config, deps = {}) {
     const secure = config.smtp_secure !== false && config.smtp_secure !== 0 && config.smtp_secure !== '0';
     const rejectUnauthorized = config.smtp_tls_reject_unauthorized !== false && config.smtp_tls_reject_unauthorized !== 0 && config.smtp_tls_reject_unauthorized !== '0';
     const createTransport = deps.createTransport || nodemailer.createTransport;
+    const safeLookup = !deps.createTransport ? createSafeDnsLookup(deps) : undefined;
 
     return createTransport({
         host: String(config.smtp_host || '').trim(),
         port,
         secure,
         ...(rejectUnauthorized ? {} : { tls: { rejectUnauthorized: false } }),
+        ...(safeLookup ? { dnsLookup: safeLookup } : {}),
         auth: {
             user: String(config.auth_username || config.email || '').trim(),
             pass
@@ -610,50 +736,237 @@ const bodyStructureHasAttachment = (node) => {
     return false;
 };
 
-export async function fetchFolderMessages(config, folder = 'INBOX', limit = 25, deps = {}) {
+const mapEnvelopeAddressList = (list) => (list || [])
+    .map((entry) => ({
+        name: entry?.name || entry?.address || '',
+        address: entry?.address || ''
+    }))
+    .filter((entry) => Boolean(entry.address || entry.name));
+
+const formatImapMessageSummary = (msg) => {
+    const fromArr = msg.envelope?.from || [];
+    const fromName = fromArr[0]?.name || fromArr[0]?.address || 'Desconocido';
+    const fromAddress = fromArr[0]?.address || '';
+    return {
+        uid: msg.uid,
+        seq: msg.seq,
+        subject: msg.envelope?.subject || '(Sin asunto)',
+        from: { name: fromName, address: fromAddress },
+        to: mapEnvelopeAddressList(msg.envelope?.to),
+        cc: mapEnvelopeAddressList(msg.envelope?.cc),
+        bcc: mapEnvelopeAddressList(msg.envelope?.bcc),
+        date: msg.envelope?.date ? new Date(msg.envelope.date).toISOString() : new Date().toISOString(),
+        isSeen: msg.flags ? msg.flags.has('\\Seen') : false,
+        isFlagged: msg.flags ? msg.flags.has('\\Flagged') : false,
+        isAnswered: msg.flags ? msg.flags.has('\\Answered') : false,
+        hasAttachments: bodyStructureHasAttachment(msg.bodyStructure),
+        size: Number(msg.size || 0)
+    };
+};
+
+/**
+ * Obtiene una página de mensajes IMAP con soporte de paginación (offset),
+ * búsqueda directa en el servidor IMAP (SEARCH) y filtros de no leídos / destacados.
+ */
+export async function fetchFolderMessagesPage(config, folder = 'INBOX', options = {}, deps = {}) {
     await resolveAndAssertSafeMailHost(config.imap_host, deps);
-    const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 25, 1), 50);
+    const safeLimit = Math.min(Math.max(Number.parseInt(options.limit, 10) || 25, 1), 50);
+    const safeOffset = Math.max(Number.parseInt(options.offset, 10) || 0, 0);
+    const cleanSearch = sanitizeHeaderValue(options.search || '', 120).trim();
+    const unreadOnly = Boolean(options.unreadOnly);
+    const flaggedOnly = Boolean(options.flaggedOnly);
+    const useServerFilter = Boolean(cleanSearch || unreadOnly || flaggedOnly);
+
     const client = createImapClient(config, deps);
     try {
         await client.connect();
         const lock = await client.getMailboxLock(String(folder || 'INBOX'));
         const messages = [];
+        let total = 0;
+        let hasMore = false;
+        let nextOffset = safeOffset;
         try {
             const totalMessages = Number(client.mailbox?.exists || 0);
             if (totalMessages > 0) {
-                const startSeq = Math.max(1, totalMessages - safeLimit + 1);
-                const seqRange = `${startSeq}:${totalMessages}`;
+                if (useServerFilter && typeof client.search === 'function') {
+                    const baseFlags = {
+                        ...(unreadOnly ? { seen: false } : {}),
+                        ...(flaggedOnly ? { flagged: true } : {})
+                    };
+                    let matchedUids = [];
+                    if (cleanSearch) {
+                        try {
+                            matchedUids = await client.search(
+                                {
+                                    ...baseFlags,
+                                    or: [
+                                        { subject: cleanSearch },
+                                        { from: cleanSearch },
+                                        { to: cleanSearch },
+                                        { body: cleanSearch }
+                                    ]
+                                },
+                                { uid: true }
+                            );
+                        } catch {
+                            matchedUids = await client.search(
+                                { ...baseFlags, text: cleanSearch },
+                                { uid: true }
+                            );
+                        }
+                    } else {
+                        matchedUids = await client.search(baseFlags, { uid: true });
+                    }
 
-                for await (const msg of client.fetch(seqRange, {
-                    uid: true,
-                    envelope: true,
-                    flags: true,
-                    bodyStructure: true,
-                    size: true
-                })) {
-                    const fromArr = msg.envelope?.from || [];
-                    const fromName = fromArr[0]?.name || fromArr[0]?.address || 'Desconocido';
-                    const fromAddress = fromArr[0]?.address || '';
+                    const sortedDesc = Array.isArray(matchedUids)
+                        ? [...matchedUids].sort((a, b) => Number(b) - Number(a))
+                        : [];
+                    total = sortedDesc.length;
+                    const pageUids = sortedDesc.slice(safeOffset, safeOffset + safeLimit);
+                    hasMore = (safeOffset + pageUids.length) < total;
+                    nextOffset = safeOffset + pageUids.length;
 
-                    messages.push({
-                        uid: msg.uid,
-                        seq: msg.seq,
-                        subject: msg.envelope?.subject || '(Sin asunto)',
-                        from: { name: fromName, address: fromAddress },
-                        to: (msg.envelope?.to || []).map((t) => ({ name: t.name || t.address, address: t.address })),
-                        date: msg.envelope?.date ? new Date(msg.envelope.date).toISOString() : new Date().toISOString(),
-                        isSeen: msg.flags ? msg.flags.has('\\Seen') : false,
-                        isFlagged: msg.flags ? msg.flags.has('\\Flagged') : false,
-                        isAnswered: msg.flags ? msg.flags.has('\\Answered') : false,
-                        hasAttachments: bodyStructureHasAttachment(msg.bodyStructure),
-                        size: Number(msg.size || 0)
-                    });
+                    if (pageUids.length > 0) {
+                        for await (const msg of client.fetch(pageUids, {
+                            uid: true,
+                            envelope: true,
+                            flags: true,
+                            bodyStructure: true,
+                            size: true
+                        }, { uid: true })) {
+                            messages.push(formatImapMessageSummary(msg));
+                        }
+                        messages.sort((a, b) => Number(b.uid) - Number(a.uid));
+                    }
+                } else {
+                    total = totalMessages;
+                    const endSeq = totalMessages - safeOffset;
+                    if (endSeq >= 1) {
+                        const startSeq = Math.max(1, endSeq - safeLimit + 1);
+                        const seqRange = `${startSeq}:${endSeq}`;
+                        for await (const msg of client.fetch(seqRange, {
+                            uid: true,
+                            envelope: true,
+                            flags: true,
+                            bodyStructure: true,
+                            size: true
+                        })) {
+                            messages.push(formatImapMessageSummary(msg));
+                        }
+                        messages.reverse();
+                        hasMore = startSeq > 1;
+                        nextOffset = safeOffset + messages.length;
+                    }
                 }
             }
         } finally {
             lock.release();
         }
-        return messages.reverse();
+        return {
+            messages,
+            total,
+            hasMore,
+            nextOffset,
+            serverFiltered: useServerFilter
+        };
+    } finally {
+        try { await client.logout(); } catch { try { client.close?.(); } catch { /* noop */ } }
+    }
+}
+
+export async function fetchFolderMessages(config, folder = 'INBOX', limit = 25, deps = {}) {
+    const page = await fetchFolderMessagesPage(config, folder, { limit }, deps);
+    return page.messages;
+}
+
+const ALLOWED_BULK_ACTIONS = new Set(['mark_read', 'mark_unread', 'flag', 'unflag', 'delete']);
+
+/**
+ * Ejecuta acciones masivas (leído, no leído, destacar, quitar destacado o eliminar)
+ * sobre hasta 50 UIDs en una sola conexión IMAP.
+ */
+export async function bulkUpdateMessages(config, folder = 'INBOX', rawUids = [], action, deps = {}) {
+    const cleanAction = String(action || '').trim().toLowerCase();
+    if (!ALLOWED_BULK_ACTIONS.has(cleanAction)) {
+        const err = new Error(`Acción masiva no permitida: ${action}`);
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const uids = Array.from(new Set(
+        (Array.isArray(rawUids) ? rawUids : [])
+            .map((u) => Number.parseInt(String(u), 10))
+            .filter((n) => Number.isInteger(n) && n > 0)
+    )).slice(0, 50);
+
+    if (uids.length === 0) {
+        const err = new Error('Selecciona al menos un correo válido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    await resolveAndAssertSafeMailHost(config.imap_host, deps);
+    const client = createImapClient(config, deps);
+    const sourceFolder = String(folder || 'INBOX');
+    const uidRange = uids.join(',');
+
+    try {
+        await client.connect();
+        let trashPath = null;
+        if (cleanAction === 'delete') {
+            try {
+                const list = await client.list();
+                const customTrash = String(config.trashFolder || deps.trashFolder || '').trim();
+                const customMatch = customTrash
+                    ? (list || []).find((m) => String(m.path || '').toLowerCase() === customTrash.toLowerCase())
+                    : null;
+                const trashBox = customMatch || (list || []).find(
+                    (m) => m.specialUse === '\\Trash' || /^(inbox\.)?trash$/i.test(m.path) || /papelera|eliminados/i.test(m.name)
+                );
+                if (trashBox && trashBox.path !== sourceFolder) {
+                    trashPath = trashBox.path;
+                }
+            } catch {
+                trashPath = null;
+            }
+        }
+
+        const lock = await client.getMailboxLock(sourceFolder);
+        try {
+            if (cleanAction === 'mark_read') {
+                await client.messageFlagsAdd(uidRange, ['\\Seen'], { uid: true });
+            } else if (cleanAction === 'mark_unread') {
+                await client.messageFlagsRemove(uidRange, ['\\Seen'], { uid: true });
+            } else if (cleanAction === 'flag') {
+                await client.messageFlagsAdd(uidRange, ['\\Flagged'], { uid: true });
+            } else if (cleanAction === 'unflag') {
+                await client.messageFlagsRemove(uidRange, ['\\Flagged'], { uid: true });
+            } else if (cleanAction === 'delete') {
+                if (trashPath && typeof client.messageMove === 'function') {
+                    await client.messageMove(uidRange, trashPath, { uid: true });
+                } else {
+                    await client.messageFlagsAdd(uidRange, ['\\Deleted'], { uid: true });
+                    await client.messageDelete(uidRange, { uid: true }).catch(() => {});
+                }
+            }
+        } finally {
+            lock.release();
+        }
+
+        if (cleanAction === 'delete') {
+            const ownerId = config.userId || config.id || config.email || null;
+            for (const uid of uids) {
+                clearAttachmentCache(ownerId, sourceFolder, uid);
+            }
+        }
+
+        return {
+            success: true,
+            action: cleanAction,
+            count: uids.length,
+            uids,
+            movedToTrash: cleanAction === 'delete' ? Boolean(trashPath) : undefined
+        };
     } finally {
         try { await client.logout(); } catch { try { client.close?.(); } catch { /* noop */ } }
     }
@@ -661,7 +974,7 @@ export async function fetchFolderMessages(config, folder = 'INBOX', limit = 25, 
 
 export async function parseRfc822Message(rawBuffer) {
     const parsed = await PostalMime.parse(rawBuffer);
-    const attachments = (parsed.attachments || []).map((att) => {
+    const attachments = (parsed.attachments || []).map((att, index) => {
         const attBuf = Buffer.isBuffer(att.content)
             ? att.content
             : (att.content instanceof ArrayBuffer
@@ -669,12 +982,17 @@ export async function parseRfc822Message(rawBuffer) {
                 : (ArrayBuffer.isView(att.content)
                     ? Buffer.from(att.content.buffer, att.content.byteOffset, att.content.byteLength)
                     : Buffer.from(String(att.content || ''), 'utf8')));
+        const safeName = sanitizeAttachmentFilename(att.filename || `adjunto-${index + 1}`);
+        const resolvedMime = resolveAttachmentMimeType(safeName, att.mimeType);
+        const inlineEligible = attBuf.length < MAX_ATTACHMENT_PREVIEW_BYTES;
         return {
-            filename: sanitizeAttachmentFilename(att.filename || 'adjunto'),
-            contentType: att.mimeType || 'application/octet-stream',
+            index,
+            filename: safeName,
+            contentType: resolvedMime,
             size: attBuf.length,
             contentId: att.contentId || null,
-            contentBase64: attBuf.length < MAX_ATTACHMENT_PREVIEW_BYTES ? attBuf.toString('base64') : null
+            hasInlineContent: inlineEligible,
+            contentBase64: inlineEligible ? attBuf.toString('base64') : null
         };
     });
 
@@ -683,8 +1001,10 @@ export async function parseRfc822Message(rawBuffer) {
         from: parsed.from
             ? [{ name: parsed.from.name || parsed.from.address || 'Desconocido', address: parsed.from.address || '' }]
             : [{ name: 'Desconocido', address: '' }],
+        replyTo: (parsed.replyTo || []).map((a) => ({ name: a.name || a.address || '', address: a.address || '' })),
         to: (parsed.to || []).map((a) => ({ name: a.name || a.address || '', address: a.address || '' })),
         cc: (parsed.cc || []).map((a) => ({ name: a.name || a.address || '', address: a.address || '' })),
+        bcc: (parsed.bcc || []).map((a) => ({ name: a.name || a.address || '', address: a.address || '' })),
         date: parsed.date ? new Date(parsed.date).toISOString() : new Date().toISOString(),
         text: parsed.text || '',
         html: parsed.html || '',
@@ -715,7 +1035,7 @@ export async function getMessageDetails(config, folder = 'INBOX', uid, deps = {}
                     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
                     totalBytes += buf.length;
                     if (totalBytes > MAX_MESSAGE_BYTES) {
-                        const err = new Error('El mensaje excede el tamaño máximo permitido de 25 MB.');
+                        const err = new Error('El mensaje excede el tamaño máximo permitido de 50 MB.');
                         err.statusCode = 413;
                         throw err;
                     }
@@ -733,6 +1053,169 @@ export async function getMessageDetails(config, folder = 'INBOX', uid, deps = {}
             lock.release();
         }
         return parsedEmail;
+    } finally {
+        try { await client.logout(); } catch { try { client.close?.(); } catch { /* noop */ } }
+    }
+}
+
+const computeAttachmentCacheTotalBytes = () => {
+    let total = 0;
+    for (const entry of attachmentBufferCache.values()) {
+        total += Number(entry?.size || entry?.content?.length || 0);
+    }
+    return total;
+};
+
+const pruneAttachmentCache = () => {
+    const now = Date.now();
+    for (const [key, entry] of attachmentBufferCache.entries()) {
+        if (!entry || entry.expiresAt <= now) {
+            attachmentBufferCache.delete(key);
+        }
+    }
+    while (
+        attachmentBufferCache.size > ATTACHMENT_CACHE_MAX_ENTRIES ||
+        computeAttachmentCacheTotalBytes() > ATTACHMENT_CACHE_TOTAL_MAX_BYTES
+    ) {
+        const oldestKey = attachmentBufferCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        attachmentBufferCache.delete(oldestKey);
+    }
+};
+
+/**
+ * Invalida entradas de la caché efímera de adjuntos IMAP (global, por usuario, carpeta o mensaje).
+ */
+export function clearAttachmentCache(ownerId = null, folder = null, uid = null) {
+    if (ownerId === null && folder === null && uid === null) {
+        const cleared = attachmentBufferCache.size;
+        attachmentBufferCache.clear();
+        return cleared;
+    }
+    const ownerPrefix = ownerId !== null && ownerId !== undefined ? `${String(ownerId)}::` : null;
+    const cleanFolder = folder !== null && folder !== undefined ? String(folder) : null;
+    const cleanUid = uid !== null && uid !== undefined ? String(Number.parseInt(String(uid), 10)) : null;
+
+    let cleared = 0;
+    for (const key of Array.from(attachmentBufferCache.keys())) {
+        const parts = key.split('::');
+        const matchOwner = ownerPrefix === null || key.startsWith(ownerPrefix);
+        const matchFolder = cleanFolder === null || parts[1] === cleanFolder;
+        const matchUid = cleanUid === null || parts[2] === cleanUid;
+        if (matchOwner && matchFolder && matchUid) {
+            attachmentBufferCache.delete(key);
+            cleared += 1;
+        }
+    }
+    return cleared;
+}
+
+export function getAttachmentCacheStats() {
+    pruneAttachmentCache();
+    return {
+        entries: attachmentBufferCache.size,
+        totalBytes: computeAttachmentCacheTotalBytes(),
+        maxEntries: ATTACHMENT_CACHE_MAX_ENTRIES,
+        maxTotalBytes: ATTACHMENT_CACHE_TOTAL_MAX_BYTES
+    };
+}
+
+/**
+ * Descarga un adjunto específico por índice desde IMAP sin restricción de 5 MB
+ * (con caché efímera aislada por usuario y límite estricto de memoria para descargas fragmentadas).
+ */
+export async function getMessageAttachment(config, folder = 'INBOX', uid, attachmentIndex, deps = {}) {
+    await resolveAndAssertSafeMailHost(config.imap_host, deps);
+    const cleanUid = Number.parseInt(String(uid), 10);
+    if (!Number.isInteger(cleanUid) || cleanUid <= 0) {
+        const err = new Error('UID de mensaje inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+    const cleanIdx = Number.parseInt(String(attachmentIndex), 10);
+    if (!Number.isInteger(cleanIdx) || cleanIdx < 0) {
+        const err = new Error('Índice de archivo adjunto inválido.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const useCache = (!deps.ImapFlow || deps.enableCache === true) && !deps.disableCache;
+    const ownerId = String(config.userId || config.id || config.email || 'anon');
+    const cacheKey = `${ownerId}::${String(folder || 'INBOX')}::${cleanUid}::${cleanIdx}`;
+
+    if (useCache) {
+        pruneAttachmentCache();
+        const cached = attachmentBufferCache.get(cacheKey);
+        if (cached && cached.expiresAt > Date.now()) {
+            // Promover en orden LRU
+            attachmentBufferCache.delete(cacheKey);
+            attachmentBufferCache.set(cacheKey, cached);
+            return {
+                filename: cached.filename,
+                contentType: cached.contentType,
+                size: cached.size,
+                content: cached.content
+            };
+        }
+    }
+
+    const client = createImapClient(config, deps);
+    try {
+        await client.connect();
+        const lock = await client.getMailboxLock(String(folder || 'INBOX'));
+        let targetAttachment = null;
+        try {
+            const download = await client.download(String(cleanUid), null, { uid: true });
+            if (download?.content) {
+                const chunks = [];
+                let totalBytes = 0;
+                for await (const chunk of download.content) {
+                    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                    totalBytes += buf.length;
+                    if (totalBytes > MAX_MESSAGE_BYTES) {
+                        const err = new Error('El mensaje excede el tamaño máximo permitido de 50 MB.');
+                        err.statusCode = 413;
+                        throw err;
+                    }
+                    chunks.push(buf);
+                }
+
+                const parsed = await PostalMime.parse(Buffer.concat(chunks));
+                const rawList = parsed.attachments || [];
+                if (cleanIdx >= rawList.length) {
+                    return null;
+                }
+                const att = rawList[cleanIdx];
+                const attBuf = Buffer.isBuffer(att.content)
+                    ? att.content
+                    : (att.content instanceof ArrayBuffer
+                        ? Buffer.from(att.content)
+                        : (ArrayBuffer.isView(att.content)
+                            ? Buffer.from(att.content.buffer, att.content.byteOffset, att.content.byteLength)
+                            : Buffer.from(String(att.content || ''), 'utf8')));
+
+                const safeName = sanitizeAttachmentFilename(att.filename || `adjunto-${cleanIdx + 1}`);
+                const resolvedMime = resolveAttachmentMimeType(safeName, att.mimeType);
+
+                targetAttachment = {
+                    filename: safeName,
+                    contentType: resolvedMime,
+                    size: attBuf.length,
+                    content: attBuf
+                };
+
+                if (useCache && attBuf.length <= ATTACHMENT_CACHE_MAX_BYTES) {
+                    attachmentBufferCache.set(cacheKey, {
+                        ...targetAttachment,
+                        expiresAt: Date.now() + ATTACHMENT_CACHE_TTL_MS
+                    });
+                    pruneAttachmentCache();
+                }
+            }
+        } finally {
+            lock.release();
+        }
+        return targetAttachment;
     } finally {
         try { await client.logout(); } catch { try { client.close?.(); } catch { /* noop */ } }
     }
@@ -812,6 +1295,8 @@ export async function deleteMessage(config, folder = 'INBOX', uid, deps = {}) {
         } finally {
             lock.release();
         }
+        const ownerId = config.userId || config.id || config.email || null;
+        clearAttachmentCache(ownerId, sourceFolder, cleanUid);
         return { success: true, movedToTrash: Boolean(trashPath) };
     } finally {
         try { await client.logout(); } catch { try { client.close?.(); } catch { /* noop */ } }
@@ -880,13 +1365,13 @@ export function sanitizeOutgoingEmailHtml(rawHtml) {
     let clean = String(rawHtml);
 
     // Eliminar etiquetas peligrosas con su contenido completo
-    clean = clean.replace(/<(script|style|iframe|object|embed|form|xml|noembed|noscript)\b[\s\S]*?<\/\1>/gi, '');
+    clean = clean.replace(/<(script|style|iframe|object|embed|form|xml|noembed|noscript|svg|math|applet|frame|frameset)\b[\s\S]*?<\/\1>/gi, '');
     // Eliminar etiquetas peligrosas auto-cerradas o huérfanas
-    clean = clean.replace(/<\/?(script|style|iframe|object|embed|form|input|button|textarea|select|meta|link|base|xml)\b[^>]*>/gi, '');
+    clean = clean.replace(/<\/?(script|style|iframe|object|embed|form|input|button|textarea|select|meta|link|base|xml|svg|math|applet|frame|frameset|marquee)\b[^>]*>/gi, '');
     // Eliminar controladores de eventos inline (on*="...", on*='...', on*=...)
     clean = clean.replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
     // Neutralizar esquemas peligrosos en href y src (javascript:, vbscript:, data:text/html)
-    clean = clean.replace(/\s+(href|src)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi, (match, attr, _raw, dVal, sVal, uVal) => {
+    clean = clean.replace(/\s+(href|src)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi, (match, _attr, _raw, dVal, sVal, uVal) => {
         const val = String(dVal ?? sVal ?? uVal ?? '').trim();
         const lower = Array.from(val)
             .filter((ch) => ch.charCodeAt(0) > 31 && ch !== ' ' && ch !== '\t')
@@ -900,7 +1385,7 @@ export function sanitizeOutgoingEmailHtml(rawHtml) {
     // Neutralizar expresiones CSS peligrosas en style
     clean = clean.replace(/\sstyle\s*=\s*("([^"]*)"|'([^']*)')/gi, (match, _raw, dVal, sVal) => {
         const val = String(dVal ?? sVal ?? '');
-        if (/expression\s*\(|javascript:|vbscript:/i.test(val)) {
+        if (/expression\s*\(|javascript:|vbscript:|@import|data:text\/html/i.test(val)) {
             return '';
         }
         return match;

@@ -2,13 +2,13 @@ import React, { useState } from 'react';
 import {
   LayoutDashboard, Package, ArrowRightLeft, Settings, LogOut, FileText,
   Menu, ChevronLeft, ChevronDown, ChevronUp, Users, UserCircle, ShieldCheck,
-  ClipboardCheck, Shield, GitBranch, History, Bell, BookOpen, UserCheck, Sparkles, X, Mail
+  ClipboardCheck, Shield, GitBranch, History, Bell, BookOpen, UserCheck, Sparkles, X, Mail, KeyRound
 } from 'lucide-react';
 import { useInventory } from '../context/InventoryContext';
 import { ThemeToggle } from './Theme/ThemeToggle';
 import { APP_DISPLAY_VERSION } from '../config/version';
 
-const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isMobileOpen, closeMobileMenu }) => {
+const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isMobileOpen, closeMobileMenu, onOpenProfile }) => {
   const { currentUser, settings, logout, unreadNotificationsCount, canView, openCutHistoryModal, cutHistoryModalOpen } = useInventory();
   const [isSecurityOpen, setIsSecurityOpen] = useState(true);
 
@@ -363,16 +363,25 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
           </div>
         )}
 
-        {/* User Card with Live Pill Dot */}
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '0.65rem',
-          padding: isCollapsed ? '0.4rem' : '0.55rem 0.75rem',
-          borderRadius: 'var(--radius)',
-          backgroundColor: 'rgba(255,255,255,0.06)',
-          border: '1px solid rgba(255, 255, 255, 0.06)'
-        }}>
+        {/* User Card with Live Pill Dot -> Clic abre Mi Perfil (contraseña y sesiones propias) */}
+        <button
+          type="button"
+          onClick={() => onOpenProfile?.()}
+          title="Mi Perfil: cambiar contraseña y administrar mis sesiones activas"
+          style={{
+            width: '100%',
+            textAlign: 'left',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.65rem',
+            padding: isCollapsed ? '0.4rem' : '0.55rem 0.75rem',
+            borderRadius: 'var(--radius)',
+            backgroundColor: 'rgba(255,255,255,0.06)',
+            border: '1px solid rgba(255, 255, 255, 0.1)',
+            transition: 'var(--transition)'
+          }}
+        >
           <div style={{
             width: '32px',
             height: '32px',
@@ -391,9 +400,27 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
           </div>
           {!isCollapsed && (
             <div style={{ overflow: 'hidden', flex: 1 }}>
-              <div style={{ fontWeight: '600', fontSize: '0.85rem', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden', lineHeight: 1.2, color: '#ffffff' }}>
-                {currentUser?.username}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.35rem' }}>
+                <div style={{ fontWeight: '600', fontSize: '0.85rem', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden', lineHeight: 1.2, color: '#ffffff' }}>
+                  {currentUser?.username}
+                </div>
+                <KeyRound size={12} style={{ color: 'rgba(255,255,255,0.55)', flexShrink: 0 }} />
               </div>
+              {currentUser?.email && (
+                <div
+                  title={currentUser.email}
+                  style={{
+                    fontSize: '0.68rem',
+                    color: 'rgba(255, 255, 255, 0.58)',
+                    whiteSpace: 'nowrap',
+                    textOverflow: 'ellipsis',
+                    overflow: 'hidden',
+                    marginTop: '1px'
+                  }}
+                >
+                  {currentUser.email}
+                </div>
+              )}
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', marginTop: '2px' }}>
                 <span className="status-dot" style={{ backgroundColor: '#00d166', width: '6px', height: '6px' }}></span>
                 <span style={{
@@ -402,12 +429,12 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
                   textTransform: 'uppercase',
                   fontWeight: '600'
                 }}>
-                  {currentUser?.roleName || currentUser?.role}
+                  {currentUser?.roleName || currentUser?.role} · Mi Perfil
                 </span>
               </div>
             </div>
           )}
-        </div>
+        </button>
 
         <button
           className="nav-link"

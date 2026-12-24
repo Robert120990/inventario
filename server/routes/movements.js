@@ -9,6 +9,7 @@ import {
 } from '../utils/helpers.js';
 
 const STRICT_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const roundPounds = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
 
 const isValidStrictDate = (dateStr) => {
     if (typeof dateStr !== 'string' || !STRICT_DATE_RE.test(dateStr)) return false;
@@ -265,15 +266,16 @@ export const registerMovementRoutes = (router) => {
 
             // 4. Insertar items y actualizar existencias
             for (const item of items) {
+                const safePounds = roundPounds(item.qtyPounds || 0);
                 await connection.query(
                     'INSERT INTO movement_items (movementId, productId, temperature, qtyUnits, qtyPounds, qtyBaskets) VALUES (?, ?, ?, ?, ?, ?)',
-                    [id, item.productId, item.temperature !== undefined ? item.temperature : null, item.qtyUnits || 0, item.qtyPounds || 0, item.qtyBaskets || 0]
+                    [id, item.productId, item.temperature !== undefined ? item.temperature : null, item.qtyUnits || 0, safePounds, item.qtyBaskets || 0]
                 );
 
                 const multiplier = type === 'in' ? 1 : -1;
                 await connection.query(
-                    'UPDATE products SET stockUnits = stockUnits + ?, stockPounds = stockPounds + ?, stockBaskets = stockBaskets + ? WHERE id = ?',
-                    [Number(item.qtyUnits || 0) * multiplier, Number(item.qtyPounds || 0) * multiplier, Number(item.qtyBaskets || 0) * multiplier, item.productId]
+                    'UPDATE products SET stockUnits = stockUnits + ?, stockPounds = ROUND(stockPounds + ?, 3), stockBaskets = stockBaskets + ? WHERE id = ?',
+                    [Number(item.qtyUnits || 0) * multiplier, roundPounds(safePounds * multiplier), Number(item.qtyBaskets || 0) * multiplier, item.productId]
                 );
             }
 
@@ -432,7 +434,7 @@ export const registerMovementRoutes = (router) => {
                 const p = prodMap.get(prev.productId);
                 if (p) {
                     p.stockUnits += Number(prev.qtyUnits || 0) * prevMultiplier;
-                    p.stockPounds += Number(prev.qtyPounds || 0) * prevMultiplier;
+                    p.stockPounds = roundPounds(p.stockPounds + Number(prev.qtyPounds || 0) * prevMultiplier);
                     p.stockBaskets += Number(prev.qtyBaskets || 0) * prevMultiplier;
                 }
             }
@@ -447,7 +449,7 @@ export const registerMovementRoutes = (router) => {
                     return res.status(404).json({ error: `Producto '${nextItem.productId}' no existe.` });
                 }
                 p.stockUnits += Number(nextItem.qtyUnits || 0) * newMultiplier;
-                p.stockPounds += Number(nextItem.qtyPounds || 0) * newMultiplier;
+                p.stockPounds = roundPounds(p.stockPounds + Number(nextItem.qtyPounds || 0) * newMultiplier);
                 p.stockBaskets += Number(nextItem.qtyBaskets || 0) * newMultiplier;
             }
 
@@ -468,8 +470,8 @@ export const registerMovementRoutes = (router) => {
             // 4. Aplicar reversión real de productos anteriores
             for (const item of previousItems) {
                 await connection.query(
-                    'UPDATE products SET stockUnits = stockUnits + ?, stockPounds = stockPounds + ?, stockBaskets = stockBaskets + ? WHERE id = ?',
-                    [Number(item.qtyUnits || 0) * prevMultiplier, Number(item.qtyPounds || 0) * prevMultiplier, Number(item.qtyBaskets || 0) * prevMultiplier, item.productId]
+                    'UPDATE products SET stockUnits = stockUnits + ?, stockPounds = ROUND(stockPounds + ?, 3), stockBaskets = stockBaskets + ? WHERE id = ?',
+                    [Number(item.qtyUnits || 0) * prevMultiplier, roundPounds(Number(item.qtyPounds || 0) * prevMultiplier), Number(item.qtyBaskets || 0) * prevMultiplier, item.productId]
                 );
             }
 
@@ -484,13 +486,14 @@ export const registerMovementRoutes = (router) => {
             await connection.query('DELETE FROM services WHERE movementId = ?', [id]);
 
             for (const item of items) {
+                const safePounds = roundPounds(item.qtyPounds || 0);
                 await connection.query(
                     'INSERT INTO movement_items (movementId, productId, temperature, qtyUnits, qtyPounds, qtyBaskets) VALUES (?, ?, ?, ?, ?, ?)',
-                    [id, item.productId, item.temperature !== undefined ? item.temperature : null, item.qtyUnits || 0, item.qtyPounds || 0, item.qtyBaskets || 0]
+                    [id, item.productId, item.temperature !== undefined ? item.temperature : null, item.qtyUnits || 0, safePounds, item.qtyBaskets || 0]
                 );
                 await connection.query(
-                    'UPDATE products SET stockUnits = stockUnits + ?, stockPounds = stockPounds + ?, stockBaskets = stockBaskets + ? WHERE id = ?',
-                    [Number(item.qtyUnits || 0) * newMultiplier, Number(item.qtyPounds || 0) * newMultiplier, Number(item.qtyBaskets || 0) * newMultiplier, item.productId]
+                    'UPDATE products SET stockUnits = stockUnits + ?, stockPounds = ROUND(stockPounds + ?, 3), stockBaskets = stockBaskets + ? WHERE id = ?',
+                    [Number(item.qtyUnits || 0) * newMultiplier, roundPounds(safePounds * newMultiplier), Number(item.qtyBaskets || 0) * newMultiplier, item.productId]
                 );
             }
 
@@ -604,8 +607,8 @@ export const registerMovementRoutes = (router) => {
             // Revertir stock
             for (const item of items) {
                 await connection.query(
-                    'UPDATE products SET stockUnits = stockUnits + ?, stockPounds = stockPounds + ?, stockBaskets = stockBaskets + ? WHERE id = ?',
-                    [Number(item.qtyUnits || 0) * multiplier, Number(item.qtyPounds || 0) * multiplier, Number(item.qtyBaskets || 0) * multiplier, item.productId]
+                    'UPDATE products SET stockUnits = stockUnits + ?, stockPounds = ROUND(stockPounds + ?, 3), stockBaskets = stockBaskets + ? WHERE id = ?',
+                    [Number(item.qtyUnits || 0) * multiplier, roundPounds(Number(item.qtyPounds || 0) * multiplier), Number(item.qtyBaskets || 0) * multiplier, item.productId]
                 );
             }
 

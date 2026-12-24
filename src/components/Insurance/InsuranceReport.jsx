@@ -1,7 +1,7 @@
 import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { 
   Download, FileOutput, ShieldCheck, FileSpreadsheet, Snowflake, 
-  Lock, Unlock, History, RotateCcw, RefreshCw, Check, Trash2, Search, X, CheckCircle2, AlertCircle, Receipt, Mail
+  Lock, Unlock, History, RotateCcw, RefreshCw, Check, Trash2, Search, X, CheckCircle2, AlertCircle, Receipt, Mail, ClipboardCopy
 } from 'lucide-react';
 import { useInventory } from '../../context/InventoryContext';
 import { exportCorteSeguro, exportCorteSeguroPDF } from '../../utils/exportManager';
@@ -12,7 +12,8 @@ import { DatePicker, getLocalDateStr } from '../Common/DatePicker';
 import { normalizeDateOnly, addDaysToDateStr } from '../../utils/dailyCutDateUtils';
 import SipeBillingModal from '../Billing/SipeBillingModal';
 import SendDocumentEmailModal from '../Email/SendDocumentEmailModal';
-import { buildSummaryTableHtml } from '../../utils/emailHtmlUtils';
+import { buildSummaryTableHtml, copyRichTableToClipboard } from '../../utils/emailHtmlUtils';
+import { buildInsuranceCutEmailTables } from '../../utils/emailSystemDataBuilders';
 import { confirmAction } from '../Common/ConfirmDialog';
 
 const InsuranceReport = () => {
@@ -1038,6 +1039,38 @@ const InsuranceReport = () => {
               </button>
               <button className="btn btn-outline" onClick={handleExportPdf} title="Descargar reporte en PDF">
                 <FileOutput size={16} /> PDF
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={async () => {
+                  const built = buildInsuranceCutEmailTables(
+                    {
+                      id: activeCut?.id || null,
+                      title: activeCut?.title || `Corte de Seguro — ${periodLabel}`,
+                      customerName,
+                      warehouseName,
+                      cutoffDate,
+                      premiumRate,
+                      rowsData: reportRows,
+                      totals: {
+                        totalPounds,
+                        totalBaskets,
+                        totalInsuredValue,
+                        totalPremium,
+                        totalIva,
+                        totalWithIva
+                      }
+                    },
+                    { includeDetail: true, contractRates }
+                  );
+                  const cp = await copyRichTableToClipboard({ html: built.html });
+                  if (cp.ok) toast.success('Datos del corte de seguro copiados (listos para pegar en Excel o Correo).');
+                  else toast.error(cp.error);
+                }}
+                title="Copiar tablas completas del corte de seguro para pegar en Excel o Correo"
+              >
+                <ClipboardCopy size={16} /> Copiar Datos
               </button>
               <button
                 type="button"

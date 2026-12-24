@@ -1,10 +1,15 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import DOMPurify from 'dompurify';
-import { Send, X, RefreshCw, Mail } from 'lucide-react';
+import {
+  Send, X, RefreshCw, Mail, FileSpreadsheet, FileOutput, FileText,
+  ClipboardCopy, Database, ChevronDown, ChevronUp, Table2
+} from 'lucide-react';
 import { toast } from 'react-hot-toast';
+import { useInventory } from '../../context/InventoryContext';
 import RichEmailEditor from './RichEmailEditor';
 import EmailAttachmentsBox from './EmailAttachmentsBox';
+import EmailRecipientsInput from './EmailRecipientsInput';
 import {
   MAX_EMAIL_ATTACHMENTS,
   MAX_EMAIL_TOTAL_BYTES,
@@ -13,19 +18,34 @@ import {
   wrapEmailHtmlDocument,
   validateClientFile,
   estimateInlineDataImagesBytes,
+  copyRichTableToClipboard,
   escapeHtml
 } from '../../utils/emailHtmlUtils';
-import { mergeRecipientEmail } from '../../utils/emailSettingsUtils';
+import {
+  mergeRecipientEmail,
+  resolveReplyRecipients,
+  splitRecipientTokens,
+  emailApiFetch,
+  safeReadJson,
+  formatEmailParty,
+  resolveInlineCidImages,
+  loadEmailDraft,
+  saveEmailDraft,
+  clearEmailDraft
+} from '../../utils/emailSettingsUtils';
+import {
+  buildDailyCutEmailTables,
+  generateDailyCutAttachmentFile,
+  buildInsuranceCutEmailTables,
+  generateInsuranceCutAttachmentFile,
+  buildSingleMovementEmailTable,
+  generateSingleMovementAttachmentFile,
+  buildMovementsListEmailTable,
+  generateMovementsListAttachmentFile
+} from '../../utils/emailSystemDataBuilders';
+import { formatDate } from '../../utils/formatUtils';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
-
-const getAuthHeaders = (includeJson = true) => {
-  const token = typeof localStorage !== 'undefined' ? localStorage.getItem('inv_token') : null;
-  return {
-    ...(includeJson ? { 'Content-Type': 'application/json' } : {}),
-    ...(token ? { Authorization: `Bearer ${token}` } : {})
-  };
-};
 
 const readFileAsBase64 = (file) => new Promise((resolve, reject) => {
   const reader = new FileReader();
@@ -43,10 +63,43 @@ const readFileAsBase64 = (file) => new Promise((resolve, reject) => {
   reader.readAsDataURL(file);
 });
 
-const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature = '', emailConfig = null }) => {
+const ComposeEmailModal = ({
+  isOpen,
+  onClose,
+  onSent,
+  replyTo = null,
+  replyAll = false,
+  forwardFrom = null,
+  initialAttachments = [],
+  signature = '',
+  emailConfig = null
+}) => {
+  const {
+    currentUser = null,
+    movements = [],
+    products = [],
+    dailyCuts = [],
+    insuranceCuts = [],
+    users = [],
+    settings = {},
+    contractRates,
+    fetchDailyCutById,
+    fetchInsuranceCuts,
+    fetchInsuranceCutById,
+    canView
+  } = useInventory();
+
+  const editorApiRef = useRef(null);
+  const draftOwnerId = currentUser?.id || 'anon';
+  const [restoredDraftAt, setRestoredDraftAt] = useState(null);
+
   const [to, setTo] = useState('');
   const [cc, setCc] = useState('');
   const [bcc, setBcc] = useState('');
+  const [pendingTo, setPendingTo] = useState('');
+  const [pendingCc, setPendingCc] = useState('');
+  const [pendingBcc, setPendingBcc] = useState('');
+
   const [subject, setSubject] = useState('');
   const [bodyHtml, setBodyHtml] = useState('');
   const [initialHtml, setInitialHtml] = useState('');
@@ -56,9 +109,43 @@ const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature 
   const [sending, setSending] = useState(false);
   const [contactTarget, setContactTarget] = useState('to');
 
+  // Panel integrado de datos / Excel / PDF desde Movimientos y Cortes del sistema
+  const [showSystemPicker, setShowSystemPicker] = useState(false);
+  const [pickerSource, setPickerSource] = useState('movements'); // 'movements' | 'daily_cuts' | 'insurance_cuts'
+  const [movementMode, setMovementMode] = useState('single'); // 'single' | 'range'
+  const [movementSearch, setMovementSearch] = useState('');
+  const [selectedMovementId, setSelectedMovementId] = useState('');
+  const [movStartDate, setMovStartDate] = useState('');
+  const [movEndDate, setMovEndDate] = useState('');
+  const [movTypeFilter, setMovTypeFilter] = useState('all');
+
+  const [selectedDailyCutId, setSelectedDailyCutId] = useState('');
+  const [selectedInsuranceCutId, setSelectedInsuranceCutId] = useState('');
+  const [includeFullCutDetail, setIncludeFullCutDetail] = useState(true);
+  const [busySystemAction, setBusySystemAction] = useState('');
+
   const maxFiles = Math.min(Number(emailConfig?.globalSettings?.maxAttachmentsCount || MAX_EMAIL_ATTACHMENTS), MAX_EMAIL_ATTACHMENTS);
   const maxTotalBytes = Math.min(Number(emailConfig?.globalSettings?.maxAttachmentMb || 10) * 1024 * 1024, MAX_EMAIL_TOTAL_BYTES);
-  const contacts = Array.isArray(emailConfig?.contacts) ? emailConfig.contacts : [];
+
+  // Combinar contactos guardados con usuarios activos del sistema que tengan correo asignado
+  const rawContacts = emailConfig?.contacts;
+  const combinedContacts = useMemo(() => {
+    const base = Array.isArray(rawContacts) ? [...rawContacts] : [];
+    const seen = new Set(base.map((c) => String(c?.email || '').toLowerCase()).filter(Boolean));
+    for (const u of (Array.isArray(users) ? users : [])) {
+      const addr = String(u?.email || '').trim();
+      if (u?.isActive !== false && addr && !seen.has(addr.toLowerCase())) {
+        seen.add(addr.toLowerCase());
+        base.push({
+          id: `usr-${u.id}`,
+          name: u.username || addr,
+          email: addr,
+          category: 'Usuario Sistema'
+        });
+      }
+    }
+    return base;
+  }, [rawContacts, users]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -73,19 +160,65 @@ const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature 
       : (typeof emailConfig?.globalSettings?.defaultSaveToSent === 'boolean' ? emailConfig.globalSettings.defaultSaveToSent : true);
 
     setSaveToSent(defaultSave);
+    setPendingTo('');
+    setPendingCc('');
+    setPendingBcc('');
+    setShowSystemPicker(false);
+    setRestoredDraftAt(null);
 
     let nextInitialHtml = '';
-    if (replyTo) {
-      const fromAddr = replyTo.from?.[0]?.address || '';
+    let nextAttachments = [];
+
+    if (forwardFrom) {
+      const origSubj = forwardFrom.subject || '';
+      setTo('');
+      setCc(emailConfig?.default_cc || '');
+      setBcc(emailConfig?.default_bcc || '');
+      setSubject(/^fwd?:/i.test(origSubj) ? origSubj : `Fwd: ${origSubj}`);
+
+      const fwdDate = forwardFrom.date ? new Date(forwardFrom.date).toLocaleString('es-SV') : '';
+      const fwdFromStr = (forwardFrom.from || []).map((f) => formatEmailParty(f)).filter(Boolean).join(', ');
+      const fwdToStr = (forwardFrom.to || []).map((t) => formatEmailParty(t)).filter(Boolean).join(', ');
+      const fwdCcStr = (forwardFrom.cc || []).map((c) => formatEmailParty(c)).filter(Boolean).join(', ');
+      const resolvedRawHtml = forwardFrom.html
+        ? resolveInlineCidImages(String(forwardFrom.html), forwardFrom.attachments || [])
+        : '';
+      const fwdBody = resolvedRawHtml
+        ? DOMPurify.sanitize(resolvedRawHtml, {
+          FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form'],
+          FORBID_ATTR: ['onerror', 'onload', 'onclick']
+        })
+        : plainTextToHtml(forwardFrom.text || '');
+
+      const fwdBlock = `<div style="margin: 14px 0 0 0; padding: 10px 12px; border-left: 3px solid #94a3b8; color: #334155;">
+        <p style="margin: 0 0 6px 0; font-size: 12px; color: #475569;"><strong>---------- Mensaje reenviado ----------</strong><br>
+        <strong>De:</strong> ${escapeHtml(fwdFromStr)}<br>
+        <strong>Fecha:</strong> ${escapeHtml(fwdDate)}<br>
+        <strong>Asunto:</strong> ${escapeHtml(origSubj)}<br>
+        ${fwdToStr ? `<strong>Para:</strong> ${escapeHtml(fwdToStr)}<br>` : ''}
+        ${fwdCcStr ? `<strong>CC:</strong> ${escapeHtml(fwdCcStr)}<br>` : ''}</p>
+        ${fwdBody}
+      </div>`;
+
+      nextInitialHtml = `<p><br></p>${sigHtml}${fwdBlock}`;
+      nextAttachments = Array.isArray(initialAttachments) ? initialAttachments.slice(0, maxFiles) : [];
+    } else if (replyTo) {
+      const resolvedReply = resolveReplyRecipients(replyTo, {
+        ownEmail: emailConfig?.email || '',
+        replyAll
+      });
       const origSubj = replyTo.subject || '';
-      setTo(fromAddr);
-      setCc('');
+      setTo(resolvedReply.to);
+      setCc(resolvedReply.cc);
       setBcc(emailConfig?.default_bcc || '');
       setSubject(/^re:/i.test(origSubj) ? origSubj : `Re: ${origSubj}`);
 
       const quotedDate = replyTo.date ? new Date(replyTo.date).toLocaleString('es-SV') : '';
-      const quotedBody = replyTo.html
-        ? DOMPurify.sanitize(String(replyTo.html), {
+      const resolvedRawHtml = replyTo.html
+        ? resolveInlineCidImages(String(replyTo.html), replyTo.attachments || [])
+        : '';
+      const quotedBody = resolvedRawHtml
+        ? DOMPurify.sanitize(resolvedRawHtml, {
           FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form'],
           FORBID_ATTR: ['onerror', 'onload', 'onclick']
         })
@@ -100,17 +233,92 @@ const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature 
 
       nextInitialHtml = `<p><br></p>${sigHtml}${quoteBlock}`;
     } else {
-      setTo('');
-      setCc('');
-      setBcc(emailConfig?.default_bcc || '');
-      setSubject('');
-      nextInitialHtml = sigHtml ? `<p><br></p>${sigHtml}` : '';
+      const savedDraft = loadEmailDraft(draftOwnerId);
+      if (savedDraft) {
+        setTo(savedDraft.to || emailConfig?.default_to || '');
+        setCc(savedDraft.cc || emailConfig?.default_cc || '');
+        setBcc(savedDraft.bcc || emailConfig?.default_bcc || '');
+        setSubject(savedDraft.subject || '');
+        nextInitialHtml = savedDraft.bodyHtml || (sigHtml ? `<p><br></p>${sigHtml}` : '');
+        setRestoredDraftAt(savedDraft.updatedAt || new Date().toISOString());
+      } else {
+        setTo(emailConfig?.default_to || '');
+        setCc(emailConfig?.default_cc || '');
+        setBcc(emailConfig?.default_bcc || '');
+        setSubject('');
+        nextInitialHtml = sigHtml ? `<p><br></p>${sigHtml}` : '';
+      }
     }
     setInitialHtml(nextInitialHtml);
     setBodyHtml(nextInitialHtml);
     setEditorResetKey((k) => k + 1);
-    setAttachments([]);
-  }, [isOpen, replyTo, signature, emailConfig]);
+    setAttachments(nextAttachments);
+  }, [isOpen, replyTo, replyAll, forwardFrom, initialAttachments, maxFiles, signature, emailConfig, draftOwnerId]);
+
+  // Autoguardado local de borradores para correos nuevos (sin interferir con respuestas/reenvíos)
+  useEffect(() => {
+    if (!isOpen || replyTo || forwardFrom || sending) return undefined;
+    const timer = setTimeout(() => {
+      saveEmailDraft(draftOwnerId, {
+        to: mergeRecipientEmail(to, pendingTo) || to,
+        cc: mergeRecipientEmail(cc, pendingCc) || cc,
+        bcc: mergeRecipientEmail(bcc, pendingBcc) || bcc,
+        subject,
+        bodyHtml
+      });
+    }, 550);
+    return () => clearTimeout(timer);
+  }, [isOpen, replyTo, forwardFrom, sending, draftOwnerId, to, cc, bcc, pendingTo, pendingCc, pendingBcc, subject, bodyHtml]);
+
+  // Cargar cortes de seguro bajo demanda al abrir el selector si aún no están en memoria
+  useEffect(() => {
+    if (isOpen && showSystemPicker && pickerSource === 'insurance_cuts' && insuranceCuts.length === 0 && canView?.('insurance')) {
+      fetchInsuranceCuts?.();
+    }
+  }, [isOpen, showSystemPicker, pickerSource, insuranceCuts.length, canView, fetchInsuranceCuts]);
+
+  const filteredSingleMovements = useMemo(() => {
+    const q = movementSearch.trim().toLowerCase();
+    const sorted = [...movements].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+    if (!q) return sorted.slice(0, 80);
+    return sorted.filter((m) => (
+      String(m.equipment || '').toLowerCase().includes(q) ||
+      String(m.refNumber || '').toLowerCase().includes(q) ||
+      String(m.refType || '').toLowerCase().includes(q) ||
+      String(m.carrier || '').toLowerCase().includes(q) ||
+      String(m.date || '').toLowerCase().includes(q)
+    )).slice(0, 80);
+  }, [movements, movementSearch]);
+
+  useEffect(() => {
+    if (filteredSingleMovements.length > 0 && !filteredSingleMovements.some((m) => String(m.id) === String(selectedMovementId))) {
+      setSelectedMovementId(String(filteredSingleMovements[0].id));
+    }
+  }, [filteredSingleMovements, selectedMovementId]);
+
+  useEffect(() => {
+    if (dailyCuts.length > 0 && !selectedDailyCutId) {
+      setSelectedDailyCutId(String(dailyCuts[0].id));
+    }
+  }, [dailyCuts, selectedDailyCutId]);
+
+  useEffect(() => {
+    if (insuranceCuts.length > 0 && !selectedInsuranceCutId) {
+      setSelectedInsuranceCutId(String(insuranceCuts[0].id));
+    }
+  }, [insuranceCuts, selectedInsuranceCutId]);
+
+  const rangeFilteredMovements = useMemo(() => {
+    return [...movements]
+      .filter((m) => {
+        const d = String(m.date || '').slice(0, 10);
+        if (movStartDate && d < movStartDate) return false;
+        if (movEndDate && d > movEndDate) return false;
+        if (movTypeFilter !== 'all' && m.type !== movTypeFilter) return false;
+        return true;
+      })
+      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  }, [movements, movStartDate, movEndDate, movTypeFilter]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -122,6 +330,176 @@ const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature 
   }, [isOpen, sending, onClose]);
 
   const inlineImageBytes = useMemo(() => estimateInlineDataImagesBytes(bodyHtml), [bodyHtml]);
+
+  const appendGeneratedAttachment = useCallback((generatedFile) => {
+    if (!generatedFile || !generatedFile.contentBase64) {
+      toast.error('No se pudo generar el archivo solicitado.');
+      return false;
+    }
+    if (attachments.some((a) => a.filename === generatedFile.filename)) {
+      toast.success(`"${generatedFile.filename}" ya está adjuntado.`);
+      return true;
+    }
+    if (attachments.length + 1 > maxFiles) {
+      toast.error(`Máximo ${maxFiles} archivos adjuntos por correo.`);
+      return false;
+    }
+    const currentBytes = attachments.reduce((acc, f) => acc + Number(f.size || 0), 0) + inlineImageBytes;
+    if (currentBytes + Number(generatedFile.size || 0) > maxTotalBytes) {
+      toast.error(`Agregar "${generatedFile.filename}" superaría el límite de ${(maxTotalBytes / (1024 * 1024)).toFixed(0)} MB.`);
+      return false;
+    }
+    setAttachments((prev) => [...prev, generatedFile]);
+    toast.success(`Adjuntado: ${generatedFile.filename}`);
+    return true;
+  }, [attachments, inlineImageBytes, maxFiles, maxTotalBytes]);
+
+  const insertTableIntoMessage = useCallback((tableHtml, suggestedSubject = '') => {
+    if (!tableHtml) {
+      toast.error('No hay datos para insertar.');
+      return;
+    }
+    if (suggestedSubject && !subject.trim()) {
+      setSubject(suggestedSubject);
+    }
+    if (editorApiRef.current?.insertHtml) {
+      editorApiRef.current.insertHtml(tableHtml);
+    } else {
+      const next = `${tableHtml}${bodyHtml}`;
+      setInitialHtml(next);
+      setBodyHtml(next);
+      setEditorResetKey((k) => k + 1);
+    }
+    toast.success('Tabla de datos insertada en el cuerpo del correo.');
+  }, [subject, bodyHtml]);
+
+  const resolveFullDailyCut = async (cutId) => {
+    const base = dailyCuts.find((c) => String(c.id) === String(cutId));
+    if (!base) return null;
+    if (base.isSummaryOnly && typeof fetchDailyCutById === 'function') {
+      const loaded = await fetchDailyCutById(base.id);
+      return loaded || base;
+    }
+    return base;
+  };
+
+  const resolveFullInsuranceCut = async (cutId) => {
+    const base = insuranceCuts.find((c) => String(c.id) === String(cutId));
+    if (!base) return null;
+    if ((!Array.isArray(base.rowsData) || base.rowsData.length === 0) && typeof fetchInsuranceCutById === 'function') {
+      const loaded = await fetchInsuranceCutById(base.id);
+      return loaded || base;
+    }
+    return base;
+  };
+
+  const handleSystemAction = async (actionType, format = 'table') => {
+    setBusySystemAction(`${actionType}:${format}`);
+    try {
+      if (pickerSource === 'movements') {
+        if (movementMode === 'single') {
+          const mov = movements.find((m) => String(m.id) === String(selectedMovementId));
+          if (!mov) {
+            toast.error('Selecciona primero un movimiento.');
+            return;
+          }
+          if (actionType === 'insert' || actionType === 'copy') {
+            const built = buildSingleMovementEmailTable(mov, { products, settings, contractRates });
+            if (actionType === 'insert') {
+              insertTableIntoMessage(built.html, built.subject);
+            } else {
+              const cp = await copyRichTableToClipboard({ html: built.html });
+              if (cp.ok) toast.success('Datos del movimiento copiados (listos para pegar en Excel o Correo).');
+              else toast.error(cp.error);
+            }
+          } else {
+            const file = await generateSingleMovementAttachmentFile(mov, format, { products, settings, contractRates });
+            if (!subject.trim()) {
+              const built = buildSingleMovementEmailTable(mov, { products, settings, contractRates });
+              setSubject(built.subject);
+            }
+            appendGeneratedAttachment(file);
+          }
+        } else {
+          if (rangeFilteredMovements.length === 0) {
+            toast.error('No hay movimientos en el rango seleccionado.');
+            return;
+          }
+          if (actionType === 'insert' || actionType === 'copy') {
+            const built = buildMovementsListEmailTable(rangeFilteredMovements, {
+              products,
+              startDate: movStartDate,
+              endDate: movEndDate,
+              typeFilter: movTypeFilter
+            });
+            if (actionType === 'insert') {
+              insertTableIntoMessage(built.html, built.subject);
+            } else {
+              const cp = await copyRichTableToClipboard({ html: built.html });
+              if (cp.ok) toast.success(`Tabla de ${rangeFilteredMovements.length} movimiento(s) copiada al portapapeles.`);
+              else toast.error(cp.error);
+            }
+          } else {
+            const file = await generateMovementsListAttachmentFile(rangeFilteredMovements, format, {
+              products,
+              settings,
+              contractRates,
+              typeFilter: movTypeFilter
+            });
+            appendGeneratedAttachment(file);
+          }
+        }
+      } else if (pickerSource === 'daily_cuts') {
+        const cut = await resolveFullDailyCut(selectedDailyCutId);
+        if (!cut) {
+          toast.error('Selecciona un corte diario.');
+          return;
+        }
+        if (actionType === 'insert' || actionType === 'copy') {
+          const built = buildDailyCutEmailTables(cut, { includeDetail: includeFullCutDetail, contractRates });
+          if (actionType === 'insert') {
+            insertTableIntoMessage(built.html, built.subject);
+          } else {
+            const cp = await copyRichTableToClipboard({ html: built.html });
+            if (cp.ok) toast.success('Datos del corte diario copiados (listos para pegar en Excel o Correo).');
+            else toast.error(cp.error);
+          }
+        } else {
+          const file = await generateDailyCutAttachmentFile(cut, format, { contractRates });
+          if (!subject.trim() && cut.title) {
+            setSubject(`Corte Diario: ${cut.title}`);
+          }
+          appendGeneratedAttachment(file);
+        }
+      } else if (pickerSource === 'insurance_cuts') {
+        const cut = await resolveFullInsuranceCut(selectedInsuranceCutId);
+        if (!cut) {
+          toast.error('Selecciona un corte de seguro.');
+          return;
+        }
+        if (actionType === 'insert' || actionType === 'copy') {
+          const built = buildInsuranceCutEmailTables(cut, { includeDetail: includeFullCutDetail, contractRates });
+          if (actionType === 'insert') {
+            insertTableIntoMessage(built.html, built.subject);
+          } else {
+            const cp = await copyRichTableToClipboard({ html: built.html });
+            if (cp.ok) toast.success('Datos del corte de seguro copiados (listos para pegar en Excel o Correo).');
+            else toast.error(cp.error);
+          }
+        } else {
+          const file = await generateInsuranceCutAttachmentFile(cut, format, { contractRates });
+          if (!subject.trim() && cut.title) {
+            setSubject(`Corte de Seguro: ${cut.title}`);
+          }
+          appendGeneratedAttachment(file);
+        }
+      }
+    } catch (err) {
+      toast.error(err?.message || 'Error al procesar datos del sistema.');
+    } finally {
+      setBusySystemAction('');
+    }
+  };
 
   const handleAddFiles = useCallback(async (fileList) => {
     const incoming = Array.from(fileList || []);
@@ -154,10 +532,33 @@ const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature 
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!to.trim() || !subject.trim()) {
-      toast.error('Destinatario y asunto son obligatorios.');
+
+    const pendingToParsed = splitRecipientTokens(pendingTo);
+    const pendingCcParsed = splitRecipientTokens(pendingCc);
+    const pendingBccParsed = splitRecipientTokens(pendingBcc);
+
+    if (pendingToParsed.invalidTokens.length > 0) {
+      toast.error(`Correo inválido en "Para": ${pendingToParsed.invalidTokens[0]}`);
       return;
     }
+    if (pendingCcParsed.invalidTokens.length > 0) {
+      toast.error(`Correo inválido en "CC": ${pendingCcParsed.invalidTokens[0]}`);
+      return;
+    }
+    if (pendingBccParsed.invalidTokens.length > 0) {
+      toast.error(`Correo inválido en "CCO": ${pendingBccParsed.invalidTokens[0]}`);
+      return;
+    }
+
+    const finalTo = mergeRecipientEmail(to, pendingTo);
+    const finalCc = mergeRecipientEmail(cc, pendingCc);
+    const finalBcc = mergeRecipientEmail(bcc, pendingBcc);
+
+    if (!finalTo || !subject.trim()) {
+      toast.error('Al menos un destinatario en "Para" y el asunto son obligatorios.');
+      return;
+    }
+
     const attachedBytes = attachments.reduce((acc, f) => acc + Number(f.size || 0), 0);
     if (attachments.length > maxFiles) {
       toast.error(`Máximo ${maxFiles} archivos adjuntos por correo.`);
@@ -172,13 +573,13 @@ const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature 
     try {
       const wrappedHtml = wrapEmailHtmlDocument(bodyHtml);
       const plainText = htmlToPlainText(bodyHtml);
-      const res = await fetch(`${API_BASE_URL}/api/email/send`, {
+      const res = await emailApiFetch(`${API_BASE_URL}/api/email/send`, {
         method: 'POST',
-        headers: getAuthHeaders(true),
+        includeJson: true,
         body: JSON.stringify({
-          to: to.trim(),
-          cc: cc.trim() || undefined,
-          bcc: bcc.trim() || undefined,
+          to: finalTo,
+          cc: finalCc || undefined,
+          bcc: finalBcc || undefined,
           subject: subject.trim(),
           text: plainText,
           html: wrappedHtml || undefined,
@@ -187,10 +588,14 @@ const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature 
           saveToSent
         })
       });
-      const data = await res.json();
+      const data = await safeReadJson(res, 'No se pudo enviar el correo.');
       if (!res.ok || !data.success) {
         toast.error(data.error || 'No se pudo enviar el correo.');
         return;
+      }
+      if (!replyTo && !forwardFrom) {
+        clearEmailDraft(draftOwnerId);
+        setRestoredDraftAt(null);
       }
       toast.success(data.savedToSent ? 'Correo enviado y guardado en Enviados.' : 'Correo enviado exitosamente.');
       onSent?.();
@@ -214,9 +619,9 @@ const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature 
         aria-modal="true"
         aria-labelledby="compose-email-title"
         style={{
-          maxWidth: '780px',
+          maxWidth: '860px',
           width: '96%',
-          maxHeight: '92vh',
+          maxHeight: '94vh',
           padding: 0,
           backgroundColor: 'var(--color-card)',
           borderRadius: 'var(--radius-xl)',
@@ -238,7 +643,7 @@ const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature 
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
             <Mail size={19} style={{ color: 'var(--color-primary)' }} />
             <h2 id="compose-email-title" style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>
-              {replyTo ? 'Responder Correo' : 'Redactar Nuevo Correo'}
+              {forwardFrom ? 'Reenviar Correo' : (replyTo ? (replyAll ? 'Responder a Todos' : 'Responder Correo') : 'Redactar Nuevo Correo')}
             </h2>
           </div>
           <button
@@ -255,23 +660,58 @@ const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature 
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
           <div className="modal-scroll-body" style={{ padding: '1.1rem 1.35rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-            <div className="form-group" style={{ marginBottom: 0 }}>
-              <label className="form-label" htmlFor="compose-to">Para *</label>
-              <input
-                id="compose-to"
-                type="text"
-                className="form-input"
-                placeholder="destinatario@empresa.com"
-                value={to}
-                onChange={(e) => setTo(e.target.value)}
-                required
-                style={{ marginBottom: 0 }}
-              />
-            </div>
+            {restoredDraftAt && !replyTo && !forwardFrom && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '0.5rem',
+                  flexWrap: 'wrap',
+                  padding: '0.45rem 0.75rem',
+                  borderRadius: 'var(--radius)',
+                  backgroundColor: 'rgba(var(--color-primary-rgb, 0, 103, 192), 0.08)',
+                  border: '1px solid rgba(var(--color-primary-rgb, 0, 103, 192), 0.25)',
+                  fontSize: '0.76rem'
+                }}
+              >
+                <span>Borrador recuperado automáticamente ({new Date(restoredDraftAt).toLocaleTimeString('es-SV', { hour: '2-digit', minute: '2-digit' })}).</span>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => {
+                    clearEmailDraft(draftOwnerId);
+                    setRestoredDraftAt(null);
+                    setTo(emailConfig?.default_to || '');
+                    setCc(emailConfig?.default_cc || '');
+                    setBcc(emailConfig?.default_bcc || '');
+                    setSubject('');
+                    setInitialHtml('');
+                    setBodyHtml('');
+                    setEditorResetKey((k) => k + 1);
+                    toast.success('Borrador descartado.');
+                  }}
+                  style={{ fontSize: '0.72rem', padding: '0.18rem 0.5rem', minHeight: '26px' }}
+                >
+                  Descartar borrador
+                </button>
+              </div>
+            )}
+            <EmailRecipientsInput
+              id="compose-to"
+              label="Para (uno o varios destinatarios)"
+              required
+              value={to}
+              onChange={setTo}
+              onPendingChange={setPendingTo}
+              contacts={combinedContacts}
+              disabled={sending}
+              placeholder="Escribe o pega varios correos (Enter, coma o punto y coma)..."
+            />
 
-            {contacts.length > 0 && (
+            {combinedContacts.length > 0 && (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center', fontSize: '0.74rem' }}>
-                <span style={{ color: 'var(--color-text-light)', fontWeight: 600 }}>Contactos rápidos:</span>
+                <span style={{ color: 'var(--color-text-light)', fontWeight: 600 }}>Agregar rápido a:</span>
                 <select
                   aria-label="Campo destino del contacto"
                   className="form-select"
@@ -283,7 +723,7 @@ const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature 
                   <option value="cc">CC</option>
                   <option value="bcc">CCO</option>
                 </select>
-                {contacts.slice(0, 12).map((c) => (
+                {combinedContacts.slice(0, 12).map((c) => (
                   <button
                     key={c.id || c.email}
                     type="button"
@@ -302,29 +742,27 @@ const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature 
               </div>
             )}
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '0.75rem' }}>
-              <div className="form-group" style={{ marginBottom: 0 }}>
-                <label className="form-label" htmlFor="compose-cc">CC</label>
-                <input
-                  id="compose-cc"
-                  type="text"
-                  className="form-input"
-                  value={cc}
-                  onChange={(e) => setCc(e.target.value)}
-                  style={{ marginBottom: 0 }}
-                />
-              </div>
-              <div className="form-group" style={{ marginBottom: 0 }}>
-                <label className="form-label" htmlFor="compose-bcc">CCO</label>
-                <input
-                  id="compose-bcc"
-                  type="text"
-                  className="form-input"
-                  value={bcc}
-                  onChange={(e) => setBcc(e.target.value)}
-                  style={{ marginBottom: 0 }}
-                />
-              </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '0.75rem' }}>
+              <EmailRecipientsInput
+                id="compose-cc"
+                label="CC (Con Copia a varios)"
+                value={cc}
+                onChange={setCc}
+                onPendingChange={setPendingCc}
+                contacts={combinedContacts}
+                disabled={sending}
+                placeholder="copia1@empresa.com, copia2@empresa.com..."
+              />
+              <EmailRecipientsInput
+                id="compose-bcc"
+                label="CCO (Copia Oculta)"
+                value={bcc}
+                onChange={setBcc}
+                onPendingChange={setPendingBcc}
+                contacts={combinedContacts}
+                disabled={sending}
+                placeholder="respaldo@empresa.com..."
+              />
             </div>
 
             <div className="form-group" style={{ marginBottom: 0 }}>
@@ -340,14 +778,271 @@ const ComposeEmailModal = ({ isOpen, onClose, onSent, replyTo = null, signature 
               />
             </div>
 
+            {/* Selector integrado de Datos / Excel / PDF desde Movimientos y Cortes del sistema */}
+            <div
+              style={{
+                border: '1px solid var(--color-border)',
+                borderRadius: 'var(--radius)',
+                backgroundColor: 'var(--color-surface)',
+                overflow: 'hidden'
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setShowSystemPicker((prev) => !prev)}
+                style={{
+                  width: '100%',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '0.5rem',
+                  padding: '0.55rem 0.85rem',
+                  background: 'transparent',
+                  border: 'none',
+                  color: 'var(--color-text)',
+                  cursor: 'pointer',
+                  fontSize: '0.81rem',
+                  fontWeight: 700,
+                  textAlign: 'left'
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+                  <Database size={15} style={{ color: 'var(--color-primary)' }} />
+                  Copiar / Insertar Datos o Adjuntar Excel y PDF de Movimientos o Cortes
+                </span>
+                {showSystemPicker ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+              </button>
+
+              {showSystemPicker && (
+                <div style={{ padding: '0.8rem 0.85rem', borderTop: '1px solid var(--color-border)', display: 'flex', flexDirection: 'column', gap: '0.7rem', backgroundColor: 'var(--color-card)' }}>
+                  <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className={`btn ${pickerSource === 'movements' ? 'btn-primary' : 'btn-outline'}`}
+                      onClick={() => setPickerSource('movements')}
+                      style={{ fontSize: '0.76rem', padding: '0.3rem 0.65rem' }}
+                    >
+                      Movimientos ({movements.length})
+                    </button>
+                    {canView?.('summary2') && (
+                      <button
+                        type="button"
+                        className={`btn ${pickerSource === 'daily_cuts' ? 'btn-primary' : 'btn-outline'}`}
+                        onClick={() => setPickerSource('daily_cuts')}
+                        style={{ fontSize: '0.76rem', padding: '0.3rem 0.65rem' }}
+                      >
+                        Cortes Diarios ({dailyCuts.length})
+                      </button>
+                    )}
+                    {canView?.('insurance') && (
+                      <button
+                        type="button"
+                        className={`btn ${pickerSource === 'insurance_cuts' ? 'btn-primary' : 'btn-outline'}`}
+                        onClick={() => setPickerSource('insurance_cuts')}
+                        style={{ fontSize: '0.76rem', padding: '0.3rem 0.65rem' }}
+                      >
+                        Cortes de Seguro ({insuranceCuts.length})
+                      </button>
+                    )}
+                  </div>
+
+                  {pickerSource === 'movements' && (
+                    <>
+                      <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                        <button
+                          type="button"
+                          className={`btn ${movementMode === 'single' ? 'btn-primary' : 'btn-outline'}`}
+                          onClick={() => setMovementMode('single')}
+                          style={{ fontSize: '0.73rem', padding: '0.24rem 0.55rem' }}
+                        >
+                          Movimiento individual
+                        </button>
+                        <button
+                          type="button"
+                          className={`btn ${movementMode === 'range' ? 'btn-primary' : 'btn-outline'}`}
+                          onClick={() => setMovementMode('range')}
+                          style={{ fontSize: '0.73rem', padding: '0.24rem 0.55rem' }}
+                        >
+                          Listado por rango de fechas
+                        </button>
+                      </div>
+
+                      {movementMode === 'single' ? (
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '0.55rem' }}>
+                          <input
+                            type="text"
+                            className="form-input"
+                            placeholder="Buscar contenedor, #doc o fecha..."
+                            value={movementSearch}
+                            onChange={(e) => setMovementSearch(e.target.value)}
+                            style={{ marginBottom: 0, fontSize: '0.8rem' }}
+                          />
+                          <select
+                            className="form-select"
+                            aria-label="Seleccionar movimiento"
+                            value={selectedMovementId}
+                            onChange={(e) => setSelectedMovementId(e.target.value)}
+                            style={{ marginBottom: 0, fontSize: '0.8rem' }}
+                          >
+                            {filteredSingleMovements.length === 0 ? (
+                              <option value="">Sin movimientos coincidentes</option>
+                            ) : (
+                              filteredSingleMovements.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {formatDate(m.date)} · {m.type === 'out' ? 'SALIDA' : 'ENTRADA'} · {m.equipment || 'Sin equipo'} · #{m.refNumber || 'S/N'}
+                                </option>
+                              ))
+                            )}
+                          </select>
+                        </div>
+                      ) : (
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 150px), 1fr))', gap: '0.55rem', alignItems: 'end' }}>
+                          <div>
+                            <label className="form-label" style={{ fontSize: '0.72rem' }}>Desde</label>
+                            <input type="date" className="form-input" value={movStartDate} onChange={(e) => setMovStartDate(e.target.value)} style={{ marginBottom: 0, fontSize: '0.8rem' }} />
+                          </div>
+                          <div>
+                            <label className="form-label" style={{ fontSize: '0.72rem' }}>Hasta</label>
+                            <input type="date" className="form-input" value={movEndDate} onChange={(e) => setMovEndDate(e.target.value)} style={{ marginBottom: 0, fontSize: '0.8rem' }} />
+                          </div>
+                          <div>
+                            <label className="form-label" style={{ fontSize: '0.72rem' }}>Tipo</label>
+                            <select className="form-select" value={movTypeFilter} onChange={(e) => setMovTypeFilter(e.target.value)} style={{ marginBottom: 0, fontSize: '0.8rem' }}>
+                              <option value="all">Todos ({rangeFilteredMovements.length})</option>
+                              <option value="in">Solo Entradas</option>
+                              <option value="out">Solo Salidas</option>
+                            </select>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {pickerSource === 'daily_cuts' && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                      <select
+                        className="form-select"
+                        aria-label="Seleccionar corte diario"
+                        value={selectedDailyCutId}
+                        onChange={(e) => setSelectedDailyCutId(e.target.value)}
+                        style={{ marginBottom: 0, fontSize: '0.82rem' }}
+                      >
+                        {dailyCuts.length === 0 ? (
+                          <option value="">No hay cortes diarios guardados</option>
+                        ) : (
+                          dailyCuts.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.title || `Corte ${formatDate(c.startDate)} al ${formatDate(c.endDate)}`}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.76rem', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={includeFullCutDetail}
+                          onChange={(e) => setIncludeFullCutDetail(e.target.checked)}
+                        />
+                        Incluir tablas detalladas tipo Excel (Congelados, Preparados y Servicios) al insertar/copiar
+                      </label>
+                    </div>
+                  )}
+
+                  {pickerSource === 'insurance_cuts' && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                      <select
+                        className="form-select"
+                        aria-label="Seleccionar corte de seguro"
+                        value={selectedInsuranceCutId}
+                        onChange={(e) => setSelectedInsuranceCutId(e.target.value)}
+                        style={{ marginBottom: 0, fontSize: '0.82rem' }}
+                      >
+                        {insuranceCuts.length === 0 ? (
+                          <option value="">No hay cortes de seguro guardados</option>
+                        ) : (
+                          insuranceCuts.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.title || `Corte de Seguro al ${formatDate(c.cutoffDate)}`}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.76rem', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={includeFullCutDetail}
+                          onChange={(e) => setIncludeFullCutDetail(e.target.checked)}
+                        />
+                        Incluir tabla detallada de productos asegurados al insertar/copiar
+                      </label>
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', paddingTop: '0.2rem' }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={Boolean(busySystemAction)}
+                      onClick={() => handleSystemAction('insert', 'table')}
+                      style={{ fontSize: '0.76rem', padding: '0.34rem 0.7rem' }}
+                    >
+                      <Table2 size={14} /> Insertar Tabla en el Correo
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      disabled={Boolean(busySystemAction)}
+                      onClick={() => handleSystemAction('copy', 'table')}
+                      style={{ fontSize: '0.76rem', padding: '0.34rem 0.7rem' }}
+                    >
+                      <ClipboardCopy size={14} /> Copiar Datos (Excel)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      disabled={Boolean(busySystemAction)}
+                      onClick={() => handleSystemAction('attach', 'pdf')}
+                      style={{ fontSize: '0.76rem', padding: '0.34rem 0.7rem' }}
+                    >
+                      {busySystemAction === 'attach:pdf' ? <RefreshCw size={14} className="spin" /> : <FileOutput size={14} style={{ color: '#ef4444' }} />}
+                      Adjuntar PDF (.pdf)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      disabled={Boolean(busySystemAction)}
+                      onClick={() => handleSystemAction('attach', 'xlsx')}
+                      style={{ fontSize: '0.76rem', padding: '0.34rem 0.7rem' }}
+                    >
+                      {busySystemAction === 'attach:xlsx' ? <RefreshCw size={14} className="spin" /> : <FileSpreadsheet size={14} style={{ color: '#10b981' }} />}
+                      Adjuntar Excel (.xlsx)
+                    </button>
+                    {pickerSource !== 'insurance_cuts' && (
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        disabled={Boolean(busySystemAction)}
+                        onClick={() => handleSystemAction('attach', 'word')}
+                        style={{ fontSize: '0.76rem', padding: '0.34rem 0.7rem' }}
+                      >
+                        {busySystemAction === 'attach:word' ? <RefreshCw size={14} className="spin" /> : <FileText size={14} style={{ color: '#3b82f6' }} />}
+                        Adjuntar Word (.doc)
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className="form-group" style={{ marginBottom: 0 }}>
               <label className="form-label">Mensaje</label>
               <RichEmailEditor
+                ref={editorApiRef}
                 initialHtml={initialHtml}
                 resetKey={editorResetKey}
                 onChange={setBodyHtml}
                 onFilesAdded={handleAddFiles}
-                minHeight={210}
+                minHeight={215}
               />
             </div>
 

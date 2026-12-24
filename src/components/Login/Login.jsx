@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useInventory } from '../../context/InventoryContext';
-import { LogIn, Package, ShieldCheck, Lock, User, Sparkles } from 'lucide-react';
+import { LogIn, Package, ShieldCheck, Lock, User, Mail } from 'lucide-react';
 import { APP_DISPLAY_VERSION, APP_COMMIT_HASH } from '../../config/version';
 
 const Login = () => {
@@ -88,23 +88,29 @@ const Login = () => {
             {settings.name || 'Inventario'}
           </h1>
           <p style={{ fontSize: '0.85rem', color: 'var(--color-text-light)', marginTop: '0.35rem' }}>
-            Inicia sesión para ingresar al centro de comando
+            Ingresa con tu usuario o correo asignado para acceder al sistema
           </p>
         </div>
 
         {/* Login Form */}
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
           <div className="form-group" style={{ margin: 0 }}>
-            <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-              <User size={14} style={{ color: 'var(--color-primary)' }} />
-              <span>Usuario</span>
+            <label className="form-label" htmlFor="login-identifier" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+              {username.includes('@') ? (
+                <Mail size={14} style={{ color: 'var(--color-primary)' }} />
+              ) : (
+                <User size={14} style={{ color: 'var(--color-primary)' }} />
+              )}
+              <span>Usuario o Correo Electrónico</span>
             </label>
             <input 
+              id="login-identifier"
               type="text" 
               className="form-input" 
               value={username}
               onChange={(e) => { setUsername(e.target.value); setError(''); }}
-              placeholder="Nombre de usuario"
+              placeholder="Usuario o correo@empresa.com"
+              autoComplete="username"
               required 
               autoFocus
               style={{ fontSize: '0.9rem', padding: '0.75rem 0.9rem' }}

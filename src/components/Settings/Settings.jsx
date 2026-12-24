@@ -8,6 +8,7 @@ import BackupRestore from './BackupRestore';
 import EmailConfigModal from '../Email/EmailConfigModal';
 import EmailSettingsPanel from '../Email/EmailSettingsPanel';
 import { confirmAction } from '../Common/ConfirmDialog';
+import { emailApiFetch, safeReadJson } from '../../utils/emailSettingsUtils';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
@@ -45,16 +46,14 @@ const Settings = () => {
 
   const loadEmailConfig = useCallback(async () => {
     try {
-      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('inv_token') : null;
-      const res = await fetch(`${API_BASE_URL}/api/email/config`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {}
-      });
+      const res = await emailApiFetch(`${API_BASE_URL}/api/email/config`);
       if (res.status === 403) {
         setEmailConfigForbidden(true);
         return;
       }
       if (!res.ok) return;
-      const data = await res.json();
+      const data = await safeReadJson(res);
+      if (data._nonJson) return;
       setEmailConfigForbidden(false);
       setEmailConfig(data);
     } catch {

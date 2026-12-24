@@ -13,18 +13,12 @@ import {
   MAIL_PRESETS,
   detectMailPreset,
   CONTACT_CATEGORIES,
-  DOCUMENT_TEMPLATE_DEFS
+  DOCUMENT_TEMPLATE_DEFS,
+  emailApiFetch,
+  safeReadJson
 } from '../../utils/emailSettingsUtils';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
-
-const getAuthHeaders = (includeJson = true) => {
-  const token = typeof localStorage !== 'undefined' ? localStorage.getItem('inv_token') : null;
-  return {
-    ...(includeJson ? { 'Content-Type': 'application/json' } : {}),
-    ...(token ? { Authorization: `Bearer ${token}` } : {})
-  };
-};
 
 const gridTwoCols = {
   display: 'grid',
@@ -33,7 +27,7 @@ const gridTwoCols = {
 };
 
 const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved, onClose }) => {
-  const { currentUser } = useInventory();
+  const { currentUser, syncCurrentUserEmail } = useInventory();
   const isAdmin = String(currentUser?.role || '').toLowerCase() === 'admin';
 
   const [activeTab, setActiveTab] = useState(initialTab);
@@ -45,6 +39,7 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
 
   // Cuenta y servidores
   const [email, setEmail] = useState('');
+  const [assignedEmail, setAssignedEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [authUsername, setAuthUsername] = useState('');
   const [replyTo, setReplyTo] = useState('');
@@ -113,13 +108,14 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/email/config`, {
-        headers: getAuthHeaders(false)
-      });
+      const res = await emailApiFetch(`${API_BASE_URL}/api/email/config`);
       if (!res.ok) return;
-      const data = await res.json();
+      const data = await safeReadJson(res);
+      if (data._nonJson) return;
 
-      setEmail(data.email || '');
+      const effectiveAssigned = data.assigned_email || currentUser?.email || '';
+      setAssignedEmail(effectiveAssigned);
+      setEmail(data.email || effectiveAssigned || '');
       setDisplayName(data.display_name || '');
       setAuthUsername(data.auth_username || '');
       setReplyTo(data.reply_to || '');
@@ -135,7 +131,7 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
       setDefaultCc(data.default_cc || '');
       setDefaultBcc(data.default_bcc || '');
       setHasPassword(Boolean(data.hasPassword));
-      setTestEmailTarget(data.email || '');
+      setTestEmailTarget(data.email || effectiveAssigned || '');
       setPreset(detectMailPreset(data.imap_host, data.smtp_host));
 
       const sigHtml = data.signature_html || (data.signature ? `<p style="margin:0;">${String(data.signature).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r\n?|\n/g, '<br>')}</p>` : '');
@@ -204,9 +200,9 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
     setTesting(true);
     setTestResult(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/email/test`, {
+      const res = await emailApiFetch(`${API_BASE_URL}/api/email/test`, {
         method: 'POST',
-        headers: getAuthHeaders(true),
+        includeJson: true,
         body: JSON.stringify({
           email: email.trim(),
           auth_username: authUsername.trim() || undefined,
@@ -221,7 +217,7 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
           smtp_tls_reject_unauthorized: smtpTlsReject
         })
       });
-      const data = await res.json();
+      const data = await safeReadJson(res, 'No se pudo ejecutar la prueba de conexión.');
       if (!res.ok) {
         toast.error(data.error || 'No se pudo ejecutar la prueba de conexión.');
         setTestResult({
@@ -252,9 +248,9 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
     }
     setSendingTest(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/email/test-send`, {
+      const res = await emailApiFetch(`${API_BASE_URL}/api/email/test-send`, {
         method: 'POST',
-        headers: getAuthHeaders(true),
+        includeJson: true,
         body: JSON.stringify({
           to: target,
           email: email.trim(),
@@ -268,7 +264,7 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
           smtp_tls_reject_unauthorized: smtpTlsReject
         })
       });
-      const data = await res.json();
+      const data = await safeReadJson(res, 'No se pudo enviar el correo de prueba.');
       if (!res.ok || !data.success) {
         toast.error(data.error || 'No se pudo enviar el correo de prueba.');
         return;
@@ -295,9 +291,9 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
     }
     setSaving(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/email/config`, {
+      const res = await emailApiFetch(`${API_BASE_URL}/api/email/config`, {
         method: 'POST',
-        headers: getAuthHeaders(true),
+        includeJson: true,
         body: JSON.stringify({
           email: email.trim(),
           display_name: displayName.trim(),
@@ -322,12 +318,15 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
           contacts
         })
       });
-      const data = await res.json();
+      const data = await safeReadJson(res, 'Error al guardar la configuración de correo.');
       if (!res.ok || !data.success) {
         toast.error(data.error || 'Error al guardar la configuración de correo.');
         return;
       }
       toast.success('Configuración completa de correo guardada.');
+      const nextAssigned = data.config?.assigned_email || data.config?.email || email.trim().toLowerCase();
+      setAssignedEmail(nextAssigned);
+      syncCurrentUserEmail?.(nextAssigned);
       setHasPassword(true);
       setPassword('');
       onSaved?.(data.config);
@@ -352,12 +351,12 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
         allowedRecipientDomains: domains,
         defaultSignature: htmlToPlainText(globalSettings.defaultSignatureHtml || '')
       };
-      const res = await fetch(`${API_BASE_URL}/api/email/global-settings`, {
+      const res = await emailApiFetch(`${API_BASE_URL}/api/email/global-settings`, {
         method: 'PUT',
-        headers: getAuthHeaders(true),
+        includeJson: true,
         body: JSON.stringify(payload)
       });
-      const data = await res.json();
+      const data = await safeReadJson(res, 'No se pudieron guardar las políticas globales.');
       if (!res.ok || !data.success) {
         toast.error(data.error || 'No se pudieron guardar las políticas globales.');
         return;
@@ -384,19 +383,22 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
     if (!ok) return;
 
     try {
-      const res = await fetch(`${API_BASE_URL}/api/email/config`, {
-        method: 'DELETE',
-        headers: getAuthHeaders(false)
+      const res = await emailApiFetch(`${API_BASE_URL}/api/email/config`, {
+        method: 'DELETE'
       });
+      const data = await safeReadJson(res, 'No se pudo desconectar la cuenta.');
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
         toast.error(data.error || 'No se pudo desconectar la cuenta.');
         return;
       }
+      const preservedAssigned = data.assigned_email || assignedEmail || '';
       toast.success('Cuenta de correo desconectada.');
       setHasPassword(false);
       setPassword('');
-      onSaved?.({ isConfigured: false, email: '' });
+      if (preservedAssigned) {
+        setEmail(preservedAssigned);
+      }
+      onSaved?.({ isConfigured: false, email: preservedAssigned, assigned_email: preservedAssigned });
       if (!embedded) onClose?.();
     } catch {
       toast.error('Error de red al desconectar la cuenta.');
@@ -536,6 +538,29 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
             {/* ===================================== TAB 1: CUENTA Y SERVIDORES ===================================== */}
             {activeTab === 'account' && (
               <>
+                <div
+                  style={{
+                    padding: '0.75rem 0.9rem',
+                    borderRadius: 'var(--radius)',
+                    border: '1px solid var(--color-border)',
+                    backgroundColor: 'var(--color-surface)',
+                    fontSize: '0.8rem',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '0.5rem'
+                  }}
+                >
+                  <div>
+                    <strong>Asignado al usuario:</strong> {currentUser?.username || '—'}
+                    {assignedEmail ? ` (${assignedEmail})` : ''}
+                  </div>
+                  <span style={{ fontSize: '0.74rem', color: 'var(--color-text-light)' }}>
+                    Este correo queda vinculado a tu usuario y también sirve para iniciar sesión en el sistema.
+                  </span>
+                </div>
+
                 <div>
                   <label className="form-label" style={{ marginBottom: '0.45rem' }}>Proveedor / Configuración Rápida</label>
                   <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
@@ -555,7 +580,9 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
 
                 <div style={gridTwoCols}>
                   <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label" htmlFor="email-cfg-addr">Correo Electrónico *</label>
+                    <label className="form-label" htmlFor="email-cfg-addr">
+                      Correo Electrónico Asignado *
+                    </label>
                     <input
                       id="email-cfg-addr"
                       type="email"
@@ -563,9 +590,18 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
                       placeholder="usuario@empresa.com"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
+                      readOnly={Boolean(!isAdmin && assignedEmail)}
                       required
-                      style={{ marginBottom: 0 }}
+                      style={{
+                        marginBottom: 0,
+                        ...(!isAdmin && assignedEmail ? { opacity: 0.85, cursor: 'not-allowed' } : {})
+                      }}
                     />
+                    {!isAdmin && assignedEmail && (
+                      <p style={{ margin: '0.25rem 0 0', fontSize: '0.71rem', color: 'var(--color-text-light)' }}>
+                        Asignado a tu cuenta de usuario. Solo un administrador puede reasignarlo en Seguridad → Usuarios.
+                      </p>
+                    )}
                   </div>
                   <div className="form-group" style={{ marginBottom: 0 }}>
                     <label className="form-label" htmlFor="email-cfg-name">Nombre de Remitente (opcional)</label>

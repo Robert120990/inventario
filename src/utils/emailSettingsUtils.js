@@ -169,19 +169,91 @@ const textToSimpleParagraphs = (text) => {
     .join('');
 };
 
+const CLIENT_EMAIL_REGEX = /^[^\s@<>(),;:"'[\]\\]+@[^\s@<>(),;:"'[\]\\]+\.[^\s@<>(),;:"'[\]\\]{2,}$/;
+
+export const isValidClientEmail = (addr) => {
+  const clean = String(addr || '').trim();
+  return clean.length <= 254 && CLIENT_EMAIL_REGEX.test(clean);
+};
+
 /**
- * Agrega un correo electrónico a una cadena separada por comas evitando duplicados (case-insensitive).
+ * Extrae y clasifica múltiples correos desde texto libre (coma, punto y coma, saltos de línea,
+ * espacios entre correos o formato "Nombre <correo@dominio.com>").
+ */
+export const splitRecipientTokens = (raw) => {
+  if (raw === undefined || raw === null || raw === '') {
+    return { validEmails: [], invalidTokens: [] };
+  }
+  const segments = Array.isArray(raw)
+    ? raw.flatMap((item) => String(item ?? '').split(/[,;\r\n]+/))
+    : String(raw).split(/[,;\r\n]+/);
+
+  const candidates = [];
+  for (const seg of segments) {
+    const trimmed = seg.trim();
+    if (!trimmed) continue;
+    if (trimmed.includes('<') && trimmed.includes('>')) {
+      const matches = Array.from(trimmed.matchAll(/<([^<>]+)>/g))
+        .map((m) => m[1].trim())
+        .filter(Boolean);
+      if (matches.length > 0) {
+        candidates.push(...matches);
+        continue;
+      }
+    }
+    if (/\s/.test(trimmed)) {
+      const parts = trimmed.split(/\s+/).filter(Boolean);
+      if (parts.length > 1 && parts.every((p) => p.includes('@'))) {
+        candidates.push(...parts);
+        continue;
+      }
+    }
+    candidates.push(trimmed);
+  }
+
+  const seen = new Set();
+  const validEmails = [];
+  const invalidTokens = [];
+  for (const cand of candidates) {
+    if (isValidClientEmail(cand)) {
+      const lower = cand.toLowerCase();
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        validEmails.push(cand);
+      }
+    } else {
+      invalidTokens.push(cand);
+    }
+  }
+  return { validEmails, invalidTokens };
+};
+
+/**
+ * Agrega uno o varios correos electrónicos a una cadena separada por comas evitando duplicados (case-insensitive).
  */
 export const mergeRecipientEmail = (currentValue, newEmail) => {
-  const target = String(newEmail || '').trim();
-  if (!target) return String(currentValue || '').trim();
-  const list = String(currentValue || '')
-    .split(/[,;]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const exists = list.some((addr) => addr.toLowerCase() === target.toLowerCase());
-  if (!exists) list.push(target);
-  return list.join(', ');
+  const currentParsed = splitRecipientTokens(currentValue);
+  const incomingParsed = splitRecipientTokens(newEmail);
+  const seen = new Set(currentParsed.validEmails.map((e) => e.toLowerCase()));
+  const merged = [...currentParsed.validEmails];
+
+  for (const addr of incomingParsed.validEmails) {
+    const lower = addr.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      merged.push(addr);
+    }
+  }
+
+  // Si newEmail era un token simple aún sin formato pero llamado directamente, conservar comportamiento seguro
+  if (incomingParsed.validEmails.length === 0 && String(newEmail || '').trim()) {
+    const rawTarget = String(newEmail || '').trim();
+    if (!seen.has(rawTarget.toLowerCase()) && isValidClientEmail(rawTarget)) {
+      merged.push(rawTarget);
+    }
+  }
+
+  return merged.join(', ');
 };
 
 /**
@@ -248,4 +320,443 @@ export const resolveDocumentEmailDefaults = ({
     autoIncludeTable,
     selectedIds
   };
+};
+
+const OUTGOING_FOLDER_PATTERN = /(^|[./\s_-])(sent|sent items|sent messages|sent mail|enviados|elementos enviados|correos enviados|drafts|borradores)($|[./\s_-])/i;
+
+/**
+ * Determina si una carpeta IMAP corresponde a Enviados o Borradores.
+ */
+export const isOutgoingMailbox = (folderPath = '', mailboxes = [], sentFolderPref = '') => {
+  const cleanFolder = String(folderPath || '').trim();
+  if (!cleanFolder) return false;
+  const lowerFolder = cleanFolder.toLowerCase();
+
+  const cleanPref = String(sentFolderPref || '').trim().toLowerCase();
+  if (cleanPref && lowerFolder === cleanPref) {
+    return true;
+  }
+
+  const matchedBox = Array.isArray(mailboxes)
+    ? mailboxes.find((mb) => String(mb?.path || '').trim().toLowerCase() === lowerFolder)
+    : null;
+
+  if (matchedBox?.specialUse === '\\Sent' || matchedBox?.specialUse === '\\Drafts') {
+    return true;
+  }
+
+  if (OUTGOING_FOLDER_PATTERN.test(cleanFolder)) {
+    return true;
+  }
+
+  if (matchedBox?.name && OUTGOING_FOLDER_PATTERN.test(String(matchedBox.name))) {
+    return true;
+  }
+
+  return false;
+};
+
+/**
+ * Formatea un participante `{ name, address }` mostrando nombre y dirección cuando difieren.
+ */
+export const formatEmailParty = (party) => {
+  if (!party || typeof party !== 'object') return '';
+  const name = String(party.name || '').trim();
+  const address = String(party.address || '').trim();
+  if (name && address && name.toLowerCase() !== address.toLowerCase()) {
+    return `${name} <${address}>`;
+  }
+  return address || name || '';
+};
+
+/**
+ * Construye las etiquetas principales de una fila de correo:
+ * - En carpetas Sent / Drafts muestra "Para: <destinatarios>" (y "CC: ..." si aplica) + bandeja de origen.
+ * - En Bandeja de Entrada muestra el remitente completo ("Nombre <correo>").
+ */
+export const formatMessageListSummary = (msg = {}, { isOutgoing = false, ownEmail = '' } = {}) => {
+  const cleanOwn = String(ownEmail || '').trim().toLowerCase();
+  const fromFormatted = formatEmailParty(msg.from) || 'Desconocido';
+  const fromAddr = String(msg.from?.address || '').trim();
+  const toList = Array.isArray(msg.to) ? msg.to.map(formatEmailParty).filter(Boolean) : [];
+  const ccList = Array.isArray(msg.cc) ? msg.cc.map(formatEmailParty).filter(Boolean) : [];
+  const bccList = Array.isArray(msg.bcc) ? msg.bcc.map(formatEmailParty).filter(Boolean) : [];
+
+  if (isOutgoing) {
+    let primaryLabel = 'Para: (Sin destinatario)';
+    if (toList.length > 0) {
+      primaryLabel = `Para: ${toList.join(', ')}`;
+    } else if (ccList.length > 0) {
+      primaryLabel = `CC: ${ccList.join(', ')}`;
+    } else if (bccList.length > 0) {
+      primaryLabel = `CCO: ${bccList.join(', ')}`;
+    }
+
+    const secondaryLabel = toList.length > 0 && ccList.length > 0
+      ? `CC: ${ccList.join(', ')}`
+      : '';
+    const mailboxLabel = fromAddr || ownEmail || '';
+    const tooltipParts = [
+      primaryLabel,
+      secondaryLabel,
+      mailboxLabel ? `Bandeja de salida: ${mailboxLabel}` : ''
+    ].filter(Boolean);
+
+    return {
+      primaryLabel,
+      secondaryLabel,
+      mailboxLabel,
+      tooltip: tooltipParts.join('\n')
+    };
+  }
+
+  const isSentByMeInOtherFolder = Boolean(cleanOwn && fromAddr.toLowerCase() === cleanOwn && toList.length > 0);
+  const secondaryLabel = isSentByMeInOtherFolder ? `Para: ${toList.join(', ')}` : '';
+  const tooltipParts = [fromFormatted, secondaryLabel].filter(Boolean);
+
+  return {
+    primaryLabel: fromFormatted,
+    secondaryLabel,
+    mailboxLabel: '',
+    tooltip: tooltipParts.join('\n')
+  };
+};
+
+/**
+ * Resuelve destinatarios Para y CC al responder o responder a todos (incluyendo mensajes desde Sent).
+ */
+export const resolveReplyRecipients = (detail = {}, { ownEmail = '', replyAll = false } = {}) => {
+  const cleanOwn = String(ownEmail || '').trim().toLowerCase();
+  const fromAddr = String(detail?.from?.[0]?.address || '').trim();
+  const replyToAddr = String(detail?.replyTo?.[0]?.address || '').trim();
+  const isOwnSent = Boolean(cleanOwn && fromAddr.toLowerCase() === cleanOwn);
+
+  const toAddrs = Array.isArray(detail?.to)
+    ? detail.to.map((t) => String(t?.address || '').trim()).filter(Boolean)
+    : [];
+  const ccAddrs = Array.isArray(detail?.cc)
+    ? detail.cc.map((c) => String(c?.address || '').trim()).filter(Boolean)
+    : [];
+
+  let primaryTo = '';
+  if (isOwnSent && toAddrs.length > 0) {
+    primaryTo = toAddrs.join(', ');
+  } else {
+    primaryTo = replyToAddr || fromAddr || toAddrs.join(', ');
+  }
+
+  if (!replyAll) {
+    return { to: primaryTo, cc: '' };
+  }
+
+  const excluded = new Set(
+    primaryTo
+      .split(/[,;]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  if (cleanOwn) excluded.add(cleanOwn);
+
+  const extraCc = [];
+  for (const addr of [...toAddrs, ...ccAddrs]) {
+    const lower = addr.toLowerCase();
+    if (!excluded.has(lower)) {
+      excluded.add(lower);
+      extraCc.push(addr);
+    }
+  }
+
+  return {
+    to: primaryTo,
+    cc: extraCc.join(', ')
+  };
+};
+
+const STATUS_FALLBACK_MESSAGES = {
+  400: 'Solicitud inválida. Revisa los datos ingresados.',
+  401: 'Tu sesión ha expirado o fue cerrada. Inicia sesión nuevamente.',
+  403: 'No tienes permisos suficientes para realizar esta operación.',
+  404: 'El recurso solicitado no fue encontrado.',
+  409: 'Conflicto con el estado actual de los datos.',
+  413: 'El tamaño del mensaje o de los archivos adjuntos excede el límite permitido por el servidor.',
+  429: 'Demasiadas solicitudes seguidas. Espera unos segundos e intenta de nuevo.',
+  502: 'El servidor de correo no respondió a tiempo (HTTP 502). Intenta nuevamente.',
+  503: 'El servicio no está disponible temporalmente (HTTP 503).',
+  504: 'Tiempo de espera agotado al comunicar con el servidor de correo (HTTP 504).'
+};
+
+/**
+ * Parsea de forma segura una respuesta HTTP JSON sin lanzar SyntaxError cuando un proxy/CDN devuelve HTML o texto plano.
+ */
+export const safeReadJson = async (res, fallbackError = '') => {
+  if (!res) {
+    return { error: fallbackError || 'Sin respuesta del servidor.', _nonJson: true };
+  }
+  try {
+    if (typeof res.text === 'function') {
+      const raw = await res.text();
+      const trimmed = String(raw || '').trim();
+      if (!trimmed) {
+        if (res.ok) return {};
+        return {
+          error: STATUS_FALLBACK_MESSAGES[res.status] || fallbackError || `Error del servidor (HTTP ${res.status || 500}).`,
+          _nonJson: true
+        };
+      }
+      try {
+        const parsed = JSON.parse(trimmed);
+        return parsed && typeof parsed === 'object' ? parsed : { value: parsed };
+      } catch {
+        return {
+          error: STATUS_FALLBACK_MESSAGES[res.status] || fallbackError || `Respuesta inesperada del servidor (HTTP ${res.status || 500}).`,
+          _nonJson: true
+        };
+      }
+    }
+    if (typeof res.json === 'function') {
+      const data = await res.json();
+      return data && typeof data === 'object' ? data : {};
+    }
+  } catch {
+    // Fallback controlado abajo
+  }
+  return {
+    error: STATUS_FALLBACK_MESSAGES[res?.status] || fallbackError || `Error al procesar respuesta (HTTP ${res?.status || 500}).`,
+    _nonJson: true
+  };
+};
+
+/**
+ * Wrapper HTTP centralizado para el módulo de correo:
+ * - Inyecta JWT Bearer automáticamente
+ * - Fuerza cache: 'no-store' para evitar respuestas obsoletas
+ * - Dispara cierre limpio de sesión ('auth:unauthorized') ante HTTP 401 igual que apiFetch
+ */
+export const emailApiFetch = async (url, options = {}) => {
+  const {
+    includeJson = false,
+    headers = {},
+    fetchImpl,
+    ...rest
+  } = options;
+
+  const token = typeof localStorage !== 'undefined' ? localStorage.getItem('inv_token') : null;
+  const mergedHeaders = {
+    ...(includeJson ? { 'Content-Type': 'application/json' } : {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...headers
+  };
+
+  const runner = fetchImpl || globalThis.fetch;
+  const response = await runner(url, {
+    cache: 'no-store',
+    ...rest,
+    headers: mergedHeaders
+  });
+
+  if (response?.status === 401 && !String(url || '').includes('/auth/login')) {
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.removeItem('inv_token');
+        localStorage.removeItem('inv_current_user');
+        localStorage.removeItem('inv_session_id');
+      } catch {
+        // noop
+      }
+    }
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+    }
+  }
+
+  return response;
+};
+
+export const CLIENT_ATTACHMENT_CACHE_MAX_ENTRIES = 6;
+export const CLIENT_ATTACHMENT_CACHE_MAX_BYTES = 24 * 1024 * 1024; // 24 MB máx en RAM cliente
+
+/**
+ * Almacena un Uint8Array en un Map LRU respetando tanto cantidad máxima de archivos como presupuesto total de bytes en RAM.
+ */
+export const storeBoundedBytesCache = (
+  cacheMap,
+  key,
+  bytes,
+  {
+    maxEntries = CLIENT_ATTACHMENT_CACHE_MAX_ENTRIES,
+    maxTotalBytes = CLIENT_ATTACHMENT_CACHE_MAX_BYTES
+  } = {}
+) => {
+  if (!(cacheMap instanceof Map) || !key || !(bytes instanceof Uint8Array)) return false;
+  if (bytes.byteLength > maxTotalBytes) return false;
+
+  if (cacheMap.has(key)) {
+    cacheMap.delete(key);
+  }
+
+  const getTotalBytes = () => {
+    let sum = 0;
+    for (const val of cacheMap.values()) {
+      sum += Number(val?.byteLength || 0);
+    }
+    return sum;
+  };
+
+  while (
+    cacheMap.size >= maxEntries ||
+    (getTotalBytes() + bytes.byteLength) > maxTotalBytes
+  ) {
+    const oldestKey = cacheMap.keys().next().value;
+    if (oldestKey === undefined) break;
+    cacheMap.delete(oldestKey);
+  }
+
+  cacheMap.set(key, bytes);
+  return true;
+};
+
+/**
+ * Elimina del Map de caché en memoria todos los adjuntos pertenecientes a un mensaje (folder + uid).
+ */
+export const purgeBytesCacheForMessage = (cacheMap, folder, uid) => {
+  if (!(cacheMap instanceof Map)) return 0;
+  const prefix = `${String(folder || 'INBOX')}::${String(uid ?? '')}::`;
+  let removed = 0;
+  for (const key of Array.from(cacheMap.keys())) {
+    if (String(key).startsWith(prefix)) {
+      cacheMap.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
+};
+
+const SAFE_CID_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/gif',
+  'image/webp',
+  'image/bmp'
+]);
+
+/**
+ * Resuelve referencias `<img src="cid:...">` en correos recibidos reemplazándolas por
+ * data URIs seguras provenientes de los adjuntos inline del mensaje (con fallback por nombre).
+ */
+export const resolveInlineCidImages = (rawHtml, attachments = []) => {
+  const html = String(rawHtml || '');
+  if (!html || !/cid:/i.test(html) || !Array.isArray(attachments) || attachments.length === 0) {
+    return html;
+  }
+
+  const cidMap = new Map();
+  for (const att of attachments) {
+    if (!att || !att.contentBase64) continue;
+    const rawMime = String(att.contentType || '').split(';')[0].trim().toLowerCase();
+    const mime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+    if (!SAFE_CID_IMAGE_MIMES.has(mime)) continue;
+    const dataUri = `data:${mime};base64,${String(att.contentBase64).replace(/\s+/g, '')}`;
+
+    if (att.contentId) {
+      const cleanCid = String(att.contentId).trim().replace(/^<|>$/g, '').toLowerCase();
+      if (cleanCid) {
+        cidMap.set(cleanCid, dataUri);
+        const atIdx = cleanCid.indexOf('@');
+        if (atIdx > 0) cidMap.set(cleanCid.slice(0, atIdx), dataUri);
+      }
+    }
+    if (att.filename) {
+      const cleanName = String(att.filename).trim().toLowerCase();
+      if (cleanName && !cidMap.has(cleanName)) {
+        cidMap.set(cleanName, dataUri);
+      }
+    }
+  }
+
+  if (cidMap.size === 0) return html;
+
+  return html.replace(/\bsrc\s*=\s*(?:"cid:([^"]+)"|'cid:([^']+)')/gi, (match, dCid, sCid) => {
+    const rawRef = String(dCid ?? sCid ?? '').trim().replace(/^<|>$/g, '').toLowerCase();
+    const resolved = cidMap.get(rawRef) || cidMap.get(rawRef.split('@')[0]);
+    if (!resolved) return match;
+    return `src="${resolved}"`;
+  });
+};
+
+/**
+ * Convierte un Uint8Array en cadena Base64 sin desbordar la pila (válido para archivos grandes en reenvío).
+ */
+export const uint8ArrayToBase64 = (bytes) => {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) return '';
+  if (typeof globalThis.Buffer !== 'undefined') {
+    return globalThis.Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+  }
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, Math.min(bytes.length, i + chunkSize));
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
+};
+
+const EMAIL_DRAFT_PREFIX = 'inv_email_draft_v1_';
+const MAX_EMAIL_DRAFT_CHARS = 250000;
+
+export const loadEmailDraft = (userId) => {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(`${EMAIL_DRAFT_PREFIX}${userId || 'anon'}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const hasContent = Boolean(
+      String(parsed.to || '').trim() ||
+      String(parsed.cc || '').trim() ||
+      String(parsed.subject || '').trim() ||
+      String(parsed.bodyHtml || '').replace(/<[^>]+>/g, '').trim()
+    );
+    return hasContent ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
+export const saveEmailDraft = (userId, draft) => {
+  if (typeof localStorage === 'undefined' || !draft || typeof draft !== 'object') return false;
+  try {
+    const payload = {
+      to: String(draft.to || '').slice(0, 1000),
+      cc: String(draft.cc || '').slice(0, 1000),
+      bcc: String(draft.bcc || '').slice(0, 1000),
+      subject: String(draft.subject || '').slice(0, 300),
+      bodyHtml: String(draft.bodyHtml || '').slice(0, MAX_EMAIL_DRAFT_CHARS),
+      updatedAt: new Date().toISOString()
+    };
+    const hasMeaningful = Boolean(
+      payload.to.trim() ||
+      payload.cc.trim() ||
+      payload.subject.trim() ||
+      payload.bodyHtml.replace(/<[^>]+>/g, '').trim()
+    );
+    const key = `${EMAIL_DRAFT_PREFIX}${userId || 'anon'}`;
+    if (!hasMeaningful) {
+      localStorage.removeItem(key);
+      return false;
+    }
+    localStorage.setItem(key, JSON.stringify(payload));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export const clearEmailDraft = (userId) => {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(`${EMAIL_DRAFT_PREFIX}${userId || 'anon'}`);
+  } catch {
+    // noop
+  }
 };

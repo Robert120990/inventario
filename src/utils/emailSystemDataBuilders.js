@@ -1,0 +1,642 @@
+import { formatDate, formatCurrency, formatPrice } from './formatUtils.js';
+import { CONTRACT_INFO, resolveServiceDetails } from './contractRates.js';
+import { ensureCascadingIntegrity, calculateStorageTotals } from './summary2Engine.js';
+import { buildSummaryTableHtml } from './emailHtmlUtils.js';
+import {
+  buildMovementNoteData,
+  formatMovementPounds,
+  downloadMovementNotePdf,
+  downloadMovementNoteWord,
+  downloadMovementsListPdf,
+  downloadMovementsListWord
+} from './movementNotePrinter.js';
+import { exportSummary2PDF, exportSummary2Word } from './summary2Exporters.js';
+
+const countInclusiveDays = (startDate, endDate) => {
+  const s = String(startDate || '').slice(0, 10);
+  const e = String(endDate || '').slice(0, 10);
+  if (!s || !e) return 0;
+  const d1 = new Date(`${s}T12:00:00`);
+  const d2 = new Date(`${e}T12:00:00`);
+  if (Number.isNaN(d1.getTime()) || Number.isNaN(d2.getTime())) return 0;
+  return Math.max(1, Math.round((d2.getTime() - d1.getTime()) / 86400000) + 1);
+};
+
+/**
+ * Normaliza parámetros completos y genera tablas HTML (resumen + detalle tipo Excel) para un Corte Diario.
+ */
+export const buildDailyCutEmailTables = (cut = {}, { includeDetail = true, contractRates = CONTRACT_INFO } = {}) => {
+  const rates = contractRates || CONTRACT_INFO;
+  const ratePounds = Number(rates.defaultStorageRatePounds ?? 0.001);
+  const rateBaskets = Number(rates.defaultStorageRateBaskets ?? 0.038);
+  const ivaRate = Number(rates.ivaRate ?? 0.13);
+  const ivaPercent = Math.round(ivaRate * 100);
+
+  const clientName = cut?.clientName || rates.clientName || CONTRACT_INFO.clientName;
+  const startDate = String(cut?.startDate || '').slice(0, 10);
+  const endDate = String(cut?.endDate || '').slice(0, 10);
+  const daysCount = countInclusiveDays(startDate, endDate) || (Array.isArray(cut?.congeladosData) ? cut.congeladosData.length : 0);
+
+  const congeladosRows = ensureCascadingIntegrity(Array.isArray(cut?.congeladosData) ? cut.congeladosData : [], ratePounds);
+  const preparadosRows = ensureCascadingIntegrity(Array.isArray(cut?.preparadosData) ? cut.preparadosData : [], rateBaskets);
+  const servicesData = (Array.isArray(cut?.servicesData) ? cut.servicesData : []).map(resolveServiceDetails);
+
+  const congTotals = calculateStorageTotals(congeladosRows);
+  const prepTotals = calculateStorageTotals(preparadosRows);
+
+  const savedTotals = cut?.totals || cut?.totalsData || {};
+  const totalServicios = servicesData.length > 0
+    ? servicesData.reduce((acc, s) => acc + (Number(s?.value) || 0), 0)
+    : Number(savedTotals.totalServicios ?? savedTotals.servicesTotal ?? 0);
+  const totalServiciosQty = servicesData.reduce((acc, s) => acc + (Number(s?.quantity ?? 1) || 0), 0);
+
+  const computedAlmacenaje = congTotals.totalMonto + prepTotals.totalMonto;
+  const reportTotalAlmacenaje = (congeladosRows.length > 0 || preparadosRows.length > 0)
+    ? computedAlmacenaje
+    : Number(savedTotals.totalAlmacenaje ?? savedTotals.storageTotal ?? 0);
+  const reportSubtotal = (congeladosRows.length > 0 || preparadosRows.length > 0 || servicesData.length > 0)
+    ? (reportTotalAlmacenaje + totalServicios)
+    : Number(savedTotals.subtotal ?? (reportTotalAlmacenaje + totalServicios));
+  const reportIva = savedTotals.iva !== undefined && congeladosRows.length === 0 && preparadosRows.length === 0
+    ? Number(savedTotals.iva)
+    : Number((reportSubtotal * ivaRate).toFixed(2));
+  const reportGrandTotal = savedTotals.grandTotal !== undefined && congeladosRows.length === 0 && preparadosRows.length === 0
+    ? Number(savedTotals.grandTotal)
+    : Number((reportSubtotal + reportIva).toFixed(2));
+
+  const titleLabel = cut?.title || `Corte Diario (${formatDate(startDate)} al ${formatDate(endDate)})`;
+  const subject = `Corte Diario: ${titleLabel}`;
+
+  const summaryHtml = buildSummaryTableHtml({
+    title: titleLabel,
+    subtitle: `${clientName} · Período: ${formatDate(startDate)} al ${formatDate(endDate)} (${daysCount} días)`,
+    columns: [
+      { label: 'Rubro', align: 'left' },
+      { label: 'Detalle Operativo', align: 'right' },
+      { label: 'Monto (USD)', align: 'right' }
+    ],
+    rows: [
+      [
+        'Almacenamiento Congelados (-18°C)',
+        `${Number(congTotals.stockFinal || 0).toLocaleString('en-US')} lbs acum.`,
+        `$${formatCurrency(congTotals.totalMonto)}`
+      ],
+      [
+        'Almacenamiento Preparados (Cestas)',
+        `${Number(prepTotals.stockFinal || 0).toLocaleString('en-US')} cestas acum.`,
+        `$${formatCurrency(prepTotals.totalMonto)}`
+      ],
+      [
+        'Servicios Extraordinarios / Temp.',
+        `${servicesData.length} registro(s)`,
+        `$${formatCurrency(totalServicios)}`
+      ]
+    ],
+    footerRows: [
+      ['SUBTOTAL', '', `$${formatCurrency(reportSubtotal)}`],
+      [`IVA (${ivaPercent}%)`, '', `$${formatCurrency(reportIva)}`],
+      ['TOTAL GENERAL', '', `$${formatCurrency(reportGrandTotal)}`]
+    ]
+  });
+
+  let detailHtml = '';
+  if (includeDetail) {
+    if (congeladosRows.length > 0) {
+      detailHtml += buildSummaryTableHtml({
+        title: `1. Almacenamiento Producto Congelado (-18°C) — $${formatPrice(ratePounds)} / lb / día`,
+        columns: [
+          { label: 'Fecha', align: 'left' },
+          { label: 'Descripción', align: 'left' },
+          { label: 'Inv. Inicial', align: 'right' },
+          { label: 'Entradas', align: 'right' },
+          { label: 'Salidas', align: 'right' },
+          { label: 'Total Lbs', align: 'right' },
+          { label: 'Tarifa', align: 'right' },
+          { label: 'Total $', align: 'right' }
+        ],
+        rows: congeladosRows.map((r) => [
+          formatDate(r.fecha),
+          r.descripcion || 'Almacenamiento Congelado',
+          Number(r.stockInicial || 0).toLocaleString('en-US'),
+          Number(r.entradas || 0).toLocaleString('en-US'),
+          Number(r.salidas || 0).toLocaleString('en-US'),
+          Number(r.stockFinal || 0).toLocaleString('en-US'),
+          `$${formatPrice(r.precio ?? ratePounds)}`,
+          `$${formatCurrency(r.totalMonto)}`
+        ]),
+        footerRows: [[
+          'TOTAL CONGELADOS',
+          `${congeladosRows.length} día(s)`,
+          Number(congTotals.invInicial || 0).toLocaleString('en-US'),
+          Number(congTotals.entradas || 0).toLocaleString('en-US'),
+          Number(congTotals.salidas || 0).toLocaleString('en-US'),
+          Number(congTotals.stockFinal || 0).toLocaleString('en-US'),
+          '',
+          `$${formatCurrency(congTotals.totalMonto)}`
+        ]]
+      });
+    }
+
+    if (preparadosRows.length > 0) {
+      detailHtml += buildSummaryTableHtml({
+        title: `2. Almacenamiento Productos Preparados — $${formatPrice(rateBaskets)} / cesta / día`,
+        columns: [
+          { label: 'Fecha', align: 'left' },
+          { label: 'Descripción', align: 'left' },
+          { label: 'Inv. Cestas', align: 'right' },
+          { label: 'Entradas', align: 'right' },
+          { label: 'Salidas', align: 'right' },
+          { label: 'Total Cestas', align: 'right' },
+          { label: 'Tarifa', align: 'right' },
+          { label: 'Total $', align: 'right' }
+        ],
+        rows: preparadosRows.map((r) => [
+          formatDate(r.fecha),
+          r.descripcion || 'Almacenamiento Preparados',
+          Number(r.stockInicial || 0).toLocaleString('en-US'),
+          Number(r.entradas || 0).toLocaleString('en-US'),
+          Number(r.salidas || 0).toLocaleString('en-US'),
+          Number(r.stockFinal || 0).toLocaleString('en-US'),
+          `$${formatPrice(r.precio ?? rateBaskets)}`,
+          `$${formatCurrency(r.totalMonto)}`
+        ]),
+        footerRows: [[
+          'TOTAL PREPARADOS',
+          `${preparadosRows.length} día(s)`,
+          Number(prepTotals.invInicial || 0).toLocaleString('en-US'),
+          Number(prepTotals.entradas || 0).toLocaleString('en-US'),
+          Number(prepTotals.salidas || 0).toLocaleString('en-US'),
+          Number(prepTotals.stockFinal || 0).toLocaleString('en-US'),
+          '',
+          `$${formatCurrency(prepTotals.totalMonto)}`
+        ]]
+      });
+    }
+
+    if (servicesData.length > 0) {
+      detailHtml += buildSummaryTableHtml({
+        title: '3. Servicios Extraordinarios y Cargos por Temperatura',
+        columns: [
+          { label: 'Fecha', align: 'left' },
+          { label: 'Servicio / Concepto', align: 'left' },
+          { label: 'Cantidad', align: 'right' },
+          { label: 'Precio Unit.', align: 'right' },
+          { label: 'Total $', align: 'right' }
+        ],
+        rows: servicesData.map((s) => [
+          s.date ? formatDate(s.date) : '—',
+          s.description || 'Servicio',
+          Number(s.quantity ?? 1).toLocaleString('en-US', { maximumFractionDigits: 3 }),
+          `$${formatCurrency(s.unitPrice ?? s.value ?? 0)}`,
+          `$${formatCurrency(s.value || 0)}`
+        ]),
+        footerRows: [[
+          'TOTAL SERVICIOS',
+          `${servicesData.length} servicio(s)`,
+          Number(totalServiciosQty || 0).toLocaleString('en-US', { maximumFractionDigits: 3 }),
+          '',
+          `$${formatCurrency(totalServicios)}`
+        ]]
+      });
+    }
+  }
+
+  const summaryParams = {
+    clientName,
+    startDate,
+    endDate,
+    daysCount,
+    activeCut: cut,
+    showCongelados: congeladosRows.length > 0 || preparadosRows.length === 0,
+    showPreparados: preparadosRows.length > 0,
+    congeladosRows,
+    preparadosRows,
+    congTotals,
+    prepTotals,
+    servicesData,
+    totalServicios,
+    totalServiciosQty,
+    reportSubtotal,
+    reportIva,
+    reportGrandTotal
+  };
+
+  const excelParams = {
+    clientName,
+    startDate,
+    endDate,
+    congeladosRows,
+    preparadosRows,
+    extraServices: servicesData,
+    totals: {
+      totalAlmacenaje: reportTotalAlmacenaje,
+      subtotal: reportSubtotal,
+      iva: reportIva,
+      totalGeneral: reportGrandTotal
+    }
+  };
+
+  return {
+    html: `${summaryHtml}${detailHtml}`,
+    summaryOnlyHtml: summaryHtml,
+    subject,
+    summaryParams,
+    excelParams
+  };
+};
+
+export const generateDailyCutAttachmentFile = async (cut, format = 'pdf', options = {}) => {
+  const built = buildDailyCutEmailTables(cut, options);
+  const fmt = String(format || 'pdf').toLowerCase();
+  if (fmt === 'pdf') {
+    return exportSummary2PDF({ ...built.summaryParams, returnFile: true });
+  }
+  if (fmt === 'word' || fmt === 'doc') {
+    return exportSummary2Word({ ...built.summaryParams, returnFile: true });
+  }
+  const { exportCuadroClienteCuartoFrio } = await import('./exportManager.js');
+  return exportCuadroClienteCuartoFrio({
+    ...built.excelParams,
+    format: fmt === 'csv' ? 'csv' : 'xlsx',
+    returnFile: true
+  });
+};
+
+/**
+ * Normaliza parámetros y genera tablas HTML (resumen + detalle de inventario asegurado) para un Corte de Seguro.
+ */
+export const buildInsuranceCutEmailTables = (cut = {}, { includeDetail = true, contractRates = CONTRACT_INFO } = {}) => {
+  const rates = contractRates || CONTRACT_INFO;
+  const ivaRate = Number(rates.ivaRate ?? 0.13);
+  const ivaPercent = Math.round(ivaRate * 100);
+  const customerName = cut?.customerName || 'AVICOLA SALVADOREÑA S.A. DE C.V.';
+  const warehouseName = cut?.warehouseName || 'ALMACENADORA LIL';
+  const cutoffDate = String(cut?.cutoffDate || '').slice(0, 10);
+  const premiumRate = Number(cut?.premiumRate ?? rates.insuranceRate ?? 0.10);
+  const reportRows = Array.isArray(cut?.rowsData) ? cut.rowsData : [];
+  const savedTotals = cut?.totals || cut?.totalsData || {};
+
+  let periodLabel = cutoffDate;
+  if (cutoffDate) {
+    const dt = new Date(`${cutoffDate}T12:00:00`);
+    if (!Number.isNaN(dt.getTime())) {
+      periodLabel = dt.toLocaleDateString('es-SV', { month: 'long', year: 'numeric' });
+    }
+  }
+
+  const totalPounds = reportRows.length > 0
+    ? reportRows.reduce((acc, r) => acc + (Number(r?.pounds) || 0), 0)
+    : Number(savedTotals.totalPounds || 0);
+  const totalBaskets = reportRows.length > 0
+    ? reportRows.reduce((acc, r) => acc + (Number(r?.baskets) || 0), 0)
+    : Number(savedTotals.totalBaskets || 0);
+  const totalUnits = reportRows.reduce((acc, r) => acc + (Number(r?.units) || 0), 0);
+  const totalInsuredValue = reportRows.length > 0
+    ? reportRows.reduce((acc, r) => acc + (Number(r?.insuredValue) || 0), 0)
+    : Number(savedTotals.totalInsuredValue || 0);
+  const totalPremium = savedTotals.totalPremium !== undefined
+    ? Number(savedTotals.totalPremium)
+    : Number((totalInsuredValue * (premiumRate / 100)).toFixed(2));
+  const totalIva = savedTotals.totalIva !== undefined
+    ? Number(savedTotals.totalIva)
+    : Number((totalPremium * ivaRate).toFixed(2));
+  const totalWithIva = savedTotals.totalWithIva !== undefined
+    ? Number(savedTotals.totalWithIva)
+    : Number((totalPremium + totalIva).toFixed(2));
+
+  const titleLabel = cut?.title || `Corte de Seguro — ${periodLabel}`;
+  const subject = `Corte de Seguro: ${titleLabel} (${formatDate(cutoffDate)})`;
+
+  const summaryHtml = buildSummaryTableHtml({
+    title: titleLabel,
+    subtitle: `${customerName} · ${warehouseName} · Fecha de corte: ${formatDate(cutoffDate)}`,
+    columns: [
+      { label: 'Concepto', align: 'left' },
+      { label: 'Valor', align: 'right' }
+    ],
+    rows: [
+      ['Total Libras', totalPounds.toLocaleString('en-US', { maximumFractionDigits: 2 })],
+      ['Total Cestas', totalBaskets.toLocaleString('en-US', { maximumFractionDigits: 0 })],
+      ['Productos Asegurados', String(reportRows.length)],
+      ['Valor Total Asegurado', `$${formatCurrency(totalInsuredValue)}`],
+      [`Prima Neta (${premiumRate}%)`, `$${formatCurrency(totalPremium)}`],
+      [`IVA (${ivaPercent}%)`, `$${formatCurrency(totalIva)}`]
+    ],
+    footerRows: [
+      ['TOTAL CON IVA', `$${formatCurrency(totalWithIva)}`]
+    ]
+  });
+
+  let detailHtml = '';
+  if (includeDetail && reportRows.length > 0) {
+    detailHtml = buildSummaryTableHtml({
+      title: `Detalle de Inventario Asegurado (${reportRows.length} producto(s))`,
+      columns: [
+        { label: 'Código / SKU', align: 'left' },
+        { label: 'Descripción', align: 'left' },
+        { label: 'Unid.', align: 'right' },
+        { label: 'Libras', align: 'right' },
+        { label: 'Cestas', align: 'right' },
+        { label: 'Valor Asegurado', align: 'right' },
+        { label: 'Prima $', align: 'right' }
+      ],
+      rows: reportRows.map((r) => [
+        r.code || r.sku || '—',
+        r.material || r.description || '—',
+        Number(r.units || 0).toLocaleString('en-US'),
+        Number(r.pounds || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+        Number(r.baskets || 0).toLocaleString('en-US'),
+        `$${formatCurrency(r.insuredValue || 0)}`,
+        `$${formatCurrency(r.premium || 0)}`
+      ]),
+      footerRows: [[
+        'TOTALES',
+        `${reportRows.length} ítem(s)`,
+        totalUnits.toLocaleString('en-US'),
+        totalPounds.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+        totalBaskets.toLocaleString('en-US'),
+        `$${formatCurrency(totalInsuredValue)}`,
+        `$${formatCurrency(totalPremium)}`
+      ]]
+    });
+  }
+
+  const excelParams = {
+    customerName,
+    warehouseName,
+    cutoffDate,
+    premiumRate,
+    reportRows,
+    totals: {
+      totalPounds,
+      totalBaskets,
+      totalInsuredValue,
+      totalPremium,
+      totalIva,
+      totalWithIva
+    }
+  };
+
+  const pdfParams = {
+    customerName,
+    warehouseName,
+    cutoffDate,
+    periodLabel,
+    premiumRate,
+    reportRows,
+    totalPounds,
+    totalBaskets,
+    totalInsuredValue,
+    totalPremium,
+    totalIva,
+    totalWithIva,
+    ivaRate
+  };
+
+  return {
+    html: `${summaryHtml}${detailHtml}`,
+    summaryOnlyHtml: summaryHtml,
+    subject,
+    excelParams,
+    pdfParams
+  };
+};
+
+export const generateInsuranceCutAttachmentFile = async (cut, format = 'pdf', options = {}) => {
+  const built = buildInsuranceCutEmailTables(cut, options);
+  const fmt = String(format || 'pdf').toLowerCase();
+  const { exportCorteSeguro, exportCorteSeguroPDF } = await import('./exportManager.js');
+  if (fmt === 'pdf') {
+    return exportCorteSeguroPDF({ ...built.pdfParams, returnFile: true });
+  }
+  return exportCorteSeguro({
+    ...built.excelParams,
+    format: fmt === 'csv' ? 'csv' : 'xlsx',
+    returnFile: true
+  });
+};
+
+/**
+ * Genera tabla HTML completa (encabezado logístico + líneas de productos + servicios) para un Movimiento individual.
+ */
+export const buildSingleMovementEmailTable = (
+  movement,
+  { products = [], settings = {}, contractRates = CONTRACT_INFO } = {}
+) => {
+  if (!movement) return { html: '', subject: '' };
+  const noteData = buildMovementNoteData({
+    movement,
+    products,
+    settings,
+    contractRates,
+    includeServices: true
+  });
+
+  const typeLabel = movement.type === 'out' ? 'SALIDA (Despacho)' : 'ENTRADA (Ingreso)';
+  const refLabel = `${movement.refType || 'Doc.'} #${movement.refNumber || 'S/N'}`;
+  const subject = `${noteData.noteShortLabel || typeLabel} — ${movement.equipment ? `${movement.equipment} · ` : ''}${refLabel}`;
+
+  const metaParts = [
+    `Fecha: ${noteData.formattedDate || formatDate(movement.date) || '—'}`,
+    movement.timeStart ? `Hora: ${String(movement.timeStart).slice(0, 5)}${movement.timeEnd ? ` a ${String(movement.timeEnd).slice(0, 5)}` : ''}` : '',
+    movement.equipment ? `Contenedor / Equipo: ${movement.equipment}` : '',
+    movement.carrier ? `Transporte: ${movement.carrier}` : '',
+    movement.seal ? `Marchamo: ${movement.seal}` : ''
+  ].filter(Boolean);
+
+  const itemsHtml = buildSummaryTableHtml({
+    title: `${noteData.noteTitle || typeLabel} — ${refLabel}`,
+    subtitle: metaParts.join(' · '),
+    columns: [
+      { label: 'SKU', align: 'left' },
+      { label: 'Descripción', align: 'left' },
+      { label: 'Temp. (°C)', align: 'center' },
+      { label: 'Unidades', align: 'right' },
+      { label: 'Libras', align: 'right' },
+      { label: 'Cestas', align: 'right' }
+    ],
+    rows: (noteData.items || []).map((it) => [
+      it.sku || '—',
+      it.description || '—',
+      it.hasTemp ? it.tempFormatted : (it.temperature !== null && it.temperature !== undefined && it.temperature !== '' ? `${it.temperature} °C` : '—'),
+      Number(it.qtyUnits || 0).toLocaleString('en-US'),
+      formatMovementPounds(it.qtyPounds || 0),
+      Number(it.qtyBaskets || 0).toLocaleString('en-US')
+    ]),
+    footerRows: [[
+      'TOTALES',
+      `${(noteData.items || []).length} producto(s)`,
+      '',
+      Number(noteData.totals?.totalUnits || 0).toLocaleString('en-US'),
+      formatMovementPounds(noteData.totals?.totalPounds || 0),
+      Number(noteData.totals?.totalBaskets || 0).toLocaleString('en-US')
+    ]]
+  });
+
+  const services = Array.isArray(movement.services) ? movement.services : [];
+  let servicesHtml = '';
+  if (services.length > 0) {
+    const srvTotal = services.reduce((acc, s) => acc + (Number(s?.value) || 0), 0);
+    servicesHtml = buildSummaryTableHtml({
+      title: 'Servicios Asociados al Movimiento',
+      columns: [
+        { label: 'Concepto', align: 'left' },
+        { label: 'Cantidad', align: 'right' },
+        { label: 'Valor $', align: 'right' }
+      ],
+      rows: services.map((s) => [
+        s.description || 'Servicio',
+        Number(s.quantity ?? 1).toLocaleString('en-US', { maximumFractionDigits: 3 }),
+        `$${formatCurrency(s.value || 0)}`
+      ]),
+      footerRows: [['TOTAL SERVICIOS', '', `$${formatCurrency(srvTotal)}`]]
+    });
+  }
+
+  return {
+    html: `${itemsHtml}${servicesHtml}`,
+    subject,
+    noteParams: {
+      movement,
+      products,
+      settings,
+      contractRates,
+      includeServices: true
+    }
+  };
+};
+
+export const generateSingleMovementAttachmentFile = async (movement, format = 'pdf', ctx = {}) => {
+  const built = buildSingleMovementEmailTable(movement, ctx);
+  const fmt = String(format || 'pdf').toLowerCase();
+  if (fmt === 'pdf') {
+    return downloadMovementNotePdf({ ...built.noteParams, returnFile: true });
+  }
+  if (fmt === 'word' || fmt === 'doc') {
+    return downloadMovementNoteWord({ ...built.noteParams, returnFile: true });
+  }
+  const { exportMovimientos } = await import('./exportManager.js');
+  return exportMovimientos({
+    movements: [movement],
+    products: ctx.products || [],
+    format: fmt === 'csv' ? 'csv' : 'xlsx',
+    returnFile: true
+  });
+};
+
+/**
+ * Genera tabla HTML estilo Excel para un listado/rango de movimientos.
+ */
+export const buildMovementsListEmailTable = (
+  movementsList = [],
+  { products = [], startDate = '', endDate = '', typeFilter = 'all', maxRows = 60 } = {}
+) => {
+  const list = Array.isArray(movementsList) ? movementsList : [];
+  const productMap = new Map((products || []).map((p) => [String(p.id), p]));
+
+  let totalUnits = 0;
+  let totalPounds = 0;
+  let totalBaskets = 0;
+
+  const rows = list.slice(0, maxRows).map((m) => {
+    const items = Array.isArray(m.items) ? m.items : [];
+    const mUnits = items.reduce((s, it) => s + (Number(it.qtyUnits) || 0), 0);
+    const mPounds = items.reduce((s, it) => s + (Number(it.qtyPounds) || 0), 0);
+    const mBaskets = items.reduce((s, it) => s + (Number(it.qtyBaskets) || 0), 0);
+
+    const skuPreview = items
+      .slice(0, 3)
+      .map((it) => {
+        const prod = productMap.get(String(it.productId));
+        return prod ? `${prod.sku} (${prod.description || ''})`.trim() : (it.sku || '');
+      })
+      .filter(Boolean)
+      .join(', ');
+
+    return [
+      formatDate(m.date),
+      m.type === 'out' ? 'SALIDA' : 'ENTRADA',
+      m.equipment || '—',
+      `${m.refType || 'Doc.'} #${m.refNumber || 'S/N'}`,
+      items.length > 3 ? `${skuPreview} (+${items.length - 3} más)` : (skuPreview || `${items.length} ítem(s)`),
+      mUnits.toLocaleString('en-US'),
+      formatMovementPounds(mPounds),
+      mBaskets.toLocaleString('en-US')
+    ];
+  });
+
+  for (const m of list) {
+    for (const it of (m.items || [])) {
+      totalUnits += Number(it.qtyUnits) || 0;
+      totalPounds += Number(it.qtyPounds) || 0;
+      totalBaskets += Number(it.qtyBaskets) || 0;
+    }
+  }
+
+  const rangeStr = (startDate || endDate)
+    ? `${startDate ? formatDate(startDate) : 'Inicio'} al ${endDate ? formatDate(endDate) : 'Actual'}`
+    : 'Todos los períodos';
+  const typeLabel = typeFilter === 'in' ? 'Solo Entradas' : (typeFilter === 'out' ? 'Solo Salidas' : 'Entradas y Salidas');
+
+  const html = buildSummaryTableHtml({
+    title: `Reporte de Movimientos (${list.length} registro${list.length === 1 ? '' : 's'})`,
+    subtitle: `Período: ${rangeStr} · Filtro: ${typeLabel}${list.length > maxRows ? ` (mostrando primeros ${maxRows} en tabla)` : ''}`,
+    columns: [
+      { label: 'Fecha', align: 'left' },
+      { label: 'Tipo', align: 'center' },
+      { label: 'Contenedor / Equipo', align: 'left' },
+      { label: 'Documento', align: 'left' },
+      { label: 'Productos', align: 'left' },
+      { label: 'Unid.', align: 'right' },
+      { label: 'Libras', align: 'right' },
+      { label: 'Cestas', align: 'right' }
+    ],
+    rows,
+    footerRows: [[
+      'TOTAL GENERAL',
+      `${list.length} mov.`,
+      '',
+      '',
+      '',
+      totalUnits.toLocaleString('en-US'),
+      formatMovementPounds(totalPounds),
+      totalBaskets.toLocaleString('en-US')
+    ]]
+  });
+
+  return {
+    html,
+    subject: `Reporte de Movimientos (${list.length} registro${list.length === 1 ? '' : 's'}) — ${rangeStr}`
+  };
+};
+
+export const generateMovementsListAttachmentFile = async (movementsList = [], format = 'xlsx', ctx = {}) => {
+  const fmt = String(format || 'xlsx').toLowerCase();
+  if (fmt === 'pdf') {
+    return downloadMovementsListPdf({
+      movements: movementsList,
+      products: ctx.products || [],
+      settings: ctx.settings || {},
+      contractRates: ctx.contractRates || CONTRACT_INFO,
+      typeFilter: ctx.typeFilter || 'all',
+      returnFile: true
+    });
+  }
+  if (fmt === 'word' || fmt === 'doc') {
+    return downloadMovementsListWord({
+      movements: movementsList,
+      products: ctx.products || [],
+      settings: ctx.settings || {},
+      contractRates: ctx.contractRates || CONTRACT_INFO,
+      typeFilter: ctx.typeFilter || 'all',
+      returnFile: true
+    });
+  }
+  const { exportMovimientos } = await import('./exportManager.js');
+  return exportMovimientos({
+    movements: movementsList,
+    products: ctx.products || [],
+    format: fmt === 'csv' ? 'csv' : 'xlsx',
+    returnFile: true
+  });
+};

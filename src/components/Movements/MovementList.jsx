@@ -5,18 +5,19 @@ import {
   Plus, Download, Search, FileSpreadsheet,
   ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
   ArrowDownCircle, ArrowUpCircle, Eye, Printer, FileOutput, FileText,
-  Edit3, Trash2, ChevronDown, Package, User, Mail
+  Edit3, Trash2, ChevronDown, Package, User, Mail, ClipboardCopy
 } from 'lucide-react';
 import MovementForm from './MovementForm';
 import { formatDate, formatTimeShort, findProductForMovementItem } from '../../utils/formatUtils';
 import { toast } from 'react-hot-toast';
 import { confirmAction } from '../Common/ConfirmDialog';
 import SendDocumentEmailModal from '../Email/SendDocumentEmailModal';
-import { buildSummaryTableHtml } from '../../utils/emailHtmlUtils';
+import { buildSummaryTableHtml, copyRichTableToClipboard } from '../../utils/emailHtmlUtils';
+import { buildSingleMovementEmailTable, buildMovementsListEmailTable } from '../../utils/emailSystemDataBuilders';
 
 const MovementDetailModal = React.lazy(() => import('./MovementDetailModal'));
 
-const MovementList = () => {
+const MovementList = ({ initialDraft = null, onDraftConsumed = null }) => {
   const {
     movements,
     products,
@@ -29,8 +30,15 @@ const MovementList = () => {
     canDelete,
     canExport
   } = useInventory();
-  const [isAdding, setIsAdding] = useState(false);
-  const [editingMovement, setEditingMovement] = useState(null);
+  const [isAdding, setIsAdding] = useState(() => Boolean(initialDraft));
+  const [editingMovement, setEditingMovement] = useState(() => initialDraft || null);
+
+  useEffect(() => {
+    if (initialDraft) {
+      setEditingMovement(initialDraft);
+      setIsAdding(true);
+    }
+  }, [initialDraft]);
   const [viewingMovement, setViewingMovement] = useState(null);
   const [emailModalOpen, setEmailModalOpen] = useState(false);
   const [noteMenu, setNoteMenu] = useState(null); // { mov, top, left }
@@ -567,7 +575,16 @@ const MovementList = () => {
   }, [sortedMovements, startDateFilter, endDateFilter]);
 
   if (isAdding) {
-    return <MovementForm onCancel={() => { setIsAdding(false); setEditingMovement(null); }} initialData={editingMovement} />;
+    return (
+      <MovementForm
+        onCancel={() => {
+          setIsAdding(false);
+          setEditingMovement(null);
+          onDraftConsumed?.();
+        }}
+        initialData={editingMovement}
+      />
+    );
   }
 
   return (
@@ -618,6 +635,25 @@ const MovementList = () => {
                 title="Descargar movimientos filtrados en Word (.doc)"
               >
                 <FileText size={15} style={{ color: '#3b82f6' }} /> Word
+              </button>
+              <button
+                type="button"
+                className="mov-export-btn"
+                disabled={sortedMovements.length === 0}
+                onClick={async () => {
+                  const built = buildMovementsListEmailTable(sortedMovements, {
+                    products,
+                    startDate: startDateFilter,
+                    endDate: endDateFilter,
+                    typeFilter
+                  });
+                  const cp = await copyRichTableToClipboard({ html: built.html });
+                  if (cp.ok) toast.success(`Tabla de ${sortedMovements.length} movimiento(s) copiada para Excel o Correo.`);
+                  else toast.error(cp.error);
+                }}
+                title="Copiar listado de movimientos filtrados para pegar en Excel o en un correo"
+              >
+                <ClipboardCopy size={15} style={{ color: '#10b981' }} /> Copiar
               </button>
               <button
                 type="button"
@@ -1232,6 +1268,23 @@ const MovementList = () => {
           >
             <FileText size={15} style={{ color: '#3b82f6', flexShrink: 0 }} />
             <span>Descargar en Word (.doc)</span>
+          </button>
+
+          <button
+            type="button"
+            className="mov-popover-item"
+            onClick={async () => {
+              const targetMov = noteMenu.mov;
+              setNoteMenu(null);
+              const built = buildSingleMovementEmailTable(targetMov, { products, settings, contractRates });
+              const cp = await copyRichTableToClipboard({ html: built.html });
+              if (cp.ok) toast.success('Datos del movimiento copiados (listos para pegar en Excel o Correo).');
+              else toast.error(cp.error);
+            }}
+            role="menuitem"
+          >
+            <ClipboardCopy size={15} style={{ color: '#10b981', flexShrink: 0 }} />
+            <span>Copiar datos (Excel / Correo)</span>
           </button>
         </div>,
         document.body

@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useInventory } from '../../../context/InventoryContext';
-import { FileText, Search, Filter, RefreshCw, Download, User, Calendar, Shield, Activity, FileSpreadsheet } from 'lucide-react';
+import { FileText, Search, RefreshCw, Download, User, Calendar, FileSpreadsheet, ChevronLeft, ChevronRight } from 'lucide-react';
 import { exportBitacora } from '../../../utils/exportManager';
 import { toast } from 'react-hot-toast';
 
@@ -57,26 +57,39 @@ const SystemLog = () => {
   const [selectedModule, setSelectedModule] = useState('all');
   const [selectedAction, setSelectedAction] = useState('all');
   const [loading, setLoading] = useState(false);
+  const [pageSize, setPageSize] = useState(25);
+  const [currentPage, setCurrentPage] = useState(1);
 
-  const loadLogs = async () => {
+  const loadLogs = useCallback(async () => {
     setLoading(true);
     try {
       await fetchSystemLogs({
         module: selectedModule,
         action: selectedAction,
         search,
-        limit: 200
+        limit: 300
       });
-    } catch (e) {
+      setCurrentPage(1);
+    } catch {
       toast.error('Error al cargar bitácora');
     } finally {
       setLoading(false);
     }
-  };
+  }, [fetchSystemLogs, selectedModule, selectedAction, search]);
 
   useEffect(() => {
     loadLogs();
   }, [selectedModule, selectedAction]);
+
+  const isAllPages = pageSize === 'all';
+  const totalPages = isAllPages ? 1 : Math.max(1, Math.ceil(systemLogs.length / Number(pageSize || 25)));
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const paginatedLogs = useMemo(() => {
+    if (isAllPages) return systemLogs;
+    const size = Number(pageSize || 25);
+    const start = (safePage - 1) * size;
+    return systemLogs.slice(start, start + size);
+  }, [systemLogs, isAllPages, pageSize, safePage]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
@@ -197,6 +210,30 @@ const SystemLog = () => {
 
       {/* Logs Table */}
       <div className="card" style={{ padding: 0 }}>
+        <div style={{ padding: '0.65rem 1rem', borderBottom: '1px solid var(--color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', backgroundColor: 'var(--color-surface)' }}>
+          <span style={{ fontSize: '0.8rem', color: 'var(--color-text-light)' }}>
+            Mostrando <strong>{paginatedLogs.length}</strong> de <strong>{systemLogs.length}</strong> evento(s)
+          </span>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+            <label htmlFor="logs-page-size" style={{ fontSize: '0.78rem', color: 'var(--color-text-light)' }}>Por página:</label>
+            <select
+              id="logs-page-size"
+              className="form-select"
+              value={String(pageSize)}
+              onChange={(e) => {
+                const v = e.target.value;
+                setPageSize(v === 'all' ? 'all' : Number(v));
+                setCurrentPage(1);
+              }}
+              style={{ width: 'auto', marginBottom: 0, minHeight: '30px', padding: '0.18rem 0.5rem', fontSize: '0.78rem' }}
+            >
+              <option value="25">25</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+              <option value="all">Todos</option>
+            </select>
+          </div>
+        </div>
         <div className="table-container" style={{ border: 'none', boxShadow: 'none' }}>
           <table>
             <thead>
@@ -210,7 +247,7 @@ const SystemLog = () => {
               </tr>
             </thead>
             <tbody>
-              {systemLogs.map(log => {
+              {paginatedLogs.map(log => {
                 const badgeClass = ACTION_COLORS[log.action] || 'badge-gray';
                 return (
                   <tr key={log.id}>
@@ -251,6 +288,33 @@ const SystemLog = () => {
             </tbody>
           </table>
         </div>
+        {!isAllPages && totalPages > 1 && (
+          <div style={{ padding: '0.7rem 1rem', borderTop: '1px solid var(--color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.6rem', backgroundColor: 'var(--color-surface)' }}>
+            <span style={{ fontSize: '0.8rem', color: 'var(--color-text-light)' }}>
+              Página <strong>{safePage}</strong> de <strong>{totalPages}</strong>
+            </span>
+            <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={safePage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                style={{ fontSize: '0.78rem', padding: '0.32rem 0.65rem' }}
+              >
+                <ChevronLeft size={14} /> Anterior
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={safePage >= totalPages}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                style={{ fontSize: '0.78rem', padding: '0.32rem 0.65rem' }}
+              >
+                Siguiente <ChevronRight size={14} />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

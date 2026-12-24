@@ -485,7 +485,7 @@ export const ensureTableColumns = async () => {
             `SELECT TABLE_NAME, COLUMN_NAME
              FROM INFORMATION_SCHEMA.COLUMNS
              WHERE TABLE_SCHEMA = DATABASE()
-               AND TABLE_NAME IN ('products', 'movements', 'services', 'daily_cuts', 'insurance_cuts')`
+               AND TABLE_NAME IN ('users', 'products', 'movements', 'services', 'daily_cuts', 'insurance_cuts')`
         );
         const existingCols = new Set(
             existingColRows.map(r => `${r.TABLE_NAME}.${r.COLUMN_NAME}`)
@@ -505,6 +505,7 @@ export const ensureTableColumns = async () => {
             }
         };
 
+        await addColIfMissing('users', 'email', 'VARCHAR(150) NULL AFTER username');
         await addColIfMissing('products', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
         await addColIfMissing('movements', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
         await addColIfMissing('services', 'quantity', 'DECIMAL(15, 3) DEFAULT 1.000 AFTER description');
@@ -588,10 +589,18 @@ export const ensureTableColumns = async () => {
             )
         `);
 
-        // Índices de rendimiento para movimientos, sesiones activas e ítems de movimiento
+        // Índices de rendimiento para movimientos, sesiones activas, usuarios e ítems de movimiento
         await addIndexIfMissing('movements', 'idx_movements_date', 'date');
         await addIndexIfMissing('movement_items', 'idx_movement_items_mov_prod', 'movementId, productId');
         await addIndexIfMissing('active_sessions', 'idx_active_sessions_activity', 'last_activity');
+        try {
+            const [uIdx] = await connection.query("SHOW INDEX FROM users WHERE Key_name = 'idx_users_email'");
+            if (uIdx.length === 0) {
+                await connection.query('CREATE UNIQUE INDEX idx_users_email ON users (email)');
+            }
+        } catch {
+            // Ignorar si ya existe índice equivalente sobre users.email
+        }
 
         // Eliminar índice duplicado idx_products_sku si coexiste junto al índice UNIQUE de sku
         const [prodIndexes] = await connection.query('SHOW INDEX FROM products');

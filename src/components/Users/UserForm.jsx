@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useInventory } from '../../context/InventoryContext';
-import { Save, X, Eye, EyeOff } from 'lucide-react';
+import { Save, X, Eye, EyeOff, Mail } from 'lucide-react';
 import { toast } from 'react-hot-toast';
+
+const EMAIL_VALIDATION_RE = /^[^\s@<>(),;:"'[\]\\]+@[^\s@<>(),;:"'[\]\\]+\.[^\s@<>(),;:"'[\]\\]{2,}$/;
 
 const isAdministratorRole = (roleObj) =>
   String(roleObj?.name || '').trim().toLowerCase() === 'administrador';
@@ -28,6 +30,7 @@ const UserForm = ({ onCancel, initialData }) => {
         : String(initialData.role || '').toLowerCase() === 'admin';
       return {
         username: initialData.username || '',
+        email: initialData.email || '',
         password: '',
         role_id: resolvedRoleId,
         role: resolvedIsAdmin ? 'admin' : 'user',
@@ -37,6 +40,7 @@ const UserForm = ({ onCancel, initialData }) => {
     const defaultRole = getDefaultNonAdminRole(roles);
     return {
       username: '',
+      email: '',
       password: '',
       role_id: defaultRole?.id || '',
       role: 'user',
@@ -75,8 +79,16 @@ const UserForm = ({ onCancel, initialData }) => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!formData.username.trim()) {
+    const cleanUsername = formData.username.trim();
+    const cleanEmail = (formData.email || '').trim().toLowerCase();
+
+    if (!cleanUsername) {
       setError('El nombre de usuario es obligatorio.');
+      return;
+    }
+
+    if (cleanEmail && !EMAIL_VALIDATION_RE.test(cleanEmail)) {
+      setError('Ingresa un correo electrónico válido para asignar al usuario.');
       return;
     }
 
@@ -85,14 +97,24 @@ const UserForm = ({ onCancel, initialData }) => {
       return;
     }
 
-    if (!initialData && users.some(u => u.username.toLowerCase() === formData.username.trim().toLowerCase())) {
+    if (!initialData && users.some(u => u.username.toLowerCase() === cleanUsername.toLowerCase())) {
       setError('Este nombre de usuario ya existe.');
       return;
     }
 
-    if (initialData && users.some(u => u.username.toLowerCase() === formData.username.trim().toLowerCase() && u.id !== initialData.id)) {
+    if (initialData && users.some(u => u.username.toLowerCase() === cleanUsername.toLowerCase() && u.id !== initialData.id)) {
       setError('Este nombre de usuario ya está ocupado por otra cuenta.');
       return;
+    }
+
+    if (cleanEmail) {
+      const emailTaken = users.find(
+        (u) => String(u.email || '').trim().toLowerCase() === cleanEmail && (!initialData || u.id !== initialData.id)
+      );
+      if (emailTaken) {
+        setError(`El correo "${cleanEmail}" ya está asignado al usuario "${emailTaken.username}".`);
+        return;
+      }
     }
 
     if (!formData.role_id) {
@@ -105,7 +127,8 @@ const UserForm = ({ onCancel, initialData }) => {
 
     if (initialData) {
       const payload = {
-        username: formData.username.trim(),
+        username: cleanUsername,
+        email: cleanEmail || null,
         role: syncedRole,
         role_id: Number(formData.role_id),
         isActive: formData.isActive
@@ -122,7 +145,8 @@ const UserForm = ({ onCancel, initialData }) => {
       }
     } else {
       const res = await addUser({
-        username: formData.username.trim(),
+        username: cleanUsername,
+        email: cleanEmail || null,
         password: formData.password.trim(),
         role: syncedRole,
         role_id: Number(formData.role_id),
@@ -156,15 +180,35 @@ const UserForm = ({ onCancel, initialData }) => {
 
       <form onSubmit={handleSubmit}>
         <div className="form-group">
-          <label className="form-label">Nombre de Usuario</label>
+          <label className="form-label" htmlFor="user-form-username">Nombre de Usuario</label>
           <input 
+            id="user-form-username"
             type="text" 
             name="username" 
             className="form-input" 
             value={formData.username} 
             onChange={handleChange} 
+            placeholder="Ej. raul.sosa"
             required 
           />
+        </div>
+        <div className="form-group">
+          <label className="form-label" htmlFor="user-form-email" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+            <Mail size={14} style={{ color: 'var(--color-primary)' }} />
+            Correo Electrónico Asignado
+          </label>
+          <input 
+            id="user-form-email"
+            type="email" 
+            name="email" 
+            className="form-input" 
+            value={formData.email} 
+            onChange={handleChange} 
+            placeholder="usuario@empresa.com"
+          />
+          <p style={{ margin: '0.3rem 0 0', fontSize: '0.73rem', color: 'var(--color-text-light)' }}>
+            Este correo queda asignado exclusivamente al usuario para iniciar sesión en el sistema y usar su buzón en Correo Corporativo.
+          </p>
         </div>
         <div className="form-group">
           <label className="form-label">

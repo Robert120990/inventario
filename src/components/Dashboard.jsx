@@ -3,12 +3,22 @@ import { useInventory } from '../context/InventoryContext';
 import {
   Package, ArrowRightLeft, TrendingUp, TrendingDown,
   ArrowDownLeft, ArrowUpRight, Search, Activity,
-  Layers, CheckCircle2, Zap, Calendar, RefreshCw
+  Layers, CheckCircle2, Zap, Calendar, RefreshCw,
+  AlertTriangle, ThermometerSnowflake, Receipt, ShieldAlert, ChevronRight
 } from 'lucide-react';
 import { formatDate } from '../utils/formatUtils';
 
 const Dashboard = ({ onNavigate }) => {
-  const { totalStock, products, movements, refreshData, canView } = useInventory();
+  const {
+    totalStock,
+    products,
+    movements,
+    dailyCuts = [],
+    insuranceCuts = [],
+    systemLogs = [],
+    refreshData,
+    canView
+  } = useInventory();
   const [filterType, setFilterType] = useState('all'); // 'all', 'in', 'out'
   const [searchQuery, setSearchQuery] = useState('');
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -16,6 +26,9 @@ const Dashboard = ({ onNavigate }) => {
   const allowProducts = canView('products');
   const allowMovements = canView('movements');
   const allowInventoryCount = canView('inventory-count');
+  const allowSummary2 = canView('summary2');
+  const allowInsurance = canView('insurance');
+  const allowLogs = canView('security-logs');
   const allowChangelog = canView('security-changelog');
 
   // Current local date
@@ -106,6 +119,111 @@ const Dashboard = ({ onNavigate }) => {
   const stockHealthPercent = products.length > 0
     ? Math.min(100, Math.round((activeProductsCount / products.length) * 100))
     : 100;
+
+  // Centro de Alertas Operativas (temperaturas fuera de rango, cortes sin facturar en SIPE, SKUs agotados, accesos fallidos)
+  const operationalAlerts = useMemo(() => {
+    const alerts = [];
+    const [ty, tm, td] = today.split('-').map(Number);
+    const cutoff14Days = new Date(Date.UTC(ty, tm - 1, td - 14)).toISOString().slice(0, 10);
+
+    // 1. Entradas recientes (últimos 14 días) con temperatura promedio > -14°C
+    if (allowMovements) {
+      const highTempMovs = (movements || []).filter((m) => {
+        if (m.type !== 'in' || String(m.date || '').slice(0, 10) < cutoff14Days) return false;
+        const temps = (m.items || [])
+          .map((it) => it.temperature)
+          .filter((t) => t !== null && t !== undefined && t !== '' && Number.isFinite(Number(t)))
+          .map(Number);
+        if (temps.length === 0) return false;
+        const avg = temps.reduce((acc, v) => acc + v, 0) / temps.length;
+        return avg > -14;
+      });
+      if (highTempMovs.length > 0) {
+        const withoutPenalty = highTempMovs.filter(
+          (m) => !(m.services || []).some((s) => String(s.description || '').toLowerCase().includes('temperatura'))
+        ).length;
+        alerts.push({
+          id: 'high-temp',
+          severity: withoutPenalty > 0 ? 'warning' : 'info',
+          icon: 'temp',
+          title: `${highTempMovs.length} entrada(s) con temperatura > -14°C (últimos 14 días)`,
+          detail: withoutPenalty > 0
+            ? `${withoutPenalty} de ellas aún no tienen servicio de recargo por temperatura registrado.`
+            : 'Todas cuentan con recargo de temperatura registrado.',
+          actionLabel: 'Revisar Movimientos',
+          targetView: 'movements'
+        });
+      }
+    }
+
+    // 2. Cortes diarios cerrados pendientes de facturar en SIPE
+    if (allowSummary2) {
+      const unbilledDaily = (dailyCuts || []).filter(
+        (c) => String(c.dteStatus || c.dte_status || 'UNBILLED').toUpperCase() === 'UNBILLED'
+      );
+      if (unbilledDaily.length > 0) {
+        alerts.push({
+          id: 'unbilled-daily',
+          severity: 'warning',
+          icon: 'billing',
+          title: `${unbilledDaily.length} corte(s) diario(s) pendiente(s) de facturar en SIPE`,
+          detail: `Último sin DTE: ${unbilledDaily[0]?.title || unbilledDaily[0]?.startDate || 'Corte diario'}.`,
+          actionLabel: 'Ir a Cortes Diarios',
+          targetView: 'summary2'
+        });
+      }
+    }
+
+    // 3. Cortes de seguro sin facturar en SIPE (si ya fueron cargados)
+    if (allowInsurance && Array.isArray(insuranceCuts) && insuranceCuts.length > 0) {
+      const unbilledIns = insuranceCuts.filter(
+        (c) => String(c.dteStatus || c.dte_status || 'UNBILLED').toUpperCase() === 'UNBILLED'
+      );
+      if (unbilledIns.length > 0) {
+        alerts.push({
+          id: 'unbilled-ins',
+          severity: 'info',
+          icon: 'billing',
+          title: `${unbilledIns.length} corte(s) de seguro sin DTE emitido`,
+          detail: `Último: ${unbilledIns[0]?.title || unbilledIns[0]?.cutoffDate || 'Corte de seguro'}.`,
+          actionLabel: 'Ir a Seguros',
+          targetView: 'insurance'
+        });
+      }
+    }
+
+    // 4. Productos sin existencias
+    const zeroStockCount = products.length - activeProductsCount;
+    if (allowProducts && zeroStockCount > 0) {
+      alerts.push({
+        id: 'zero-stock',
+        severity: 'info',
+        icon: 'stock',
+        title: `${zeroStockCount} referencia(s) SKU sin existencias`,
+        detail: `${activeProductsCount} de ${products.length} productos tienen inventario disponible.`,
+        actionLabel: 'Ver Catálogo',
+        targetView: 'products'
+      });
+    }
+
+    // 5. Intentos fallidos de inicio de sesión recientes en bitácora
+    if (allowLogs && Array.isArray(systemLogs) && systemLogs.length > 0) {
+      const failedLogins = systemLogs.filter((l) => l.action === 'LOGIN_FAILED');
+      if (failedLogins.length >= 3) {
+        alerts.push({
+          id: 'failed-logins',
+          severity: 'danger',
+          icon: 'security',
+          title: `${failedLogins.length} intentos fallidos de inicio de sesión en bitácora`,
+          detail: `Último usuario: ${failedLogins[0]?.username || 'Desconocido'} (${failedLogins[0]?.timestamp || ''}).`,
+          actionLabel: 'Revisar Bitácora',
+          targetView: 'security-logs'
+        });
+      }
+    }
+
+    return alerts;
+  }, [today, allowMovements, allowSummary2, allowInsurance, allowProducts, allowLogs, movements, dailyCuts, insuranceCuts, products.length, activeProductsCount, systemLogs]);
 
   return (
     <div style={{ width: '100%', minWidth: 0, maxWidth: '1400px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '2rem' }}>
@@ -352,6 +470,80 @@ const Dashboard = ({ onNavigate }) => {
           </div>
         </div>
 
+      </div>
+
+      {/* Centro de Alertas Operativas */}
+      <div className="card" style={{ padding: '1rem 1.25rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem', marginBottom: operationalAlerts.length > 0 ? '0.85rem' : 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <AlertTriangle size={18} style={{ color: operationalAlerts.length > 0 ? 'var(--color-warning)' : 'var(--color-success)' }} />
+            <h2 className="font-headline" style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>
+              Centro de Alertas Operativas
+            </h2>
+          </div>
+          <span className={`badge ${operationalAlerts.length > 0 ? 'badge-warning' : 'badge-success'}`}>
+            {operationalAlerts.length > 0 ? `${operationalAlerts.length} pendiente(s)` : 'Todo en orden'}
+          </span>
+        </div>
+
+        {operationalAlerts.length === 0 ? (
+          <div style={{ fontSize: '0.84rem', color: 'var(--color-text-light)', marginTop: '0.35rem' }}>
+            No se detectan alertas críticas de temperatura, facturación SIPE o seguridad en este momento.
+          </div>
+        ) : (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '0.75rem' }}>
+            {operationalAlerts.map((al) => {
+              const borderCol = al.severity === 'danger'
+                ? 'rgba(239, 68, 68, 0.35)'
+                : (al.severity === 'warning' ? 'rgba(245, 158, 11, 0.35)' : 'var(--color-border)');
+              const bgCol = al.severity === 'danger'
+                ? 'rgba(239, 68, 68, 0.06)'
+                : (al.severity === 'warning' ? 'rgba(245, 158, 11, 0.06)' : 'var(--color-surface)');
+              const iconCol = al.severity === 'danger'
+                ? 'var(--color-danger)'
+                : (al.severity === 'warning' ? 'var(--color-warning)' : 'var(--color-primary)');
+
+              return (
+                <div
+                  key={al.id}
+                  style={{
+                    padding: '0.75rem 0.9rem',
+                    borderRadius: 'var(--radius)',
+                    border: `1px solid ${borderCol}`,
+                    backgroundColor: bgCol,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    gap: '0.55rem'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.55rem' }}>
+                    <span style={{ color: iconCol, marginTop: '2px', flexShrink: 0 }}>
+                      {al.icon === 'temp' && <ThermometerSnowflake size={17} />}
+                      {al.icon === 'billing' && <Receipt size={17} />}
+                      {al.icon === 'security' && <ShieldAlert size={17} />}
+                      {al.icon === 'stock' && <Package size={17} />}
+                    </span>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 700, fontSize: '0.84rem', lineHeight: 1.3 }}>{al.title}</div>
+                      <div style={{ fontSize: '0.76rem', color: 'var(--color-text-light)', marginTop: '0.2rem', lineHeight: 1.35 }}>{al.detail}</div>
+                    </div>
+                  </div>
+                  {onNavigate && (
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      onClick={() => onNavigate(al.targetView)}
+                      style={{ alignSelf: 'flex-start', fontSize: '0.75rem', padding: '0.26rem 0.65rem', minHeight: '30px' }}
+                    >
+                      {al.actionLabel} <ChevronRight size={13} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* 3 Metric Summary Cards */}

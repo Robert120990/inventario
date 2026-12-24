@@ -1,7 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import pool from '../../server/db.js';
+import { zipSync, strToU8 } from 'fflate';
+import pool, { MIGRATIONS } from '../../server/db.js';
 import app from '../../api/index.js';
 import {
     encryptPassword,
@@ -12,6 +13,9 @@ import {
     resolveAndAssertSafeMailHost,
     validateAttachments,
     parseRfc822Message,
+    fetchFolderMessages,
+    getMessageAttachment,
+    resolveAttachmentMimeType,
     sendEmail,
     extractInlineDataImages,
     sanitizeOutgoingEmailHtml,
@@ -22,7 +26,12 @@ import {
 import {
     renderEmailTemplate,
     resolveDocumentEmailDefaults,
-    mergeRecipientEmail
+    mergeRecipientEmail,
+    splitRecipientTokens,
+    isOutgoingMailbox,
+    formatEmailParty,
+    formatMessageListSummary,
+    resolveReplyRecipients
 } from '../../src/utils/emailSettingsUtils.js';
 import {
     plainTextToHtml,
@@ -31,11 +40,33 @@ import {
     buildEditableTableHtml,
     normalizeEmailTableHtml,
     buildSummaryTableHtml,
+    convertLegacyFontTagsToSpans,
+    wrapEmailHtmlDocument,
+    EMAIL_FONT_SIZES,
+    EMAIL_FONT_FAMILIES,
     validateClientFile,
     estimateInlineDataImagesBytes,
     MAX_EMAIL_ATTACHMENTS,
     MAX_EMAIL_TOTAL_BYTES
 } from '../../src/utils/emailHtmlUtils.js';
+import {
+    buildDailyCutEmailTables,
+    generateDailyCutAttachmentFile,
+    buildInsuranceCutEmailTables,
+    generateInsuranceCutAttachmentFile,
+    buildSingleMovementEmailTable,
+    generateSingleMovementAttachmentFile,
+    buildMovementsListEmailTable,
+    generateMovementsListAttachmentFile
+} from '../../src/utils/emailSystemDataBuilders.js';
+import {
+    detectPreviewKind,
+    base64ToUint8Array,
+    parseDocxBytesToHtml,
+    parseLegacyDocBytes,
+    parseSpreadsheetPreview,
+    parseZipDirectoryPreview
+} from '../../src/utils/attachmentPreviewUtils.js';
 import { downloadCSV } from '../../src/utils/exportManager.js';
 import { exportSummary2Word } from '../../src/utils/summary2Exporters.js';
 import { downloadMovementNoteWord } from '../../src/utils/movementNotePrinter.js';
@@ -833,5 +864,553 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
         assert.equal(resolved.saveToSent, false);
         assert.equal(resolved.autoIncludeTable, true);
         assert.deepEqual(resolved.selectedIds, { pdf: true, xlsx: false });
+    });
+
+    it('Bandeja Sent muestra destinatarios (Para / CC) y bandeja de origen, y fetchFolderMessages extrae to/cc/bcc', async () => {
+        const mailboxes = [
+            { path: 'INBOX', name: 'INBOX', specialUse: '\\Inbox' },
+            { path: 'INBOX.Sent', name: 'Sent', specialUse: '\\Sent' },
+            { path: 'CustomOut', name: 'Archivo Saliente', specialUse: null }
+        ];
+
+        assert.equal(isOutgoingMailbox('INBOX', mailboxes), false);
+        assert.equal(isOutgoingMailbox('Sent', mailboxes), true);
+        assert.equal(isOutgoingMailbox('INBOX.Sent', mailboxes), true);
+        assert.equal(isOutgoingMailbox('Enviados', []), true);
+        assert.equal(isOutgoingMailbox('[Gmail]/Sent Mail', []), true);
+        assert.equal(isOutgoingMailbox('Drafts', []), true);
+        assert.equal(isOutgoingMailbox('CustomOut', mailboxes, 'CustomOut'), true);
+
+        assert.equal(formatEmailParty({ name: 'Corina Sosa', address: 'corina.sosah@sipesv.com' }), 'Corina Sosa <corina.sosah@sipesv.com>');
+        assert.equal(formatEmailParty({ name: 'raul.sosa@sipesv.com', address: 'raul.sosa@sipesv.com' }), 'raul.sosa@sipesv.com');
+
+        const sentMsg = {
+            uid: 101,
+            subject: 'cierre al dia 22 de diciembre 2026',
+            from: { name: 'raul.sosa@sipesv.com', address: 'raul.sosa@sipesv.com' },
+            to: [
+                { name: 'Corina Sosa', address: 'corina.sosah@sipesv.com' },
+                { name: 'marcela.sosa@sipesv.com', address: 'marcela.sosa@sipesv.com' }
+            ],
+            cc: [
+                { name: 'yinmy.cruz@somoscmi.com', address: 'yinmy.cruz@somoscmi.com' }
+            ]
+        };
+
+        const sentSummary = formatMessageListSummary(sentMsg, {
+            isOutgoing: true,
+            ownEmail: 'raul.sosa@sipesv.com'
+        });
+        assert.equal(sentSummary.primaryLabel, 'Para: Corina Sosa <corina.sosah@sipesv.com>, marcela.sosa@sipesv.com');
+        assert.equal(sentSummary.secondaryLabel, 'CC: yinmy.cruz@somoscmi.com');
+        assert.equal(sentSummary.mailboxLabel, 'raul.sosa@sipesv.com');
+        assert.match(sentSummary.tooltip, /Bandeja de salida: raul\.sosa@sipesv\.com/);
+
+        const inboxMsg = {
+            uid: 50,
+            subject: 'INGRESO DE CONTENEDOR N° 6174',
+            from: { name: 'Almacenamiento', address: 'almacenamiento@sipesv.com' },
+            to: [{ name: 'raul.sosa@sipesv.com', address: 'raul.sosa@sipesv.com' }]
+        };
+        const inboxSummary = formatMessageListSummary(inboxMsg, {
+            isOutgoing: false,
+            ownEmail: 'raul.sosa@sipesv.com'
+        });
+        assert.equal(inboxSummary.primaryLabel, 'Almacenamiento <almacenamiento@sipesv.com>');
+        assert.equal(inboxSummary.secondaryLabel, '');
+        assert.equal(inboxSummary.mailboxLabel, '');
+
+        // Responder sobre un correo enviado en Sent dirige a los destinatarios originales, no a sí mismo
+        const replyOnSent = resolveReplyRecipients(
+            {
+                from: [{ name: 'Raul', address: 'raul.sosa@sipesv.com' }],
+                to: [{ address: 'corina.sosah@sipesv.com' }, { address: 'marcela.sosa@sipesv.com' }],
+                cc: [{ address: 'yinmy.cruz@somoscmi.com' }]
+            },
+            { ownEmail: 'raul.sosa@sipesv.com', replyAll: true }
+        );
+        assert.equal(replyOnSent.to, 'corina.sosah@sipesv.com, marcela.sosa@sipesv.com');
+        assert.equal(replyOnSent.cc, 'yinmy.cruz@somoscmi.com');
+
+        // fetchFolderMessages con ImapFlow mockeado extrae to, cc y bcc
+        class FakeImapClient {
+            constructor() {
+                this.mailbox = { exists: 1 };
+            }
+            async connect() {}
+            async getMailboxLock() { return { release() {} }; }
+            async *fetch() {
+                yield {
+                    uid: 42,
+                    seq: 1,
+                    envelope: {
+                        subject: 'Cierre Quincenal',
+                        from: [{ name: 'Raul', address: 'raul.sosa@sipesv.com' }],
+                        to: [{ name: 'Cliente', address: 'cliente@empresa.com' }],
+                        cc: [{ name: '', address: 'copia@empresa.com' }],
+                        bcc: [],
+                        date: '2026-12-23T16:30:00.000Z'
+                    },
+                    flags: new Set(['\\Seen']),
+                    bodyStructure: { disposition: 'attachment' },
+                    size: 392806
+                };
+            }
+            async logout() {}
+        }
+
+        const fetched = await fetchFolderMessages(
+            {
+                email: 'raul.sosa@sipesv.com',
+                plainPassword: 'secret',
+                imap_host: 'box5644.bluehost.com',
+                imap_port: 993,
+                imap_secure: true
+            },
+            'Sent',
+            25,
+            {
+                ImapFlow: FakeImapClient,
+                lookup: async () => [{ address: '93.184.216.34', family: 4 }]
+            }
+        );
+        assert.equal(fetched.length, 1);
+        assert.equal(fetched[0].to[0].address, 'cliente@empresa.com');
+        assert.equal(fetched[0].cc[0].address, 'copia@empresa.com');
+        assert.equal(fetched[0].hasAttachments, true);
+    });
+
+    it('Asignación de correo a usuario (migración 010, /users, /email/config) e ingreso al sistema por correo o usuario (/auth/login)', async () => {
+        // 1. Migración 010 vincula automáticamente correos de user_email_accounts hacia users.email
+        const mig010 = MIGRATIONS.find((m) => m.version === '010_user_assigned_email_and_login');
+        assert.ok(mig010, 'Migración 010_user_assigned_email_and_login debe existir');
+
+        const migUpdates = [];
+        await mig010.run({
+            query: async (sql, params) => {
+                if (sql.includes("SHOW COLUMNS FROM users LIKE 'email'")) return [[]];
+                if (sql.includes('SELECT id, email FROM users')) {
+                    return [[
+                        { id: 1, email: null },
+                        { id: 2, email: 'ya.asignado@sipesv.com' }
+                    ]];
+                }
+                if (sql.includes('SELECT userId, email FROM user_email_accounts')) {
+                    return [[
+                        { userId: 1, email: 'Raul.Sosa@sipesv.com' },
+                        { userId: 1, email: 'ya.asignado@sipesv.com' }
+                    ]];
+                }
+                if (sql.startsWith('UPDATE users SET email = ?')) {
+                    migUpdates.push(params);
+                    return [{ affectedRows: 1 }];
+                }
+                if (sql.includes('SHOW INDEX')) return [[]];
+                return [[]];
+            }
+        });
+        assert.deepEqual(migUpdates, [['raul.sosa@sipesv.com', 1]]);
+
+        const originalQuery = pool.query;
+        try {
+            // 2. POST /users rechaza correo duplicado asignado a otro usuario con 409
+            const postUserHandler = getRouteLayer('/users', 'post').route.stack.at(-1).handle;
+            pool.query = async (sql) => {
+                if (sql.includes('FROM users WHERE (LOWER(email)')) {
+                    return [[{ id: 1, username: 'raul', email: 'raul.sosa@sipesv.com' }]];
+                }
+                return [[]];
+            };
+            const resDupUserEmail = createMockRes();
+            await postUserHandler(
+                {
+                    user: { id: 1, username: 'admin', role: 'admin' },
+                    body: {
+                        username: 'nuevo_op',
+                        email: 'raul.sosa@sipesv.com',
+                        password: 'Password123!',
+                        role: 'user'
+                    }
+                },
+                resDupUserEmail
+            );
+            assert.equal(resDupUserEmail.state.status, 409);
+            assert.match(resDupUserEmail.state.body.error, /ya está asignado a otro usuario/i);
+
+            // 3. POST /email/config bloquea cuando un no-admin intenta usar un correo distinto al asignado a su usuario (403)
+            //    o un correo perteneciente a otro usuario (409)
+            const postEmailCfgHandler = getRouteLayer('/email/config', 'post').route.stack.at(-1).handle;
+            pool.query = async (sql) => {
+                if (sql.includes('SELECT email FROM users WHERE id = ?')) {
+                    return [[{ email: 'almacen@sipesv.com' }]];
+                }
+                return [[]];
+            };
+            const resMismatchEmail = createMockRes();
+            await postEmailCfgHandler(
+                {
+                    user: { id: 12, username: 'almacen1', role: 'user', email: 'almacen@sipesv.com' },
+                    body: {
+                        email: 'otro@sipesv.com',
+                        password: 'SecretPass123',
+                        imap_host: 'box5644.bluehost.com',
+                        smtp_host: 'box5644.bluehost.com'
+                    }
+                },
+                resMismatchEmail
+            );
+            assert.equal(resMismatchEmail.state.status, 403);
+            assert.match(resMismatchEmail.state.body.error, /tiene asignado el correo/i);
+
+            pool.query = async (sql) => {
+                if (sql.includes('SELECT email FROM users WHERE id = ?')) return [[]];
+                if (sql.includes('SELECT id, username FROM users WHERE LOWER(email)')) {
+                    return [[{ id: 1, username: 'raul' }]];
+                }
+                return [[]];
+            };
+            const resTakenEmail = createMockRes();
+            await postEmailCfgHandler(
+                {
+                    user: { id: 12, username: 'almacen1', role: 'admin' },
+                    body: {
+                        email: 'raul.sosa@sipesv.com',
+                        password: 'SecretPass123',
+                        imap_host: 'box5644.bluehost.com',
+                        smtp_host: 'box5644.bluehost.com'
+                    }
+                },
+                resTakenEmail
+            );
+            assert.equal(resTakenEmail.state.status, 409);
+
+            // 4. POST /auth/login permite iniciar sesión tanto por nombre de usuario como por correo electrónico asignado
+            const { createRequire } = await import('node:module');
+            const reqFn = createRequire(import.meta.url);
+            const bcryptLib = reqFn('bcryptjs');
+            const validHash = await bcryptLib.hash('ClaveSegura2026!', 10);
+
+            const loginLayer = getRouteLayer('/auth/login', 'post');
+            const loginHandler = loginLayer.route.stack.at(-1).handle;
+
+            pool.query = async (sql, params) => {
+                if (sql.includes('FROM users u') && sql.includes('LOWER(u.username) = LOWER(?)')) {
+                    const ident = String(params[0] || '').toLowerCase();
+                    if (ident === 'raul' || ident === 'raul.sosa@sipesv.com') {
+                        return [[{
+                            id: 1,
+                            username: 'raul',
+                            email: 'raul.sosa@sipesv.com',
+                            password: validHash,
+                            role: 'admin',
+                            role_id: 1,
+                            roleName: 'Administrador',
+                            isActive: 1,
+                            permissions: null
+                        }]];
+                    }
+                    return [[]];
+                }
+                return [{ affectedRows: 1 }];
+            };
+
+            const resLoginByEmail = createMockRes();
+            await loginHandler(
+                {
+                    body: { username: 'RAUL.SOSA@SIPESV.COM', password: 'ClaveSegura2026!' },
+                    headers: { 'user-agent': 'NodeTest' },
+                    socket: { remoteAddress: '127.0.0.1' }
+                },
+                resLoginByEmail
+            );
+            assert.equal(resLoginByEmail.state.status, 200);
+            assert.equal(resLoginByEmail.state.body.success, true);
+            assert.equal(resLoginByEmail.state.body.user.username, 'raul');
+            assert.equal(resLoginByEmail.state.body.user.email, 'raul.sosa@sipesv.com');
+            assert.ok(resLoginByEmail.state.body.token);
+
+            const resLoginByUsername = createMockRes();
+            await loginHandler(
+                {
+                    body: { username: 'raul', password: 'ClaveSegura2026!' },
+                    headers: { 'user-agent': 'NodeTest' },
+                    socket: { remoteAddress: '127.0.0.1' }
+                },
+                resLoginByUsername
+            );
+            assert.equal(resLoginByUsername.state.status, 200);
+            assert.equal(resLoginByUsername.state.body.success, true);
+            assert.equal(resLoginByUsername.state.body.user.username, 'raul');
+            assert.equal(resLoginByUsername.state.body.user.email, 'raul.sosa@sipesv.com');
+        } finally {
+            pool.query = originalQuery;
+        }
+    });
+
+    it('Soporta múltiples destinatarios Para/CC/CCO (saltos de línea, espacios, encabezados Outlook) y conversión de tamaños de letra', () => {
+        const complexList = '"Corina Sosa" <corina.sosah@sipesv.com>, Marcela <marcela.sosa@sipesv.com>;\nyinmy.cruz@somoscmi.com rafael.garcia@somoscmi.com';
+        const backendParsed = parseEmailList(complexList, { required: true, fieldLabel: 'Para' });
+        assert.equal(backendParsed.valid, true);
+        assert.deepEqual(backendParsed.emails, [
+            'corina.sosah@sipesv.com',
+            'marcela.sosa@sipesv.com',
+            'yinmy.cruz@somoscmi.com',
+            'rafael.garcia@somoscmi.com'
+        ]);
+
+        const clientParsed = splitRecipientTokens(`${complexList}, correo_invalido`);
+        assert.deepEqual(clientParsed.validEmails, [
+            'corina.sosah@sipesv.com',
+            'marcela.sosa@sipesv.com',
+            'yinmy.cruz@somoscmi.com',
+            'rafael.garcia@somoscmi.com'
+        ]);
+        assert.deepEqual(clientParsed.invalidTokens, ['correo_invalido']);
+
+        const merged = mergeRecipientEmail('uno@empresa.com', 'UNO@empresa.com; "Dos" <dos@empresa.com>');
+        assert.equal(merged, 'uno@empresa.com, dos@empresa.com');
+
+        // Tamaños de fuente y normalización de etiquetas <font> a <span style="...">
+        assert.ok(EMAIL_FONT_SIZES.some((s) => s.value === '18px'));
+        assert.ok(EMAIL_FONT_FAMILIES.length >= 6);
+
+        const legacyFontHtml = '<p><font size="5" face="Verdana" color="#0067c0">Título Importante</font></p>';
+        const normalizedSpan = convertLegacyFontTagsToSpans(legacyFontHtml);
+        assert.equal(/<font\b/i.test(normalizedSpan), false);
+        assert.match(normalizedSpan, /font-size:\s*20px/);
+        assert.match(normalizedSpan, /font-family:\s*Verdana/);
+        assert.match(normalizedSpan, /color:\s*#0067c0/);
+
+        const wrapped = wrapEmailHtmlDocument('<font size="4">Texto\u200B</font>');
+        assert.equal(wrapped.includes('\u200B'), false);
+        assert.match(wrapped, /font-size:\s*16px/);
+    });
+
+    it('Genera tablas HTML copiables y adjuntos Excel/Word/CSV de Movimientos, Cortes Diarios y Cortes de Seguro', async () => {
+        const sampleProducts = [
+            { id: 'p1', sku: '33000410', description: 'MEDALLON F 2200 G', category: 'Congelados', price: 2.5 }
+        ];
+        const sampleMovement = {
+            id: 'mov-6174',
+            type: 'in',
+            equipment: '6174 -20RT-416 GUATE',
+            carrier: 'Transporte Frío',
+            seal: 'M-991',
+            refType: 'COMP DE TRASLADO',
+            refNumber: '362507',
+            date: '2026-12-24',
+            timeStart: '06:00',
+            timeEnd: '07:40',
+            items: [{ productId: 'p1', temperature: -14, qtyUnits: 2300, qtyPounds: 9982.5, qtyBaskets: 0 }],
+            services: [{ description: 'Descarga y Carga Rastra', quantity: 1, value: 54 }]
+        };
+
+        const movTable = buildSingleMovementEmailTable(sampleMovement, { products: sampleProducts });
+        assert.match(movTable.subject, /362507/);
+        assert.match(movTable.html, /6174 -20RT-416 GUATE/);
+        assert.match(movTable.html, /MEDALLON F 2200 G/);
+        assert.match(movTable.html, /-14(?:\.0)?\s*°C/);
+        assert.match(movTable.html, /Descarga y Carga Rastra/);
+
+        const movXlsx = await generateSingleMovementAttachmentFile(sampleMovement, 'xlsx', { products: sampleProducts });
+        assert.ok(movXlsx.filename.endsWith('.xlsx'));
+        assert.ok(movXlsx.contentBase64.length > 50);
+
+        const listTable = buildMovementsListEmailTable([sampleMovement], {
+            products: sampleProducts,
+            startDate: '2026-12-01',
+            endDate: '2026-12-24'
+        });
+        assert.match(listTable.html, /ENTRADA/);
+        assert.match(listTable.html, /33000410/);
+
+        const listCsv = await generateMovementsListAttachmentFile([sampleMovement], 'csv', { products: sampleProducts });
+        assert.ok(listCsv.filename.endsWith('.csv'));
+        assert.ok(listCsv.size > 0);
+
+        const sampleDailyCut = {
+            id: 'dc-22dic',
+            title: 'Cierre al día 22 de diciembre 2026',
+            clientName: 'Avícola Salvadoreña, S.A. de C.V.',
+            startDate: '2026-12-16',
+            endDate: '2026-12-22',
+            congeladosData: [
+                { fecha: '2026-12-16', descripcion: 'Congelado', stockInicial: 10000, entradas: 5000, salidas: 2000, stockFinal: 13000, precio: 0.001, totalMonto: 13 }
+            ],
+            preparadosData: [
+                { fecha: '2026-12-16', descripcion: 'Preparados', stockInicial: 100, entradas: 50, salidas: 10, stockFinal: 140, precio: 0.038, totalMonto: 5.32 }
+            ],
+            servicesData: [{ date: '2026-12-16', description: 'Rastra hábil', quantity: 1, unitPrice: 54, value: 54 }]
+        };
+
+        const dailyBuilt = buildDailyCutEmailTables(sampleDailyCut, { includeDetail: true });
+        assert.match(dailyBuilt.subject, /22 de diciembre 2026/);
+        assert.match(dailyBuilt.html, /Almacenamiento Producto Congelado/);
+        assert.match(dailyBuilt.html, /Almacenamiento Productos Preparados/);
+        assert.match(dailyBuilt.html, /Rastra hábil/);
+
+        const dailyXlsx = await generateDailyCutAttachmentFile(sampleDailyCut, 'xlsx');
+        assert.ok(dailyXlsx.filename.endsWith('.xlsx'));
+        assert.ok(dailyXlsx.contentBase64.length > 50);
+
+        const dailyWord = await generateDailyCutAttachmentFile(sampleDailyCut, 'word');
+        assert.ok(dailyWord.filename.endsWith('.doc'));
+        assert.ok(dailyWord.contentBase64.length > 50);
+
+        const sampleInsCut = {
+            id: 'ic-nov',
+            title: 'Corte para seguro mes de noviembre',
+            customerName: 'AVICOLA SALVADOREÑA S.A. DE C.V.',
+            warehouseName: 'ALMACENADORA LIL',
+            cutoffDate: '2026-11-30',
+            premiumRate: 0.10,
+            rowsData: [
+                { code: '33000410', material: 'MEDALLON F 2200 G', units: 2300, pounds: 9982.5, baskets: 0, insuredValue: 24956.25, premium: 24.96 }
+            ]
+        };
+        const insBuilt = buildInsuranceCutEmailTables(sampleInsCut, { includeDetail: true });
+        assert.match(insBuilt.html, /MEDALLON F 2200 G/);
+        assert.match(insBuilt.html, /TOTAL CON IVA/);
+
+        const insXlsx = await generateInsuranceCutAttachmentFile(sampleInsCut, 'xlsx');
+        assert.ok(insXlsx.filename.endsWith('.xlsx'));
+        assert.ok(insXlsx.contentBase64.length > 50);
+    });
+
+    it('Descarga adjuntos mayores a 5 MB vía getMessageAttachment / ruta binaria y previsualiza DOCX, XLSX, PDF y ZIP en el navegador', async () => {
+        // 1. Verificar existencia de ruta GET /email/messages/:uid/attachments/:index
+        const attLayer = getRouteLayer('/email/messages/:uid/attachments/:index', 'get');
+        assert.ok(attLayer);
+        assert.equal(
+            resolveAttachmentMimeType('12 DICIEMBRE 24-12-26.docx', 'application/octet-stream'),
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        );
+
+        // 2. Simular un adjunto .docx grande (6.2 MB > antiguo límite de 5 MB) en IMAP
+        const tinyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+        const docxZip = zipSync({
+            '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><Types></Types>'),
+            'word/_rels/document.xml.rels': strToU8(
+                '<?xml version="1.0" encoding="UTF-8"?>' +
+                '<Relationships><Relationship Id="rId5" Target="media/foto1.png" /></Relationships>'
+            ),
+            'word/media/foto1.png': new Uint8Array(tinyPng),
+            'word/document.xml': strToU8(
+                '<?xml version="1.0" encoding="UTF-8"?>' +
+                '<w:document><w:body>' +
+                '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:rPr><w:b/><w:highlight w:val="yellow"/></w:rPr><w:t>INGRESO DE CONTENEDOR 6174</w:t></w:r></w:p>' +
+                '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>33000410</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>MEDALLON F 2200 G</w:t></w:r></w:p></w:tc></w:tr></w:tbl>' +
+                '<w:p><w:r><w:drawing><a:blip r:embed="rId5"/></w:drawing></w:r></w:p>' +
+                '</w:body></w:document>'
+            ),
+            // Relleno sin comprimir para superar 6 MB reales
+            'word/media/padding.bin': new Uint8Array(6 * 1024 * 1024)
+        }, { level: 0 });
+
+        assert.ok(docxZip.byteLength > 6 * 1024 * 1024, 'El DOCX simulado debe superar 6 MB');
+
+        const boundary = '----inv-large-att-boundary';
+        const rawMimeParts = [
+            Buffer.from([
+                'From: almacenamiento@sipesv.com',
+                'To: raul.sosa@sipesv.com',
+                'Subject: INGRESO DE CONTENEDOR 6174',
+                'MIME-Version: 1.0',
+                `Content-Type: multipart/mixed; boundary="${boundary}"`,
+                '',
+                `--${boundary}`,
+                'Content-Type: text/plain; charset="utf-8"',
+                '',
+                'Adjunto reporte Word mayor a 5 MB.',
+                `--${boundary}`,
+                'Content-Type: application/octet-stream; name="12 DICIEMBRE 24-12-26.docx"',
+                'Content-Disposition: attachment; filename="12 DICIEMBRE 24-12-26.docx"',
+                'Content-Transfer-Encoding: base64',
+                '',
+                ''
+            ].join('\r\n'), 'utf8'),
+            Buffer.from(Buffer.from(docxZip).toString('base64'), 'utf8'),
+            Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8')
+        ];
+        const fullRawMessage = Buffer.concat(rawMimeParts);
+
+        // parseRfc822Message omite contentBase64 inline en JSON pero conserva index y metadatos
+        const parsedDetail = await parseRfc822Message(fullRawMessage);
+        assert.equal(parsedDetail.attachments.length, 1);
+        assert.equal(parsedDetail.attachments[0].index, 0);
+        assert.equal(parsedDetail.attachments[0].contentBase64, null);
+        assert.equal(parsedDetail.attachments[0].size, docxZip.byteLength);
+
+        // getMessageAttachment recupera los bytes completos (> 6 MB) sin truncamiento
+        class FakeLargeDownloadClient {
+            async connect() {}
+            async getMailboxLock() { return { release() {} }; }
+            async download() {
+                async function* gen() {
+                    yield fullRawMessage;
+                }
+                return { content: gen() };
+            }
+            async logout() {}
+        }
+
+        const downloaded = await getMessageAttachment(
+            {
+                email: 'raul.sosa@sipesv.com',
+                plainPassword: 'secret',
+                imap_host: 'box5644.bluehost.com',
+                imap_port: 993,
+                imap_secure: true
+            },
+            'INBOX',
+            501,
+            0,
+            {
+                ImapFlow: FakeLargeDownloadClient,
+                lookup: async () => [{ address: '93.184.216.34', family: 4 }]
+            }
+        );
+
+        assert.ok(downloaded);
+        assert.equal(downloaded.filename, '12 DICIEMBRE 24-12-26.docx');
+        assert.equal(downloaded.size, docxZip.byteLength);
+        assert.equal(downloaded.content.length, docxZip.byteLength);
+
+        // 3. Clasificación de tipos de previsualización en navegador
+        assert.equal(detectPreviewKind('reporte.pdf', 'application/octet-stream'), 'pdf');
+        assert.equal(detectPreviewKind('12 DICIEMBRE 24-12-26.docx', ''), 'docx');
+        assert.equal(detectPreviewKind('nota.doc', 'application/msword'), 'doc');
+        assert.equal(detectPreviewKind('corte.xlsx', ''), 'spreadsheet');
+        assert.equal(detectPreviewKind('dte.json', 'application/json'), 'json');
+        assert.equal(detectPreviewKind('foto.png', 'image/png'), 'image');
+        assert.equal(detectPreviewKind('respaldo.zip', 'application/zip'), 'zip');
+
+        // 4. Renderizado en navegador del DOCX con resaltado amarillo, tabla e imagen embebida
+        const renderedDocx = parseDocxBytesToHtml(downloaded.content, { useBlobUrls: false });
+        assert.match(renderedDocx.html, /INGRESO DE CONTENEDOR 6174/);
+        assert.match(renderedDocx.html, /background-color:\s*#ffff00/i);
+        assert.match(renderedDocx.html, /<table/i);
+        assert.match(renderedDocx.html, /MEDALLON F 2200 G/);
+        assert.match(renderedDocx.html, /data:image\/png;base64,/);
+
+        // 5. Renderizado de .doc HTML vs binario OLE2
+        const htmlDoc = parseLegacyDocBytes(strToU8('<html><body><table><tr><td>Nota Word</td></tr></table></body></html>'));
+        assert.equal(htmlDoc.mode, 'html');
+        const oleDoc = parseLegacyDocBytes(new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1]));
+        assert.equal(oleDoc.mode, 'ole_binary');
+
+        // 6. Previsualización de Excel (.xlsx) y listado de .zip
+        const sampleXlsx = await generateDailyCutAttachmentFile({
+            title: 'Corte Prueba',
+            startDate: '2026-12-01',
+            endDate: '2026-12-05',
+            congeladosData: [{ fecha: '2026-12-01', descripcion: 'Congelado', stockInicial: 100, entradas: 50, salidas: 20, stockFinal: 130, precio: 0.001, totalMonto: 0.13 }]
+        }, 'xlsx');
+        const sheetPreview = await parseSpreadsheetPreview(base64ToUint8Array(sampleXlsx.contentBase64));
+        assert.ok(sheetPreview.sheets.length >= 1);
+        assert.ok(sheetPreview.sheets[0].totalRows >= 2);
+
+        const zipPreview = parseZipDirectoryPreview(docxZip);
+        assert.ok(zipPreview.entries.some((e) => e.path === 'word/document.xml'));
     });
 });

@@ -97,6 +97,7 @@ export const registerBootstrapRoutes = (router) => {
                 ? [{
                     id: req.user.id,
                     username: req.user.username,
+                    email: req.user.email || null,
                     role: req.user.role,
                     role_id: req.user.role_id ?? null,
                     roleName: req.user.roleName || (req.user.role === 'admin' ? 'Administrador' : 'Usuario'),
@@ -195,8 +196,9 @@ export const registerBootstrapRoutes = (router) => {
                     : Promise.resolve([]),
                 canView('security-users')
                     ? pool.query(`
-                        SELECT u.id, u.username, u.role, u.role_id, u.isActive, u.permissions, u.last_login, u.created_at,
-                               r.name as roleName, r.permissions as rolePermissions
+                        SELECT u.id, u.username, u.email, u.role, u.role_id, u.isActive, u.permissions, u.last_login, u.created_at,
+                               r.name as roleName, r.permissions as rolePermissions,
+                               (SELECT uea.email FROM user_email_accounts uea WHERE uea.userId = u.id ORDER BY uea.updated_at DESC LIMIT 1) as accountEmail
                         FROM users u
                         LEFT JOIN roles r ON u.role_id = r.id
                         ORDER BY u.id ASC
@@ -204,9 +206,12 @@ export const registerBootstrapRoutes = (router) => {
                         const perms = u.permissions
                             ? safeJsonParse(u.permissions, null)
                             : (u.rolePermissions ? safeJsonParse(u.rolePermissions, null) : null);
+                        const resolvedEmail = (u.email || u.accountEmail || '').trim().toLowerCase() || null;
                         return {
                             id: u.id,
                             username: u.username,
+                            email: resolvedEmail,
+                            hasEmailConfigured: Boolean(u.accountEmail),
                             role: u.role,
                             role_id: u.role_id,
                             roleName: u.roleName || (u.role === 'admin' ? 'Administrador' : 'Usuario'),

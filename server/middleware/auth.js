@@ -97,7 +97,7 @@ export const verifyToken = async (req, res, next) => {
     try {
         // 1. Verificar si el usuario existe y está activo
         const [rows] = await pool.query(
-            `SELECT u.id, u.username, u.role, u.role_id, u.isActive, u.permissions,
+            `SELECT u.id, u.username, u.email, u.role, u.role_id, u.isActive, u.permissions,
                     r.name as roleName, r.permissions as rolePermissions
              FROM users u
              LEFT JOIN roles r ON u.role_id = r.id
@@ -138,6 +138,7 @@ export const verifyToken = async (req, res, next) => {
         req.user = {
             id: user.id,
             username: user.username,
+            email: user.email || null,
             role: user.role,
             role_id: user.role_id,
             roleName: user.roleName || (user.role === 'admin' ? 'Administrador' : 'Usuario'),

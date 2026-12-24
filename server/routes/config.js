@@ -10,6 +10,7 @@ import {
 } from '../utils/helpers.js';
 
 const isNonNegativeFinite = (v) => Number.isFinite(v) && v >= 0;
+const ALLOWED_CATEGORY_UNITS = new Set(['units', 'pounds', 'baskets']);
 
 export const registerConfigRoutes = (router) => {
     router.get('/config', async (req, res) => {
@@ -25,11 +26,17 @@ export const registerConfigRoutes = (router) => {
     router.post('/config/categories', requirePermission('settings', 'edit'), async (req, res) => {
         const { name, unit_type } = req.body || {};
         const cleanName = String(name || '').trim();
-        if (!cleanName) {
-            return res.status(400).json({ error: 'El nombre de la categoría es obligatorio.' });
+        if (!cleanName || cleanName.length > 100) {
+            return res.status(400).json({ error: 'El nombre de la categoría es obligatorio (máx. 100 caracteres).' });
+        }
+        const resolvedUnit = unit_type !== undefined && unit_type !== null && String(unit_type).trim() !== ''
+            ? String(unit_type).trim()
+            : 'units';
+        if (!ALLOWED_CATEGORY_UNITS.has(resolvedUnit)) {
+            return res.status(400).json({ error: "Tipo de unidad inválido. Valores permitidos: 'units', 'pounds' o 'baskets'." });
         }
         try {
-            await pool.query('INSERT INTO categories (name, unit_type) VALUES (?, ?)', [cleanName, unit_type || 'units']);
+            await pool.query('INSERT INTO categories (name, unit_type) VALUES (?, ?)', [cleanName, resolvedUnit]);
             res.json({ success: true });
         } catch (error) {
             if (error.code === 'ER_DUP_ENTRY' || error.errno === 1062) {
@@ -41,8 +48,12 @@ export const registerConfigRoutes = (router) => {
 
     router.put('/config/categories/:name', requirePermission('settings', 'edit'), async (req, res) => {
         const { unit_type } = req.body || {};
+        const resolvedUnit = String(unit_type || '').trim();
+        if (!ALLOWED_CATEGORY_UNITS.has(resolvedUnit)) {
+            return res.status(400).json({ error: "Tipo de unidad inválido. Valores permitidos: 'units', 'pounds' o 'baskets'." });
+        }
         try {
-            await pool.query('UPDATE categories SET unit_type=? WHERE name=?', [unit_type, req.params.name]);
+            await pool.query('UPDATE categories SET unit_type=? WHERE name=?', [resolvedUnit, req.params.name]);
             res.json({ success: true });
         } catch (error) {
             sendApiError(res, error);
@@ -97,6 +108,13 @@ export const registerConfigRoutes = (router) => {
         const { name, logo } = req.body || {};
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id || null;
+        const cleanName = String(name ?? '').trim();
+
+        if (!cleanName || cleanName.length > 150) {
+            return res.status(400).json({
+                error: 'El nombre del almacén o sistema es obligatorio (máx. 150 caracteres).'
+            });
+        }
 
         if (!isValidSettingsLogo(logo)) {
             return res.status(400).json({
@@ -109,7 +127,7 @@ export const registerConfigRoutes = (router) => {
         try {
             await pool.query(
                 'INSERT INTO settings (id, name, logo) VALUES (1, ?, ?) ON DUPLICATE KEY UPDATE name = ?, logo = ?',
-                [name, cleanLogo, name, cleanLogo]
+                [cleanName, cleanLogo, cleanName, cleanLogo]
             );
 
             await logSystemEvent({

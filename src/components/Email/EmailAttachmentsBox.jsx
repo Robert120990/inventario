@@ -1,9 +1,11 @@
 import React, { useState, useRef } from 'react';
 import {
   Paperclip, UploadCloud, Trash2, FileSpreadsheet,
-  FileText, File, Image as ImageIcon
+  FileText, File, Image as ImageIcon, Eye, Download
 } from 'lucide-react';
 import { MAX_EMAIL_ATTACHMENTS, MAX_EMAIL_TOTAL_BYTES } from '../../utils/emailHtmlUtils';
+import { base64ToUint8Array, triggerBrowserDownload } from '../../utils/attachmentPreviewUtils';
+import EmailAttachmentPreviewModal from './EmailAttachmentPreviewModal';
 
 const formatFileSize = (bytes) => {
   const n = Number(bytes || 0);
@@ -42,6 +44,7 @@ const EmailAttachmentsBox = ({
   label = 'Adjuntar archivos (arrastra, pega o selecciona)'
 }) => {
   const [isDragging, setIsDragging] = useState(false);
+  const [previewIdx, setPreviewIdx] = useState(null);
   const inputRef = useRef(null);
 
   const attachedBytes = files.reduce((acc, f) => acc + Number(f?.size || 0), 0);
@@ -148,22 +151,65 @@ const EmailAttachmentsBox = ({
         </div>
       </div>
 
-      {/* Lista de archivos adjuntos */}
+      {/* Lista de archivos adjuntos con vista previa en navegador y descarga */}
       {files.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
           {files.map((f, idx) => (
             <div key={`${f.filename}-${idx}`} className="rich-email-att-item">
               {renderFileIcon(f)}
-              <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <button
+                type="button"
+                onClick={() => setPreviewIdx(idx)}
+                title={`Visualizar ${f.filename}`}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  background: 'none',
+                  border: 'none',
+                  color: 'var(--color-text)',
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  padding: 0,
+                  fontSize: '0.78rem'
+                }}
+              >
                 {f.filename}{' '}
                 <span style={{ color: 'var(--color-text-light)' }}>({formatFileSize(f.size)})</span>
-              </span>
+              </button>
+              {f.contentBase64 && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => setPreviewIdx(idx)}
+                    title="Visualizar archivo en el navegador"
+                    aria-label={`Visualizar ${f.filename}`}
+                    style={{ padding: '0.2rem 0.45rem', minHeight: '28px', flexShrink: 0, fontSize: '0.72rem' }}
+                  >
+                    <Eye size={13} /> Ver
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => triggerBrowserDownload(base64ToUint8Array(f.contentBase64), f.filename, f.contentType)}
+                    title="Descargar archivo"
+                    aria-label={`Descargar ${f.filename}`}
+                    style={{ padding: '0.2rem 0.42rem', minHeight: '28px', flexShrink: 0 }}
+                  >
+                    <Download size={13} />
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 className="btn btn-outline"
                 onClick={() => onRemoveFile?.(idx)}
                 aria-label={`Quitar ${f.filename}`}
-                style={{ padding: '0.2rem 0.42rem', minHeight: '28px', flexShrink: 0 }}
+                title="Quitar adjunto"
+                style={{ padding: '0.2rem 0.42rem', minHeight: '28px', flexShrink: 0, color: 'var(--color-danger)' }}
               >
                 <Trash2 size={13} />
               </button>
@@ -171,6 +217,15 @@ const EmailAttachmentsBox = ({
           ))}
         </div>
       )}
+
+      <EmailAttachmentPreviewModal
+        isOpen={previewIdx !== null && Boolean(files[previewIdx])}
+        onClose={() => setPreviewIdx(null)}
+        attachment={previewIdx !== null ? files[previewIdx] : null}
+        attachmentIndex={previewIdx ?? 0}
+        allAttachments={files}
+        onSelectAttachment={(nextIdx) => setPreviewIdx(nextIdx)}
+      />
     </div>
   );
 };

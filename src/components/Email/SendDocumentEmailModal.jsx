@@ -5,9 +5,11 @@ import {
   Settings as SettingsIcon, RefreshCw, WifiOff
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
+import { useInventory } from '../../context/InventoryContext';
 import EmailConfigModal from './EmailConfigModal';
 import RichEmailEditor from './RichEmailEditor';
 import EmailAttachmentsBox from './EmailAttachmentsBox';
+import EmailRecipientsInput from './EmailRecipientsInput';
 import {
   MAX_EMAIL_ATTACHMENTS,
   MAX_EMAIL_TOTAL_BYTES,
@@ -15,22 +17,18 @@ import {
   htmlToPlainText,
   wrapEmailHtmlDocument,
   validateClientFile,
-  estimateInlineDataImagesBytes
+  estimateInlineDataImagesBytes,
+  copyRichTableToClipboard
 } from '../../utils/emailHtmlUtils';
 import {
   resolveDocumentEmailDefaults,
-  mergeRecipientEmail
+  mergeRecipientEmail,
+  splitRecipientTokens,
+  emailApiFetch,
+  safeReadJson
 } from '../../utils/emailSettingsUtils';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
-
-const getAuthHeaders = (includeJson = true) => {
-  const token = typeof localStorage !== 'undefined' ? localStorage.getItem('inv_token') : null;
-  return {
-    ...(includeJson ? { 'Content-Type': 'application/json' } : {}),
-    ...(token ? { Authorization: `Bearer ${token}` } : {})
-  };
-};
 
 const readFileAsBase64 = (file) => new Promise((resolve, reject) => {
   const reader = new FileReader();
@@ -62,6 +60,7 @@ const SendDocumentEmailModal = ({
   documentTableHtml = '',
   templateVariables = {}
 }) => {
+  const { users = [] } = useInventory();
   const [config, setConfig] = useState(null);
   const [loadingConfig, setLoadingConfig] = useState(false);
   const [showConfigModal, setShowConfigModal] = useState(false);
@@ -69,6 +68,9 @@ const SendDocumentEmailModal = ({
   const [to, setTo] = useState('');
   const [cc, setCc] = useState('');
   const [bcc, setBcc] = useState('');
+  const [pendingTo, setPendingTo] = useState('');
+  const [pendingCc, setPendingCc] = useState('');
+  const [pendingBcc, setPendingBcc] = useState('');
   const [subject, setSubject] = useState('');
   const [bodyHtml, setBodyHtml] = useState('');
   const [initialHtml, setInitialHtml] = useState('');
@@ -82,19 +84,38 @@ const SendDocumentEmailModal = ({
   const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
   const maxFiles = Math.min(Number(config?.globalSettings?.maxAttachmentsCount || MAX_EMAIL_ATTACHMENTS), MAX_EMAIL_ATTACHMENTS);
   const maxTotalBytes = Math.min(Number(config?.globalSettings?.maxAttachmentMb || 10) * 1024 * 1024, MAX_EMAIL_TOTAL_BYTES);
-  const contacts = Array.isArray(config?.contacts) ? config.contacts : [];
+  const rawContacts = config?.contacts;
+  const contacts = useMemo(() => {
+    const base = Array.isArray(rawContacts) ? [...rawContacts] : [];
+    const seen = new Set(base.map((c) => String(c?.email || '').toLowerCase()).filter(Boolean));
+    for (const u of (Array.isArray(users) ? users : [])) {
+      const addr = String(u?.email || '').trim();
+      if (u?.isActive !== false && addr && !seen.has(addr.toLowerCase())) {
+        seen.add(addr.toLowerCase());
+        base.push({
+          id: `usr-${u.id}`,
+          name: u.username || addr,
+          email: addr,
+          category: 'Usuario Sistema'
+        });
+      }
+    }
+    return base;
+  }, [rawContacts, users]);
 
   const fetchEmailConfig = useCallback(async () => {
     setLoadingConfig(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/email/config`, {
-        headers: getAuthHeaders(false)
-      });
+      const res = await emailApiFetch(`${API_BASE_URL}/api/email/config`);
       if (!res.ok) {
         setConfig({ isConfigured: false });
         return null;
       }
-      const data = await res.json();
+      const data = await safeReadJson(res);
+      if (data._nonJson) {
+        setConfig({ isConfigured: false });
+        return null;
+      }
       setConfig(data);
       return data;
     } catch {
@@ -115,6 +136,9 @@ const SendDocumentEmailModal = ({
     setExtraFiles([]);
     setSubject(defaultSubject || '');
     setBcc('');
+    setPendingTo('');
+    setPendingCc('');
+    setPendingBcc('');
 
     const baseHtml = plainTextToHtml(defaultBody || '');
     setInitialHtml(baseHtml);
@@ -213,7 +237,28 @@ const SendDocumentEmailModal = ({
       setShowConfigModal(true);
       return;
     }
-    if (!to.trim()) {
+
+    const pendingToParsed = splitRecipientTokens(pendingTo);
+    const pendingCcParsed = splitRecipientTokens(pendingCc);
+    const pendingBccParsed = splitRecipientTokens(pendingBcc);
+    if (pendingToParsed.invalidTokens.length > 0) {
+      toast.error(`Correo inválido en "Para": ${pendingToParsed.invalidTokens[0]}`);
+      return;
+    }
+    if (pendingCcParsed.invalidTokens.length > 0) {
+      toast.error(`Correo inválido en "CC": ${pendingCcParsed.invalidTokens[0]}`);
+      return;
+    }
+    if (pendingBccParsed.invalidTokens.length > 0) {
+      toast.error(`Correo inválido en "CCO": ${pendingBccParsed.invalidTokens[0]}`);
+      return;
+    }
+
+    const finalTo = mergeRecipientEmail(to, pendingTo);
+    const finalCc = mergeRecipientEmail(cc, pendingCc);
+    const finalBcc = mergeRecipientEmail(bcc, pendingBcc);
+
+    if (!finalTo) {
       toast.error('Ingresa al menos un correo destinatario en "Para".');
       return;
     }
@@ -250,13 +295,13 @@ const SendDocumentEmailModal = ({
       const wrappedHtml = wrapEmailHtmlDocument(bodyHtml);
       const plainText = htmlToPlainText(bodyHtml);
 
-      const res = await fetch(`${API_BASE_URL}/api/email/send`, {
+      const res = await emailApiFetch(`${API_BASE_URL}/api/email/send`, {
         method: 'POST',
-        headers: getAuthHeaders(true),
+        includeJson: true,
         body: JSON.stringify({
-          to: to.trim(),
-          cc: cc.trim() || undefined,
-          bcc: bcc.trim() || undefined,
+          to: finalTo,
+          cc: finalCc || undefined,
+          bcc: finalBcc || undefined,
           subject: subject.trim(),
           text: plainText,
           html: wrappedHtml || undefined,
@@ -266,7 +311,7 @@ const SendDocumentEmailModal = ({
           saveToSent
         })
       });
-      const data = await res.json();
+      const data = await safeReadJson(res, 'No se pudo enviar el correo.');
       if (!res.ok || !data.success) {
         if (data.code === 'EMAIL_NOT_CONFIGURED') {
           setShowConfigModal(true);
@@ -423,19 +468,17 @@ const SendDocumentEmailModal = ({
                   </div>
                 )}
 
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label className="form-label" htmlFor="send-doc-to">Para (separar múltiples correos con coma) *</label>
-                  <input
-                    id="send-doc-to"
-                    type="text"
-                    className="form-input"
-                    placeholder="cliente@empresa.com, facturacion@empresa.com"
-                    value={to}
-                    onChange={(e) => setTo(e.target.value)}
-                    required
-                    style={{ marginBottom: 0 }}
-                  />
-                </div>
+                <EmailRecipientsInput
+                  id="send-doc-to"
+                  label="Para (uno o varios destinatarios)"
+                  required
+                  value={to}
+                  onChange={setTo}
+                  onPendingChange={setPendingTo}
+                  contacts={contacts}
+                  disabled={sending}
+                  placeholder="cliente@empresa.com, facturacion@empresa.com..."
+                />
 
                 {contacts.length > 0 && (
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center', fontSize: '0.74rem' }}>
@@ -470,31 +513,27 @@ const SendDocumentEmailModal = ({
                   </div>
                 )}
 
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '0.75rem' }}>
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label" htmlFor="send-doc-cc">CC (opcional)</label>
-                    <input
-                      id="send-doc-cc"
-                      type="text"
-                      className="form-input"
-                      placeholder="copia@empresa.com"
-                      value={cc}
-                      onChange={(e) => setCc(e.target.value)}
-                      style={{ marginBottom: 0 }}
-                    />
-                  </div>
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label" htmlFor="send-doc-bcc">CCO (opcional)</label>
-                    <input
-                      id="send-doc-bcc"
-                      type="text"
-                      className="form-input"
-                      placeholder="respaldo@empresa.com"
-                      value={bcc}
-                      onChange={(e) => setBcc(e.target.value)}
-                      style={{ marginBottom: 0 }}
-                    />
-                  </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '0.75rem' }}>
+                  <EmailRecipientsInput
+                    id="send-doc-cc"
+                    label="CC (Con Copia a varios)"
+                    value={cc}
+                    onChange={setCc}
+                    onPendingChange={setPendingCc}
+                    contacts={contacts}
+                    disabled={sending}
+                    placeholder="copia1@empresa.com, copia2@empresa.com..."
+                  />
+                  <EmailRecipientsInput
+                    id="send-doc-bcc"
+                    label="CCO (Copia Oculta)"
+                    value={bcc}
+                    onChange={setBcc}
+                    onPendingChange={setPendingBcc}
+                    contacts={contacts}
+                    disabled={sending}
+                    placeholder="respaldo@empresa.com..."
+                  />
                 </div>
 
                 <div className="form-group" style={{ marginBottom: 0 }}>
@@ -596,9 +635,24 @@ const SendDocumentEmailModal = ({
                   flexWrap: 'wrap'
                 }}
               >
-                <button type="button" className="btn btn-outline" onClick={onClose} disabled={sending}>
-                  Cancelar
-                </button>
+                  {documentTableHtml && (
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      onClick={async () => {
+                        const cp = await copyRichTableToClipboard({ html: documentTableHtml });
+                        if (cp.ok) toast.success('Tabla copiada al portapapeles (lista para pegar en Excel o en el mensaje).');
+                        else toast.error(cp.error);
+                      }}
+                      disabled={sending}
+                      style={{ marginRight: 'auto' }}
+                    >
+                      Copiar Tabla (Excel)
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-outline" onClick={onClose} disabled={sending}>
+                    Cancelar
+                  </button>
                 <button
                   type="submit"
                   className="btn btn-primary"

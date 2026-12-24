@@ -14,13 +14,15 @@ import {
   Layers,
   Wrench,
   Clock,
-  Mail
+  Mail,
+  ClipboardCopy
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { useInventory } from '../../context/InventoryContext';
 import { formatCurrency, formatPrice } from '../../utils/formatUtils';
 import SendDocumentEmailModal from '../Email/SendDocumentEmailModal';
-import { buildSummaryTableHtml } from '../../utils/emailHtmlUtils';
+import { buildSummaryTableHtml, copyRichTableToClipboard } from '../../utils/emailHtmlUtils';
+import { buildSingleMovementEmailTable } from '../../utils/emailSystemDataBuilders';
 import {
   buildMovementNoteData,
   formatMovementPounds,
@@ -896,6 +898,20 @@ const MovementDetailModal = ({
 
             {effectiveAllowExport && (
               <>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={async () => {
+                    const built = buildSingleMovementEmailTable(movement, { products, settings, contractRates });
+                    const cp = await copyRichTableToClipboard({ html: built.html });
+                    if (cp.ok) toast.success('Datos del movimiento copiados (listos para pegar en Excel o Correo).');
+                    else toast.error(cp.error);
+                  }}
+                  title="Copiar tabla completa del movimiento para pegar en Excel o en un correo"
+                >
+                  <ClipboardCopy size={16} /> Copiar Datos
+                </button>
+
                 <button
                   type="button"
                   className="btn btn-outline"

@@ -1,6 +1,6 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { useInventory } from '../../context/InventoryContext';
-import { Plus, Download, Search, SlidersHorizontal, X, FileSpreadsheet, Printer } from 'lucide-react';
+import { Plus, Download, Search, SlidersHorizontal, X, FileSpreadsheet, Printer, ChevronLeft, ChevronRight } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { exportProductos } from '../../utils/exportManager';
 import ProductForm from './ProductForm';
@@ -45,6 +45,8 @@ const ProductList = () => {
   const [minPrice, setMinPrice] = useState('');
   const [maxPrice, setMaxPrice] = useState('');
   const [sortBy, setSortBy] = useState('sku-asc');
+  const [pageSize, setPageSize] = useState(25);
+  const [currentPage, setCurrentPage] = useState(1);
   const allowCreate = canCreate('products');
   const allowEdit = canEdit('products');
   const allowDelete = canDelete('products');
@@ -99,6 +101,16 @@ const ProductList = () => {
   const hasActiveFilters = Boolean(searchTerm || categoryFilter !== 'all' || unitFilter !== 'all'
     || stockFilter !== 'all' || minPrice !== '' || maxPrice !== '' || sortBy !== 'sku-asc');
 
+  const isAllPages = pageSize === 'all';
+  const totalPages = isAllPages ? 1 : Math.max(1, Math.ceil(filteredProducts.length / Number(pageSize || 25)));
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const paginatedProducts = useMemo(() => {
+    if (isAllPages) return filteredProducts;
+    const size = Number(pageSize || 25);
+    const start = (safePage - 1) * size;
+    return filteredProducts.slice(start, start + size);
+  }, [filteredProducts, isAllPages, pageSize, safePage]);
+
   const clearFilters = () => {
     setSearchTerm('');
     setCategoryFilter('all');
@@ -107,6 +119,7 @@ const ProductList = () => {
     setMinPrice('');
     setMaxPrice('');
     setSortBy('sku-asc');
+    setCurrentPage(1);
   };
 
   const handleExportXlsx = async () => {
@@ -236,8 +249,29 @@ const ProductList = () => {
           </button>
         </div>
 
-        <div style={{ marginTop: '1rem', fontSize: '0.875rem', color: 'var(--color-text-light)' }} aria-live="polite">
-          Mostrando <strong>{filteredProducts.length}</strong> de {products.length} productos
+        <div style={{ marginTop: '1rem', fontSize: '0.875rem', color: 'var(--color-text-light)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.65rem' }} aria-live="polite">
+          <span>
+            Mostrando <strong>{paginatedProducts.length}</strong> de <strong>{filteredProducts.length}</strong> producto(s) filtrado(s) (Catálogo: {products.length})
+          </span>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+            <label htmlFor="products-page-size" style={{ fontSize: '0.78rem' }}>Por página:</label>
+            <select
+              id="products-page-size"
+              className="form-select"
+              value={String(pageSize)}
+              onChange={(e) => {
+                const v = e.target.value;
+                setPageSize(v === 'all' ? 'all' : Number(v));
+                setCurrentPage(1);
+              }}
+              style={{ width: 'auto', marginBottom: 0, minHeight: '32px', padding: '0.2rem 0.55rem', fontSize: '0.8rem' }}
+            >
+              <option value="25">25</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+              <option value="all">Todos</option>
+            </select>
+          </div>
         </div>
       </div>
 
@@ -258,7 +292,7 @@ const ProductList = () => {
                     {hasActiveFilters ? 'No se encontraron productos con los filtros seleccionados.' : 'No hay productos registrados.'}
                   </td>
                 </tr>
-              ) : filteredProducts.map((product) => {
+              ) : paginatedProducts.map((product) => {
                 const syncInfo = typeof getEntitySyncState === 'function'
                   ? getEntitySyncState('products', product.id)
                   : { state: 'synced' };
@@ -358,6 +392,33 @@ const ProductList = () => {
             </tbody>
           </table>
         </div>
+        {!isAllPages && totalPages > 1 && (
+          <div style={{ padding: '0.75rem 1rem', borderTop: '1px solid var(--color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.6rem', backgroundColor: 'var(--color-surface)' }}>
+            <span style={{ fontSize: '0.8rem', color: 'var(--color-text-light)' }}>
+              Página <strong>{safePage}</strong> de <strong>{totalPages}</strong>
+            </span>
+            <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={safePage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                style={{ fontSize: '0.78rem', padding: '0.32rem 0.65rem' }}
+              >
+                <ChevronLeft size={14} /> Anterior
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline"
+                disabled={safePage >= totalPages}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                style={{ fontSize: '0.78rem', padding: '0.32rem 0.65rem' }}
+              >
+                Siguiente <ChevronRight size={14} />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {isAdding && (

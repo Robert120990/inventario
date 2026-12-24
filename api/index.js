@@ -312,8 +312,16 @@ registerBillingRoutes(router);
 registerSystemRoutes(router);
 registerEmailRoutes(router);
 
-// Mount router under /api
-app.use('/api', apiLimiter, (req, res, next) => {
+// Mount router under /api with strict anti-cache & nosniff headers
+app.use('/api', (req, res, next) => {
+    if (!res.getHeader('Cache-Control')) {
+        res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    next();
+}, apiLimiter, (req, res, next) => {
     // Rutas públicas que no requieren token
     const publicRoutes = ['/health', '/auth/login', '/version'];
     if (publicRoutes.includes(req.path)) {
@@ -321,7 +329,9 @@ app.use('/api', apiLimiter, (req, res, next) => {
     }
     // Proteger todas las demás rutas con verificación de token y sesión activa
     verifyToken(req, res, next);
-}, router);
+}, router, (_req, res) => {
+    res.status(404).json({ error: 'Ruta API no encontrada.' });
+});
 
 // Middleware centralizado de manejo de errores (respeta códigos HTTP 4xx reales y sanitiza 5xx en producción)
 app.use((err, req, res, _next) => {

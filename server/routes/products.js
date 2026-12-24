@@ -12,6 +12,8 @@ import {
 } from '../utils/helpers.js';
 
 const STRICT_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const roundPounds = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
+const roundPrice = (n) => Math.round((Number(n) || 0) * 10000) / 10000;
 
 const isValidStrictDate = (dateStr) => {
     if (typeof dateStr !== 'string' || !STRICT_DATE_RE.test(dateStr)) return false;
@@ -101,12 +103,17 @@ export const registerProductRoutes = (router) => {
         }
 
         const effectiveId = id || randomUUID();
-        const cleanSku = String(sku || '').trim();
+        const cleanSku = String(sku ?? '').trim();
+        if (!cleanSku || cleanSku.length > 100) {
+            return res.status(400).json({ error: 'El código SKU del producto es obligatorio (máx. 100 caracteres).' });
+        }
+        const safePrice = roundPrice(numPrice);
+        const safePounds = roundPounds(numPounds);
 
         try {
             await pool.query(
                 'INSERT INTO products (id, sku, description, category, price, stockUnits, stockPounds, stockBaskets) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                [effectiveId, cleanSku, description || '', category || '', numPrice, numUnits, numPounds, numBaskets]
+                [effectiveId, cleanSku, String(description || '').trim(), String(category || '').trim(), safePrice, numUnits, safePounds, numBaskets]
             );
 
             await logSystemEvent({
@@ -232,10 +239,15 @@ export const registerProductRoutes = (router) => {
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id || null;
 
+        const cleanSku = String(sku ?? '').trim();
+        if (!cleanSku || cleanSku.length > 100) {
+            return res.status(400).json({ error: 'El código SKU del producto es obligatorio (máx. 100 caracteres).' });
+        }
         const numPrice = price !== undefined && price !== null && price !== '' ? Number(price) : 0;
         if (!Number.isFinite(numPrice) || numPrice < 0) {
             return res.status(400).json({ error: 'El precio del producto debe ser un valor numérico finito y no negativo.' });
         }
+        const safePrice = roundPrice(numPrice);
 
         let connection;
         let txStarted = false;
@@ -264,7 +276,7 @@ export const registerProductRoutes = (router) => {
             // Se gestionan exclusivamente por /api/movements y /api/inventory-adjustments auditados.
             const [updateResult] = await connection.query(
                 'UPDATE products SET sku=?, description=?, category=?, price=? WHERE id=?',
-                [sku, description, category, numPrice, id]
+                [cleanSku, description, category, safePrice, id]
             );
 
             if (!updateResult || Number(updateResult.affectedRows) === 0) {
@@ -331,7 +343,7 @@ export const registerProductRoutes = (router) => {
     router.post('/inventory-adjustments', requirePermission('inventory-count', 'create'), async (req, res) => {
         const { productId, stockUnits, stockPounds, stockBaskets, reason, date } = req.body || {};
         const countedUnits = Number(stockUnits);
-        const countedPounds = Number(stockPounds);
+        const rawCountedPounds = Number(stockPounds);
         const countedBaskets = Number(stockBaskets);
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id || null;
@@ -340,11 +352,12 @@ export const registerProductRoutes = (router) => {
             return res.status(400).json({ error: 'Producto y motivo de ajuste son obligatorios.' });
         }
 
-        if (![countedUnits, countedPounds, countedBaskets].every(Number.isFinite)
-            || countedUnits < 0 || countedPounds < 0 || countedBaskets < 0
+        if (![countedUnits, rawCountedPounds, countedBaskets].every(Number.isFinite)
+            || countedUnits < 0 || rawCountedPounds < 0 || countedBaskets < 0
             || !Number.isInteger(countedUnits) || !Number.isInteger(countedBaskets)) {
             return res.status(400).json({ error: 'Las existencias deben ser valores numéricos válidos y no negativos.' });
         }
+        const countedPounds = roundPounds(rawCountedPounds);
 
         const effectiveDate = date !== undefined && date !== null && String(date).trim() !== ''
             ? String(date).trim()
