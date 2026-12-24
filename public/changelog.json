@@ -1,5 +1,41 @@
 [
   {
+    "id": "6d65b10",
+    "version": "v2.7.183",
+    "commit": "6d65b10",
+    "fullCommit": "6d65b109cd83002243a1766b8fed3c2d0d0e9164",
+    "description": "Feat(email,security,ux): correo corporativo completo, visor adjuntos, blindaje integral, movil, parser correo->movimiento, alertas, mi perfil y paginacion",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-24",
+    "time": "12:43",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "feature",
+        "text": "Feat(email,security,ux): correo corporativo completo, visor adjuntos, blindaje integral, movil, parser correo->movimiento, alertas, mi perfil y paginacion"
+      }
+    ]
+  },
+  {
+    "id": "666831f",
+    "version": "v2.7.182",
+    "commit": "666831f",
+    "fullCommit": "666831f74e4e2c0bae3e08e67c9f1c99bd135c0c",
+    "description": "Bump version to v2.7.181",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-23",
+    "time": "13:44",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "improvement",
+        "text": "Bump version to v2.7.181"
+      }
+    ]
+  },
+  {
     "id": "7dfdb22",
     "version": "v2.7.181",
     "commit": "7dfdb22",
@@ -152,7 +188,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-12-09",
     "time": "21:32",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -170,7 +206,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-11-19",
     "time": "14:35",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -2664,42 +2700,6 @@
       {
         "type": "improvement",
         "text": "Reduce connection timeouts for faster fail-fast behavior"
-      }
-    ]
-  },
-  {
-    "id": "e49fb78",
-    "version": "v2.7.33",
-    "commit": "e49fb78",
-    "fullCommit": "e49fb781b41238cf7f687524e3bc5150f59c4f98",
-    "description": "Replace polling with refresh-on-view-change strategy",
-    "author": "Roberto",
-    "date": "2026-03-20",
-    "time": "11:48",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Replace polling with refresh-on-view-change strategy"
-      }
-    ]
-  },
-  {
-    "id": "e76dd6f",
-    "version": "v2.7.32",
-    "commit": "e76dd6f",
-    "fullCommit": "e76dd6f1e9600dee421368dfd31d36744ec22c7a",
-    "description": "Add 30-second auto-refresh (polling) for multi-device sync",
-    "author": "Roberto",
-    "date": "2026-03-20",
-    "time": "11:38",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "feature",
-        "text": "Add 30-second auto-refresh (polling) for multi-device sync"
       }
     ]
   }
