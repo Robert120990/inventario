@@ -1,5 +1,41 @@
 [
   {
+    "id": "7c7df31",
+    "version": "v2.7.189",
+    "commit": "7c7df31",
+    "fullCommit": "7c7df3165859dab56b7a0b376d79d548a7c19875",
+    "description": "Actualizar asunto automaticamente al cambiar dia, corte o tipo de archivo",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-24",
+    "time": "13:33",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "feature",
+        "text": "Actualizar asunto automaticamente al cambiar dia, corte o tipo de archivo"
+      }
+    ]
+  },
+  {
+    "id": "6890995",
+    "version": "v2.7.188",
+    "commit": "6890995",
+    "fullCommit": "6890995998e6f8f5d640570ddcf09121f7cb98b1",
+    "description": "Bump version to v2.7.187",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-24",
+    "time": "13:29",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "improvement",
+        "text": "Bump version to v2.7.187"
+      }
+    ]
+  },
+  {
     "id": "b204ce3",
     "version": "v2.7.187",
     "commit": "b204ce3",
@@ -152,7 +188,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-12-23",
     "time": "13:40",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -170,7 +206,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-12-23",
     "time": "13:05",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -2664,42 +2700,6 @@
       {
         "type": "improvement",
         "text": "Show total pounds in movement list"
-      }
-    ]
-  },
-  {
-    "id": "1550028",
-    "version": "v2.7.39",
-    "commit": "1550028",
-    "fullCommit": "155002838f3a08465d9828fda3901d43f287e468",
-    "description": "Merge: actualización atómica de movimientos",
-    "author": "Ing. Raúl Sosa",
-    "date": "2026-08-11",
-    "time": "21:53",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Merge: actualización atómica de movimientos"
-      }
-    ]
-  },
-  {
-    "id": "577eea9",
-    "version": "v2.7.38",
-    "commit": "577eea9",
-    "fullCommit": "577eea9e7d9021205fac018becf6a8150bb93613",
-    "description": "Use atomic movement update endpoint",
-    "author": "Ing. Raúl Sosa",
-    "date": "2026-08-11",
-    "time": "21:48",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Use atomic movement update endpoint"
       }
     ]
   }
