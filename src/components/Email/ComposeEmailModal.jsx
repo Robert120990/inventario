@@ -35,6 +35,10 @@ import {
 } from '../../utils/emailSettingsUtils';
 import {
   formatCutEmailSubject,
+  formatInsuranceCutEmailSubject,
+  formatMovementsListEmailSubject,
+  formatUploadedFilesEmailSubject,
+  buildDynamicComposeSubject,
   buildDailyCutEmailTables,
   generateDailyCutAttachmentFile,
   buildInsuranceCutEmailTables,
@@ -48,6 +52,7 @@ import { formatDate, formatCurrency } from '../../utils/formatUtils';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 const EMPTY_ATTACHMENTS = [];
+const AUTO_SUBJECT_PATTERN = /^(Corte Diario:|Corte del día|Corte de Seguro|Entrada del día|Salida del día|Movimientos del día|Entradas del día|Salidas del día|Movimientos desde|Entradas desde|Salidas desde|Movimientos hasta|Entradas hasta|Salidas hasta|Reporte de (Movimientos|Entradas|Salidas)|Envío de )/i;
 
 const readFileAsBase64 = (file) => new Promise((resolve, reject) => {
   const reader = new FileReader();
@@ -107,6 +112,7 @@ const ComposeEmailModal = ({
   const [pendingBcc, setPendingBcc] = useState('');
 
   const [subject, setSubject] = useState('');
+  const [subjectIsAuto, setSubjectIsAuto] = useState(true);
   const [bodyHtml, setBodyHtml] = useState('');
   const [initialHtml, setInitialHtml] = useState('');
   const [editorResetKey, setEditorResetKey] = useState(0);
@@ -210,6 +216,7 @@ const ComposeEmailModal = ({
       setCc(emailConfig?.default_cc || '');
       setBcc(emailConfig?.default_bcc || '');
       setSubject(/^fwd?:/i.test(origSubj) ? origSubj : `Fwd: ${origSubj}`);
+      setSubjectIsAuto(false);
 
       const fwdDate = forwardFrom.date ? new Date(forwardFrom.date).toLocaleString('es-SV') : '';
       const fwdFromStr = (forwardFrom.from || []).map((f) => formatEmailParty(f)).filter(Boolean).join(', ');
@@ -247,6 +254,7 @@ const ComposeEmailModal = ({
       setCc(resolvedReply.cc);
       setBcc(emailConfig?.default_bcc || '');
       setSubject(/^re:/i.test(origSubj) ? origSubj : `Re: ${origSubj}`);
+      setSubjectIsAuto(false);
 
       const quotedDate = replyTo.date ? new Date(replyTo.date).toLocaleString('es-SV') : '';
       const resolvedRawHtml = replyTo.html
@@ -270,10 +278,12 @@ const ComposeEmailModal = ({
     } else {
       const savedDraft = loadEmailDraft(draftOwnerId);
       if (savedDraft) {
+        const restoredSubj = savedDraft.subject || '';
         setTo(savedDraft.to || emailConfig?.default_to || '');
         setCc(savedDraft.cc || emailConfig?.default_cc || '');
         setBcc(savedDraft.bcc || emailConfig?.default_bcc || '');
-        setSubject(savedDraft.subject || '');
+        setSubject(restoredSubj);
+        setSubjectIsAuto(!restoredSubj.trim() || AUTO_SUBJECT_PATTERN.test(restoredSubj.trim()));
         nextInitialHtml = savedDraft.bodyHtml || (sigHtml ? `<p><br></p>${sigHtml}` : '');
         setRestoredDraftAt(savedDraft.updatedAt || new Date().toISOString());
       } else {
@@ -281,6 +291,7 @@ const ComposeEmailModal = ({
         setCc(emailConfig?.default_cc || '');
         setBcc(emailConfig?.default_bcc || '');
         setSubject('');
+        setSubjectIsAuto(true);
         nextInitialHtml = sigHtml ? `<p><br></p>${sigHtml}` : '';
       }
     }
@@ -466,6 +477,49 @@ const ComposeEmailModal = ({
       .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
   }, [movements, movStartDate, movEndDate, movTypeFilter]);
 
+  const suggestedSystemSubject = useMemo(() => buildDynamicComposeSubject({
+    pickerSource,
+    movementMode,
+    movement: selectedMovementObj,
+    rangeCount: rangeFilteredMovements.length,
+    startDate: movStartDate,
+    endDate: movEndDate,
+    typeFilter: movTypeFilter,
+    dailyCut: selectedDailyCutObj,
+    insuranceCut: selectedInsuranceCutObj
+  }), [
+    pickerSource,
+    movementMode,
+    selectedMovementObj,
+    rangeFilteredMovements.length,
+    movStartDate,
+    movEndDate,
+    movTypeFilter,
+    selectedDailyCutObj,
+    selectedInsuranceCutObj
+  ]);
+
+  const applyAutoSubjectIfAllowed = useCallback((nextSubject) => {
+    const clean = String(nextSubject || '').trim();
+    if (!clean) return;
+    if (subjectIsAuto || !subject.trim() || AUTO_SUBJECT_PATTERN.test(subject.trim())) {
+      setSubject(clean);
+      setSubjectIsAuto(true);
+    }
+  }, [subjectIsAuto, subject]);
+
+  // Actualizar el asunto en vivo cuando el usuario cambia de día, movimiento, rango o tipo de corte en el selector
+  useEffect(() => {
+    if (!isOpen || !showSystemPicker || replyTo || forwardFrom) return;
+    if (!suggestedSystemSubject) return;
+    if (subjectIsAuto || !subject.trim() || AUTO_SUBJECT_PATTERN.test(subject.trim())) {
+      if (subject !== suggestedSystemSubject) {
+        setSubject(suggestedSystemSubject);
+        setSubjectIsAuto(true);
+      }
+    }
+  }, [isOpen, showSystemPicker, replyTo, forwardFrom, suggestedSystemSubject, subjectIsAuto, subject]);
+
   useEffect(() => {
     if (!isOpen) return undefined;
     const onKey = (e) => {
@@ -505,8 +559,8 @@ const ComposeEmailModal = ({
       toast.error('No hay datos para insertar.');
       return;
     }
-    if (suggestedSubject && !subject.trim()) {
-      setSubject(suggestedSubject);
+    if (suggestedSubject) {
+      applyAutoSubjectIfAllowed(suggestedSubject);
     }
     if (editorApiRef.current?.insertHtml) {
       editorApiRef.current.insertHtml(tableHtml);
@@ -517,7 +571,7 @@ const ComposeEmailModal = ({
       setEditorResetKey((k) => k + 1);
     }
     toast.success('Tabla de datos insertada en el cuerpo del correo.');
-  }, [subject, bodyHtml]);
+  }, [applyAutoSubjectIfAllowed, bodyHtml]);
 
   const resolveFullDailyCut = async (cutId) => {
     const base = dailyCuts.find((c) => String(c.id) === String(cutId));
@@ -560,10 +614,8 @@ const ComposeEmailModal = ({
             }
           } else {
             const file = await generateSingleMovementAttachmentFile(mov, format, { products, settings, contractRates });
-            if (!subject.trim()) {
-              const built = buildSingleMovementEmailTable(mov, { products, settings, contractRates });
-              setSubject(built.subject);
-            }
+            const built = buildSingleMovementEmailTable(mov, { products, settings, contractRates });
+            applyAutoSubjectIfAllowed(built.subject);
             appendGeneratedAttachment(file);
           }
         } else {
@@ -592,6 +644,12 @@ const ComposeEmailModal = ({
               contractRates,
               typeFilter: movTypeFilter
             });
+            applyAutoSubjectIfAllowed(formatMovementsListEmailSubject({
+              count: rangeFilteredMovements.length,
+              startDate: movStartDate,
+              endDate: movEndDate,
+              typeFilter: movTypeFilter
+            }));
             appendGeneratedAttachment(file);
           }
         }
@@ -607,14 +665,12 @@ const ComposeEmailModal = ({
             insertTableIntoMessage(built.html, built.subject);
           } else {
             const cp = await copyRichTableToClipboard({ html: built.html });
-            if (cp.ok) toast.success('Datos del corte diario copiados (listos para pegar en Excel o Correo).');
+            if (cp.ok) toast.success('Datos del corte copiados (listos para pegar en Excel o Correo).');
             else toast.error(cp.error);
           }
         } else {
           const file = await generateDailyCutAttachmentFile(cut, format, { contractRates });
-          if (!subject.trim()) {
-            setSubject(formatCutEmailSubject(cut));
-          }
+          applyAutoSubjectIfAllowed(formatCutEmailSubject(cut));
           appendGeneratedAttachment(file);
         }
       } else if (pickerSource === 'insurance_cuts') {
@@ -634,9 +690,7 @@ const ComposeEmailModal = ({
           }
         } else {
           const file = await generateInsuranceCutAttachmentFile(cut, format, { contractRates });
-          if (!subject.trim() && cut.title) {
-            setSubject(`Corte de Seguro: ${cut.title}`);
-          }
+          applyAutoSubjectIfAllowed(formatInsuranceCutEmailSubject(cut));
           appendGeneratedAttachment(file);
         }
       }
@@ -667,12 +721,19 @@ const ComposeEmailModal = ({
     if (accepted.length === 0) return;
     try {
       const loaded = await Promise.all(accepted.map(readFileAsBase64));
-      setAttachments((prev) => [...prev, ...loaded]);
+      const nextList = [...attachments, ...loaded];
+      setAttachments(nextList);
+      if (!replyTo && !forwardFrom) {
+        const fileSubject = formatUploadedFilesEmailSubject(nextList);
+        if (fileSubject) {
+          applyAutoSubjectIfAllowed(fileSubject);
+        }
+      }
       toast.success(`${loaded.length} archivo(s) adjuntado(s).`);
     } catch (err) {
       toast.error(err.message);
     }
-  }, [attachments, inlineImageBytes]);
+  }, [attachments, inlineImageBytes, replyTo, forwardFrom, applyAutoSubjectIfAllowed]);
 
   if (!isOpen) return null;
 
@@ -832,6 +893,7 @@ const ComposeEmailModal = ({
                     setCc(emailConfig?.default_cc || '');
                     setBcc(emailConfig?.default_bcc || '');
                     setSubject('');
+                    setSubjectIsAuto(true);
                     setInitialHtml('');
                     setBodyHtml('');
                     setEditorResetKey((k) => k + 1);
@@ -912,13 +974,39 @@ const ComposeEmailModal = ({
             </div>
 
             <div className="form-group" style={{ marginBottom: 0 }}>
-              <label className="form-label" htmlFor="compose-subject">Asunto *</label>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.35rem' }}>
+                <label className="form-label" htmlFor="compose-subject" style={{ marginBottom: 0 }}>Asunto *</label>
+                {showSystemPicker && suggestedSystemSubject && subject !== suggestedSystemSubject && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubject(suggestedSystemSubject);
+                      setSubjectIsAuto(true);
+                    }}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      padding: 0,
+                      color: 'var(--color-primary)',
+                      fontSize: '0.73rem',
+                      fontWeight: 600,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    ↻ Usar asunto sugerido
+                  </button>
+                )}
+              </div>
               <input
                 id="compose-subject"
                 type="text"
                 className="form-input"
                 value={subject}
-                onChange={(e) => setSubject(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSubject(val);
+                  setSubjectIsAuto(val.trim() === '');
+                }}
                 required
                 style={{ marginBottom: 0 }}
               />
@@ -1286,7 +1374,18 @@ const ComposeEmailModal = ({
             <EmailAttachmentsBox
               files={attachments}
               onAddFiles={handleAddFiles}
-              onRemoveFile={(idx) => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+              onRemoveFile={(idx) => {
+                const next = attachments.filter((_, i) => i !== idx);
+                setAttachments(next);
+                if (!replyTo && !forwardFrom && (subjectIsAuto || /^Envío de /i.test(subject.trim()))) {
+                  if (next.length > 0 && /^Envío de /i.test(subject.trim())) {
+                    const updatedFileSubj = formatUploadedFilesEmailSubject(next);
+                    if (updatedFileSubj) setSubject(updatedFileSubj);
+                  } else if (showSystemPicker && suggestedSystemSubject) {
+                    setSubject(suggestedSystemSubject);
+                  }
+                }
+              }}
               inlineImageBytes={inlineImageBytes}
               maxFiles={maxFiles}
               maxTotalBytes={maxTotalBytes}

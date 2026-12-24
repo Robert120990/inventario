@@ -53,6 +53,12 @@ import {
     MAX_EMAIL_TOTAL_BYTES
 } from '../../src/utils/emailHtmlUtils.js';
 import {
+    formatCutEmailSubject,
+    formatInsuranceCutEmailSubject,
+    formatSingleMovementEmailSubject,
+    formatMovementsListEmailSubject,
+    formatUploadedFilesEmailSubject,
+    buildDynamicComposeSubject,
     buildDailyCutEmailTables,
     generateDailyCutAttachmentFile,
     buildInsuranceCutEmailTables,
@@ -1446,5 +1452,63 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
         assert.match(composeSrc, /aria-label="Seleccionar movimiento"/);
         assert.match(composeSrc, /aria-label="Seleccionar corte diario"/);
         assert.match(composeSrc, /aria-label="Seleccionar corte de seguro"/);
+
+        // 5. Asunto dinámico al cambiar de día, movimiento, corte o tipo de archivo enviado
+        assert.match(composeSrc, /buildDynamicComposeSubject/);
+        assert.match(composeSrc, /formatUploadedFilesEmailSubject/);
+        assert.match(composeSrc, /subjectIsAuto/);
+
+        const subjCutA = buildDynamicComposeSubject({
+            pickerSource: 'daily_cuts',
+            dailyCut: { startDate: '2026-12-16', endDate: '2026-12-22', title: 'Corte 16/12/2026 al 22/12/2026' }
+        });
+        assert.equal(subjCutA, 'Corte del día 16/12/2026 al día 22/12/2026');
+
+        const subjCutB = buildDynamicComposeSubject({
+            pickerSource: 'daily_cuts',
+            dailyCut: { startDate: '2026-12-09', endDate: '2026-12-15' }
+        });
+        assert.equal(subjCutB, 'Corte del día 09/12/2026 al día 15/12/2026');
+
+        const subjMovOut = buildDynamicComposeSubject({
+            pickerSource: 'movements',
+            movementMode: 'single',
+            movement: { type: 'out', date: '2026-12-18', equipment: 'TK-04', refType: 'Remisión', refNumber: '100-2631' }
+        });
+        assert.equal(subjMovOut, 'Salida del día 18/12/2026 — TK-04 · Remisión #100-2631');
+
+        const subjMovRangeSameDay = buildDynamicComposeSubject({
+            pickerSource: 'movements',
+            movementMode: 'range',
+            rangeCount: 4,
+            startDate: '2026-12-18',
+            endDate: '2026-12-18',
+            typeFilter: 'out'
+        });
+        assert.equal(subjMovRangeSameDay, 'Salidas del día 18/12/2026 (4 registros)');
+
+        const subjMovRangeMulti = formatMovementsListEmailSubject({
+            count: 12,
+            startDate: '2026-12-16',
+            endDate: '2026-12-22',
+            typeFilter: 'all'
+        });
+        assert.equal(subjMovRangeMulti, 'Movimientos del día 16/12/2026 al día 22/12/2026 (12 registros)');
+
+        const subjInsurance = buildDynamicComposeSubject({
+            pickerSource: 'insurance_cuts',
+            insuranceCut: { cutoffDate: '2026-11-30', title: 'Corte Noviembre' }
+        });
+        assert.equal(subjInsurance, 'Corte de Seguro al día 30/11/2026');
+        assert.equal(formatInsuranceCutEmailSubject({ cutoffDate: '2026-11-30' }), 'Corte de Seguro al día 30/11/2026');
+        assert.equal(formatCutEmailSubject({ startDate: '2026-12-01', endDate: '2026-12-07' }), 'Corte del día 01/12/2026 al día 07/12/2026');
+        assert.equal(formatSingleMovementEmailSubject({ type: 'in', date: '2026-12-24', equipment: '6174', refType: 'Comp.', refNumber: '362507' }), 'Entrada del día 24/12/2026 — 6174 · Comp. #362507');
+
+        assert.equal(formatUploadedFilesEmailSubject([{ filename: 'Factura_Diciembre.pdf' }]), 'Envío de PDF: Factura_Diciembre');
+        assert.equal(formatUploadedFilesEmailSubject([{ filename: 'Reporte.xlsx' }]), 'Envío de Excel: Reporte');
+        assert.equal(
+            formatUploadedFilesEmailSubject([{ filename: 'Nota.pdf' }, { filename: 'Cuadro.xlsx' }]),
+            'Envío de 2 archivos (PDF, Excel): Nota'
+        );
     });
 });

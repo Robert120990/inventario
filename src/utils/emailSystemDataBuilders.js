@@ -34,6 +34,107 @@ export const formatCutEmailSubject = (cut = {}) => {
   return cut?.title || 'Corte de Almacenamiento';
 };
 
+export const formatInsuranceCutEmailSubject = (cut = {}) => {
+  const cutoffDate = String(cut?.cutoffDate || '').slice(0, 10);
+  if (cutoffDate) {
+    return `Corte de Seguro al día ${formatDate(cutoffDate)}`;
+  }
+  return cut?.title ? `Corte de Seguro: ${cut.title}` : 'Corte de Seguro';
+};
+
+export const formatSingleMovementEmailSubject = (movement = null) => {
+  if (!movement) return '';
+  const typePrefix = movement.type === 'out' ? 'Salida' : 'Entrada';
+  const dateStr = movement.date ? formatDate(movement.date) : '';
+  const equipPart = movement.equipment ? `${movement.equipment} · ` : '';
+  const refLabel = `${movement.refType || 'Doc.'} #${movement.refNumber || 'S/N'}`;
+  if (dateStr) {
+    return `${typePrefix} del día ${dateStr} — ${equipPart}${refLabel}`;
+  }
+  return `${typePrefix} — ${equipPart}${refLabel}`;
+};
+
+export const formatMovementsListEmailSubject = ({
+  count = 0,
+  startDate = '',
+  endDate = '',
+  typeFilter = 'all'
+} = {}) => {
+  const typeLabel = typeFilter === 'in'
+    ? 'Entradas'
+    : (typeFilter === 'out' ? 'Salidas' : 'Movimientos');
+  const s = String(startDate || '').slice(0, 10);
+  const e = String(endDate || '').slice(0, 10);
+  const countSuffix = ` (${count} registro${count === 1 ? '' : 's'})`;
+  if (s && e) {
+    if (s === e) {
+      return `${typeLabel} del día ${formatDate(s)}${countSuffix}`;
+    }
+    return `${typeLabel} del día ${formatDate(s)} al día ${formatDate(e)}${countSuffix}`;
+  }
+  if (s) {
+    return `${typeLabel} desde el día ${formatDate(s)}${countSuffix}`;
+  }
+  if (e) {
+    return `${typeLabel} hasta el día ${formatDate(e)}${countSuffix}`;
+  }
+  return `Reporte de ${typeLabel}${countSuffix}`;
+};
+
+export const formatUploadedFilesEmailSubject = (files = []) => {
+  const list = Array.isArray(files) ? files.filter((f) => f && (f.filename || f.name)) : [];
+  if (list.length === 0) return '';
+
+  const describeFile = (file) => {
+    const rawName = String(file.filename || file.name || '').trim();
+    const ext = (rawName.match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase();
+    const baseName = rawName.replace(/\.[^.]+$/, '') || rawName;
+    if (ext === 'pdf') return { kind: 'PDF', baseName };
+    if (['xlsx', 'xls', 'csv'].includes(ext)) return { kind: 'Excel', baseName };
+    if (['doc', 'docx'].includes(ext)) return { kind: 'Word', baseName };
+    if (['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext)) return { kind: 'imagen', baseName };
+    if (['zip', 'rar', '7z'].includes(ext)) return { kind: 'archivo comprimido', baseName };
+    return { kind: 'archivo', baseName };
+  };
+
+  if (list.length === 1) {
+    const { kind, baseName } = describeFile(list[0]);
+    return `Envío de ${kind}: ${baseName}`;
+  }
+
+  const kinds = Array.from(new Set(list.map((f) => describeFile(f).kind)));
+  const firstBase = describeFile(list[0]).baseName;
+  return `Envío de ${list.length} archivos (${kinds.slice(0, 3).join(', ')}): ${firstBase}`;
+};
+
+export const buildDynamicComposeSubject = ({
+  pickerSource = 'movements',
+  movementMode = 'single',
+  movement = null,
+  rangeCount = 0,
+  startDate = '',
+  endDate = '',
+  typeFilter = 'all',
+  dailyCut = null,
+  insuranceCut = null
+} = {}) => {
+  if (pickerSource === 'daily_cuts') {
+    return dailyCut ? formatCutEmailSubject(dailyCut) : '';
+  }
+  if (pickerSource === 'insurance_cuts') {
+    return insuranceCut ? formatInsuranceCutEmailSubject(insuranceCut) : '';
+  }
+  if (movementMode === 'range') {
+    return formatMovementsListEmailSubject({
+      count: rangeCount,
+      startDate,
+      endDate,
+      typeFilter
+    });
+  }
+  return formatSingleMovementEmailSubject(movement);
+};
+
 /**
  * Normaliza parámetros completos y genera tablas HTML (resumen + detalle tipo Excel) para un Corte.
  */
@@ -316,8 +417,8 @@ export const buildInsuranceCutEmailTables = (cut = {}, { includeDetail = true, c
     ? Number(savedTotals.totalWithIva)
     : Number((totalPremium + totalIva).toFixed(2));
 
+  const subject = formatInsuranceCutEmailSubject({ ...cut, cutoffDate });
   const titleLabel = cut?.title || `Corte de Seguro — ${periodLabel}`;
-  const subject = `Corte de Seguro: ${titleLabel} (${formatDate(cutoffDate)})`;
 
   const summaryHtml = buildSummaryTableHtml({
     title: titleLabel,
@@ -446,7 +547,7 @@ export const buildSingleMovementEmailTable = (
 
   const typeLabel = movement.type === 'out' ? 'SALIDA (Despacho)' : 'ENTRADA (Ingreso)';
   const refLabel = `${movement.refType || 'Doc.'} #${movement.refNumber || 'S/N'}`;
-  const subject = `${noteData.noteShortLabel || typeLabel} — ${movement.equipment ? `${movement.equipment} · ` : ''}${refLabel}`;
+  const subject = formatSingleMovementEmailSubject(movement);
 
   const metaParts = [
     `Fecha: ${noteData.formattedDate || formatDate(movement.date) || '—'}`,
@@ -618,7 +719,12 @@ export const buildMovementsListEmailTable = (
 
   return {
     html,
-    subject: `Reporte de Movimientos (${list.length} registro${list.length === 1 ? '' : 's'}) — ${rangeStr}`
+    subject: formatMovementsListEmailSubject({
+      count: list.length,
+      startDate,
+      endDate,
+      typeFilter
+    })
   };
 };
 
