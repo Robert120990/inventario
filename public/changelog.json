@@ -1,5 +1,41 @@
 [
   {
+    "id": "a478f45",
+    "version": "v2.7.191",
+    "commit": "a478f45",
+    "fullCommit": "a478f45d13f982d97d5a64b5dbeed1eda41b107b",
+    "description": "Blindaje integral de seguridad, SIPE, correo, offline y estabilidad frontend",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-25",
+    "time": "12:12",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "fix",
+        "text": "Blindaje integral de seguridad, SIPE, correo, offline y estabilidad frontend"
+      }
+    ]
+  },
+  {
+    "id": "a8cbcf4",
+    "version": "v2.7.190",
+    "commit": "a8cbcf4",
+    "fullCommit": "a8cbcf40103af385cc22539738e6189aafe34f01",
+    "description": "Bump version to v2.7.189",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-24",
+    "time": "13:33",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "improvement",
+        "text": "Bump version to v2.7.189"
+      }
+    ]
+  },
+  {
     "id": "7c7df31",
     "version": "v2.7.189",
     "commit": "7c7df31",
@@ -152,7 +188,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-12-23",
     "time": "13:44",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -170,7 +206,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-12-23",
     "time": "13:40",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -2664,42 +2700,6 @@
       {
         "type": "improvement",
         "text": "Add insurance cutoff report"
-      }
-    ]
-  },
-  {
-    "id": "7973621",
-    "version": "v2.7.41",
-    "commit": "7973621",
-    "fullCommit": "7973621a8158872df2148e5c2a5fc18057a61810",
-    "description": "Fix dashboard movement date timezone",
-    "author": "Ing. Raúl Sosa",
-    "date": "2026-08-11",
-    "time": "21:58",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "fix",
-        "text": "Fix dashboard movement date timezone"
-      }
-    ]
-  },
-  {
-    "id": "5a2fea6",
-    "version": "v2.7.40",
-    "commit": "5a2fea6",
-    "fullCommit": "5a2fea66f3efe74a873adc61185aa9b85bd5b11a",
-    "description": "Show total pounds in movement list",
-    "author": "Ing. Raúl Sosa",
-    "date": "2026-08-11",
-    "time": "21:55",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Show total pounds in movement list"
       }
     ]
   }
