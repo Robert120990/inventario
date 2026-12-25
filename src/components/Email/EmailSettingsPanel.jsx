@@ -27,8 +27,7 @@ const gridTwoCols = {
 };
 
 const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved, onClose }) => {
-  const { currentUser, syncCurrentUserEmail } = useInventory();
-  const isAdmin = String(currentUser?.role || '').toLowerCase() === 'admin';
+  const { currentUser, isAdmin, syncCurrentUserEmail } = useInventory();
 
   const [activeTab, setActiveTab] = useState(initialTab);
   const [loading, setLoading] = useState(true);
@@ -104,6 +103,7 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
   const [domainsInput, setDomainsInput] = useState('');
   const [globalSigInitialHtml, setGlobalSigInitialHtml] = useState('');
   const [globalSigResetKey, setGlobalSigResetKey] = useState(0);
+  const currentUserEmail = currentUser?.email || '';
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -113,7 +113,7 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
       const data = await safeReadJson(res);
       if (data._nonJson) return;
 
-      const effectiveAssigned = data.assigned_email || currentUser?.email || '';
+      const effectiveAssigned = data.assigned_email || currentUserEmail;
       setAssignedEmail(effectiveAssigned);
       setEmail(data.email || effectiveAssigned || '');
       setDisplayName(data.display_name || '');
@@ -165,7 +165,7 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [currentUserEmail]);
 
   useEffect(() => {
     setPassword('');
@@ -916,7 +916,7 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
                 <div className="form-group" style={{ marginBottom: 0 }}>
                   <label className="form-label">Firma Enriquecida (acepta formato, enlaces, logo/imagen y tablas)</label>
                   <RichEmailEditor
-                    initialHtml={sigInitialHtml}
+                    initialHtml={signatureHtml || sigInitialHtml}
                     resetKey={sigResetKey}
                     onChange={setSignatureHtml}
                     placeholder="Ej. Atentamente, Departamento de Operaciones — Cuarto Frío..."
@@ -1171,7 +1171,7 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
                 <div className="form-group" style={{ marginBottom: 0 }}>
                   <label className="form-label" style={{ fontSize: '0.75rem' }}>Firma corporativa predeterminada (si el usuario no ha definido firma propia)</label>
                   <RichEmailEditor
-                    initialHtml={globalSigInitialHtml}
+                    initialHtml={globalSettings.defaultSignatureHtml || globalSigInitialHtml}
                     resetKey={globalSigResetKey}
                     onChange={(html) => setGlobalSettings((g) => ({ ...g, defaultSignatureHtml: html }))}
                     placeholder="Firma institucional opcional..."

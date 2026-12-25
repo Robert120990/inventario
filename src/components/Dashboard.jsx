@@ -39,8 +39,32 @@ const Dashboard = ({ onNavigate }) => {
     String(now.getDate()).padStart(2, '0')
   ].join('-');
 
+  const productsLookup = useMemo(() => {
+    const byId = new Map();
+    const bySku = new Map();
+    (products || []).forEach((p) => {
+      if (!p) return;
+      if (p.id !== undefined && p.id !== null) byId.set(String(p.id), p);
+      if (p.sku) bySku.set(String(p.sku).trim().toLowerCase(), p);
+    });
+    return { byId, bySku };
+  }, [products]);
+
+  const resolveProduct = (productId, sku) => {
+    if (productId !== undefined && productId !== null) {
+      const direct = productsLookup.byId.get(String(productId));
+      if (direct) return direct;
+      const byIdAsSku = productsLookup.bySku.get(String(productId).trim().toLowerCase());
+      if (byIdAsSku) return byIdAsSku;
+    }
+    if (sku) {
+      return productsLookup.bySku.get(String(sku).trim().toLowerCase()) || null;
+    }
+    return null;
+  };
+
   const todaysMovements = useMemo(() => {
-    return movements.filter(m => m.date === today);
+    return movements.filter(m => String(m?.date || '').slice(0, 10) === today);
   }, [movements, today]);
 
   // Flatten items for display
@@ -77,25 +101,27 @@ const Dashboard = ({ onNavigate }) => {
 
   // Filtered items for the table
   const filteredItems = useMemo(() => {
+    const q = searchQuery.toLowerCase();
     return todaysItems.filter(item => {
       const matchesType = filterType === 'all' || item.type === filterType;
-      const product = products.find(p => p.id === item.productId);
-      const prodText = product ? `${product.sku} ${product.description}`.toLowerCase() : '';
-      const matchesSearch = searchQuery === '' ||
-        prodText.includes(searchQuery.toLowerCase()) ||
-        item.ref.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        item.user.toLowerCase().includes(searchQuery.toLowerCase());
+      const product = productsLookup.byId.get(String(item.productId)) ||
+        productsLookup.bySku.get(String(item.sku || item.productId || '').trim().toLowerCase());
+      const prodText = product ? `${product.sku || ''} ${product.description || ''}`.toLowerCase() : '';
+      const matchesSearch = q === '' ||
+        prodText.includes(q) ||
+        item.ref.toLowerCase().includes(q) ||
+        item.user.toLowerCase().includes(q);
       return matchesType && matchesSearch;
     });
-  }, [todaysItems, filterType, searchQuery, products]);
+  }, [todaysItems, filterType, searchQuery, productsLookup]);
 
-  const getProductName = (id) => {
-    const product = products.find(p => p.id === id);
+  const getProductName = (id, sku) => {
+    const product = resolveProduct(id, sku);
     return product ? `${product.sku} - ${product.description}` : 'Referencia desconocida';
   };
 
-  const getProductCategory = (id) => {
-    const product = products.find(p => p.id === id);
+  const getProductCategory = (id, sku) => {
+    const product = resolveProduct(id, sku);
     return product?.category || 'General';
   };
 
@@ -158,9 +184,11 @@ const Dashboard = ({ onNavigate }) => {
 
     // 2. Cortes diarios cerrados pendientes de facturar en SIPE
     if (allowSummary2) {
-      const unbilledDaily = (dailyCuts || []).filter(
-        (c) => String(c.dteStatus || c.dte_status || 'UNBILLED').toUpperCase() === 'UNBILLED'
-      );
+      const unbilledDaily = (dailyCuts || []).filter((c) => {
+        const st = String(c.dteStatus || c.dte_status || 'UNBILLED').toUpperCase();
+        const hasCtrl = Boolean(c.dteNumeroControl || c.dte_numero_control || c.dteCodigoGeneracion || c.dte_codigo_generacion);
+        return st === 'UNBILLED' && !hasCtrl;
+      });
       if (unbilledDaily.length > 0) {
         alerts.push({
           id: 'unbilled-daily',
@@ -174,11 +202,13 @@ const Dashboard = ({ onNavigate }) => {
       }
     }
 
-    // 3. Cortes de seguro sin facturar en SIPE (si ya fueron cargados)
+    // 3. Cortes de seguro sin facturar en SIPE
     if (allowInsurance && Array.isArray(insuranceCuts) && insuranceCuts.length > 0) {
-      const unbilledIns = insuranceCuts.filter(
-        (c) => String(c.dteStatus || c.dte_status || 'UNBILLED').toUpperCase() === 'UNBILLED'
-      );
+      const unbilledIns = insuranceCuts.filter((c) => {
+        const st = String(c.dteStatus || c.dte_status || 'UNBILLED').toUpperCase();
+        const hasCtrl = Boolean(c.dteNumeroControl || c.dte_numero_control || c.dteCodigoGeneracion || c.dte_codigo_generacion);
+        return st === 'UNBILLED' && !hasCtrl;
+      });
       if (unbilledIns.length > 0) {
         alerts.push({
           id: 'unbilled-ins',

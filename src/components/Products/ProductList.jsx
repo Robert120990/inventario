@@ -111,6 +111,11 @@ const ProductList = () => {
     return filteredProducts.slice(start, start + size);
   }, [filteredProducts, isAllPages, pageSize, safePage]);
 
+  // Reiniciar a la página 1 cuando cambien búsqueda, filtros o criterio de orden
+  React.useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, categoryFilter, unitFilter, stockFilter, minPrice, maxPrice, sortBy]);
+
   const clearFilters = () => {
     setSearchTerm('');
     setCategoryFilter('all');
@@ -136,9 +141,9 @@ const ProductList = () => {
     }
   };
 
-  const handleExportCsv = () => {
+  const handleExportCsv = async () => {
     try {
-      exportProductos({
+      await exportProductos({
         products: filteredProducts,
         categoryUnits,
         format: 'csv'

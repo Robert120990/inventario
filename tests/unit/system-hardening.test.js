@@ -347,7 +347,7 @@ describe('Blindaje Integral: Seguridad, Congruencia, Fiabilidad de Datos y CachÃ
             }
         });
         assert.equal(movRes.statusCode, 200);
-        assert.match(capturedUpdateSql, /ROUND\(stockPounds \+ \?, 3\)/);
+        assert.match(capturedUpdateSql, /ROUND\((?:COALESCE\(stockPounds, 0\)|stockPounds) \+ \?, 3\)/);
         assert.equal(capturedUpdateParams[1], 0.3);
 
         // 5c. Corte diario rechaza fechas invertidas (startDate > endDate) y usa cliente congruente por defecto

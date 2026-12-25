@@ -187,17 +187,24 @@ export const hasModulePermission = (permissions, moduleName, action) => {
 
     const mod = permissions[moduleName];
 
-    // 1. Respetar siempre denegaciones explícitas en el módulo solicitado (sin caer a fallbacks)
+    // 1. Equivalencia operativa en toma física de inventario ('create' y 'edit' permiten registrar conteo)
+    if (moduleName === 'inventory-count' && (action === 'create' || action === 'edit')) {
+        if (mod && (mod.create === true || mod.edit === true || mod.all === true)) {
+            return true;
+        }
+    }
+
+    // 2. Respetar siempre denegaciones explícitas en el módulo solicitado (sin caer a fallbacks)
     if (mod && mod[action] === false) {
         return false;
     }
 
-    // 2. Verificación directa en el módulo solicitado
+    // 3. Verificación directa en el módulo solicitado
     if (mod && (mod[action] === true || mod.all === true)) {
         return true;
     }
 
-    // 3. Fallback para submódulos de seguridad (ej. 'security-logs' hereda de 'security')
+    // 4. Fallback para submódulos de seguridad (ej. 'security-logs' hereda de 'security')
     // No heredar 'security.view' hacia 'security-users'/'security-roles'/'security-access' cuando
     // la matriz ya define submódulos granulares de seguridad (ej. rol Auditor), salvo 'security.all'.
     if (moduleName.startsWith('security-')) {
@@ -217,17 +224,10 @@ export const hasModulePermission = (permissions, moduleName, action) => {
         }
     }
 
-    // 4. Fallback de cortes: 'summary2' puede heredar de 'summary' si no tiene denegación explícita
+    // 5. Fallback de cortes: 'summary2' puede heredar de 'summary' si no tiene denegación explícita
     if (moduleName === 'summary2') {
         const baseSummary = permissions['summary'];
         if (baseSummary && (baseSummary[action] === true || baseSummary.all === true)) {
-            return true;
-        }
-    }
-
-    // 5. Equivalencia operativa en toma física de inventario ('create' y 'edit' permiten registrar conteo)
-    if (moduleName === 'inventory-count' && (action === 'create' || action === 'edit')) {
-        if (mod && (mod.create === true || mod.edit === true)) {
             return true;
         }
     }

@@ -164,11 +164,13 @@ export const registerSystemRoutes = (router) => {
 
         let connection;
         let txStarted = false;
+        let fkChecksRestored = true;
         try {
             connection = await pool.getConnection();
             await connection.beginTransaction();
             txStarted = true;
             await connection.query('SET FOREIGN_KEY_CHECKS = 0');
+            fkChecksRestored = false;
 
             if (Array.isArray(tables.categories)) {
                 await connection.query('DELETE FROM categories');
@@ -199,15 +201,19 @@ export const registerSystemRoutes = (router) => {
             await batchInsert(
                 connection,
                 'products',
-                ['id', 'sku', 'description', 'category', 'price', 'stockUnits', 'stockPounds', 'stockBaskets'],
-                tables.products.map(p => [p.id, p.sku, p.description || '', p.category || '', p.price || 0, p.stockUnits || 0, p.stockPounds || 0, p.stockBaskets || 0])
+                ['id', 'sku', 'description', 'category', 'price', 'stockUnits', 'stockPounds', 'stockBaskets', 'created_at'],
+                tables.products.map(p => [
+                    p.id, p.sku, p.description || '', p.category || '', p.price || 0,
+                    p.stockUnits || 0, p.stockPounds || 0, p.stockBaskets || 0,
+                    formatSqlDateTime(p.created_at) || formatSqlDateTime(new Date())
+                ])
             );
 
             if (Array.isArray(tables.movements) && tables.movements.length > 0) {
                 await batchInsert(
                     connection,
                     'movements',
-                    ['id', 'type', 'equipment', 'carrier', 'seal', 'refType', 'refNumber', 'date', 'timeStart', 'timeEnd', 'auditUser'],
+                    ['id', 'type', 'equipment', 'carrier', 'seal', 'refType', 'refNumber', 'date', 'timeStart', 'timeEnd', 'auditUser', 'created_at'],
                     tables.movements.map(m => [
                         m.id,
                         m.type,
@@ -219,7 +225,8 @@ export const registerSystemRoutes = (router) => {
                         formatSqlDateOnly(m.date),
                         m.timeStart || null,
                         m.timeEnd || null,
-                        m.auditUser || actor
+                        m.auditUser || actor,
+                        formatSqlDateTime(m.created_at) || formatSqlDateTime(new Date())
                     ])
                 );
             }
@@ -259,7 +266,7 @@ export const registerSystemRoutes = (router) => {
                 await batchInsert(
                     connection,
                     'inventory_adjustments',
-                    ['id', 'productId', 'previousUnits', 'previousPounds', 'previousBaskets', 'countedUnits', 'countedPounds', 'countedBaskets', 'reason', 'auditUser'],
+                    ['id', 'productId', 'previousUnits', 'previousPounds', 'previousBaskets', 'countedUnits', 'countedPounds', 'countedBaskets', 'reason', 'auditUser', 'created_at'],
                     tables.inventory_adjustments.map(ia => [
                         ia.id,
                         ia.productId,
@@ -270,7 +277,8 @@ export const registerSystemRoutes = (router) => {
                         ia.countedPounds || 0,
                         ia.countedBaskets || 0,
                         ia.reason || 'Restauración de respaldo',
-                        ia.auditUser || actor
+                        ia.auditUser || actor,
+                        formatSqlDateTime(ia.created_at) || formatSqlDateTime(new Date())
                     ])
                 );
             }
@@ -388,6 +396,7 @@ export const registerSystemRoutes = (router) => {
             );
 
             await connection.query('SET FOREIGN_KEY_CHECKS = 1');
+            fkChecksRestored = true;
 
             await logSystemEvent({
                 userId: actorId,
@@ -406,14 +415,25 @@ export const registerSystemRoutes = (router) => {
             });
         } catch (error) {
             if (connection) {
-                try { await connection.query('SET FOREIGN_KEY_CHECKS = 1'); } catch {}
+                try {
+                    await connection.query('SET FOREIGN_KEY_CHECKS = 1');
+                    fkChecksRestored = true;
+                } catch {
+                    fkChecksRestored = false;
+                }
                 if (txStarted) {
                     try { await connection.rollback(); } catch {}
                 }
             }
             sendApiError(res, error, 'Error al restaurar el respaldo de base de datos');
         } finally {
-            if (connection) connection.release();
+            if (connection) {
+                if (!fkChecksRestored && typeof connection.destroy === 'function') {
+                    connection.destroy();
+                } else {
+                    connection.release();
+                }
+            }
         }
     });
 };

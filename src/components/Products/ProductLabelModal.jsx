@@ -225,9 +225,11 @@ const ProductLabelModal = ({ product, onClose }) => {
             ${labelsHtml}
           </div>
           <script>
+            window.onafterprint = function() {
+              window.close();
+            };
             window.onload = function() {
               window.print();
-              setTimeout(function() { window.close(); }, 600);
             };
           </script>
         </body>
@@ -262,6 +264,10 @@ const ProductLabelModal = ({ product, onClose }) => {
         : new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
 
       // Convertir SVG a DataURL vía Canvas
+      if (!String(customSku || '').trim()) {
+        toast.error('Ingresa un código SKU válido antes de generar el PDF de etiquetas.');
+        return;
+      }
       const svgElement = barcodeSvgRef.current;
       if (!svgElement) return;
 
@@ -271,12 +277,21 @@ const ProductLabelModal = ({ product, onClose }) => {
       const img = new Image();
 
       img.onload = () => {
-        canvas.width = img.width * 2;
-        canvas.height = img.height * 2;
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const barcodeImgData = canvas.toDataURL('image/png');
+        try {
+          if (!img.width || !img.height || !ctx) {
+            toast.error('No se pudo generar la imagen del código de barras (dimensiones inválidas).');
+            return;
+          }
+          canvas.width = img.width * 2;
+          canvas.height = img.height * 2;
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const barcodeImgData = canvas.toDataURL('image/png');
+          if (!barcodeImgData || barcodeImgData === 'data:,') {
+            toast.error('Error al renderizar la imagen del código de barras.');
+            return;
+          }
 
         if (isContinuous) {
           for (let i = 0; i < numCopies; i++) {
@@ -366,6 +381,10 @@ const ProductLabelModal = ({ product, onClose }) => {
 
         doc.save(`Ticket_Etiqueta_72mm_${customSku}_${customDate.replace(/\//g, '-')}.pdf`);
         toast.success('Etiquetas exportadas a PDF exitosamente');
+        } catch (renderErr) {
+          console.error(renderErr);
+          toast.error('Error al exportar el PDF de etiquetas: ' + (renderErr?.message || 'Error interno'));
+        }
       };
 
       img.onerror = () => {

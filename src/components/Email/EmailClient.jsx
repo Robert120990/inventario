@@ -76,12 +76,11 @@ const escapeHtmlText = (s) => String(s ?? '')
   .replace(/>/g, '&gt;');
 
 const EmailClient = ({ onPrefillMovement = null }) => {
-  const { currentUser, products = [], documentTypes = [], refreshModule, canCreate, canEdit, canDelete } = useInventory();
+  const { currentUser, isAdmin, products = [], documentTypes = [], refreshModule, canCreate, canEdit, canDelete } = useInventory();
   const allowCompose = canCreate('email');
   const allowFlags = canEdit('email');
   const allowDelete = canDelete('email');
   const allowCreateMovement = canCreate('movements') && typeof onPrefillMovement === 'function';
-  const isAdmin = String(currentUser?.role || '').toLowerCase() === 'admin';
 
   const [activeTab, setActiveTab] = useState('inbox'); // 'inbox' | 'history' | 'settings'
   const [config, setConfig] = useState(null);
@@ -120,6 +119,22 @@ const EmailClient = ({ onPrefillMovement = null }) => {
   const detailReqSeqRef = useRef(0);
   const attachmentBytesCacheRef = useRef(new Map());
   const readerPaneRef = useRef(null);
+  const loadMessagesRef = useRef(null);
+  const inboxLimitRef = useRef(30);
+  const serverSearchRef = useRef('');
+  const quickFilterRef = useRef('all');
+
+  useEffect(() => {
+    inboxLimitRef.current = Number(config?.preferences?.inboxLimit || 30);
+  }, [config?.preferences?.inboxLimit]);
+
+  useEffect(() => {
+    serverSearchRef.current = serverSearchActive;
+  }, [serverSearchActive]);
+
+  useEffect(() => {
+    quickFilterRef.current = quickFilter;
+  }, [quickFilter]);
 
   const [previewAttachmentIdx, setPreviewAttachmentIdx] = useState(null);
   const [downloadingAttIdx, setDownloadingAttIdx] = useState(null);
@@ -171,11 +186,11 @@ const EmailClient = ({ onPrefillMovement = null }) => {
 
   const loadMessages = useCallback(async (folder = 'INBOX', limitOverride, opts = {}) => {
     const reqId = ++folderReqSeqRef.current;
-    const limit = Math.min(Math.max(Number(limitOverride || config?.preferences?.inboxLimit || 30), 10), 50);
+    const limit = Math.min(Math.max(Number(limitOverride || inboxLimitRef.current || 30), 10), 50);
     const offset = Math.max(Number(opts.offset || 0), 0);
     const append = Boolean(opts.append);
-    const serverSearch = String(opts.search !== undefined ? opts.search : serverSearchActive).trim();
-    const filterMode = opts.filter !== undefined ? opts.filter : quickFilter;
+    const serverSearch = String(opts.search !== undefined ? opts.search : serverSearchRef.current).trim();
+    const filterMode = opts.filter !== undefined ? opts.filter : quickFilterRef.current;
     const unreadOnly = filterMode === 'unread';
     const flaggedOnly = filterMode === 'flagged';
 
@@ -233,7 +248,11 @@ const EmailClient = ({ onPrefillMovement = null }) => {
         setLoadingMoreMessages(false);
       }
     }
-  }, [config?.preferences?.inboxLimit, serverSearchActive, quickFilter]);
+  }, []);
+
+  useEffect(() => {
+    loadMessagesRef.current = loadMessages;
+  }, [loadMessages]);
 
   const loadHistory = useCallback(async (scope = 'mine') => {
     setLoadingHistory(true);
@@ -263,13 +282,14 @@ const EmailClient = ({ onPrefillMovement = null }) => {
   }, [currentUser?.id]);
 
   useEffect(() => {
+    let active = true;
     loadConfig().then((cfg) => {
-      if (cfg?.isConfigured) {
-        loadMailboxes();
-        loadMessages('INBOX', cfg?.preferences?.inboxLimit);
-      }
+      if (!active || !cfg?.isConfigured) return;
+      loadMailboxes();
+      loadMessagesRef.current?.('INBOX', cfg?.preferences?.inboxLimit, { offset: 0, append: false, search: '', filter: 'all' });
     });
-  }, [loadConfig, loadMailboxes, loadMessages]);
+    return () => { active = false; };
+  }, [loadConfig, loadMailboxes, currentUser?.id]);
 
   useEffect(() => {
     const minutes = Number(config?.preferences?.autoRefreshMinutes || 0);

@@ -18,6 +18,28 @@ const isValidStrictDate = (dateStr) => {
     return dt.getUTCFullYear() === y && (dt.getUTCMonth() + 1) === m && dt.getUTCDate() === d;
 };
 
+const normalizeTemperature = (rawTemp) => {
+    if (rawTemp === undefined || rawTemp === null || String(rawTemp).trim() === '') return null;
+    const t = Number(rawTemp);
+    if (!Number.isFinite(t) || t < -100 || t > 100) return Number.NaN;
+    return Math.round(t * 100) / 100;
+};
+
+const queryByMovementIdsChunked = async (tableName, movIds, chunkSize = 500) => {
+    if (!Array.isArray(movIds) || movIds.length === 0) return [];
+    if (movIds.length <= chunkSize) {
+        const [rows] = await pool.query(`SELECT * FROM ${tableName} WHERE movementId IN (?)`, [movIds]);
+        return rows;
+    }
+    const all = [];
+    for (let i = 0; i < movIds.length; i += chunkSize) {
+        const chunk = movIds.slice(i, i + chunkSize);
+        const [rows] = await pool.query(`SELECT * FROM ${tableName} WHERE movementId IN (?)`, [chunk]);
+        all.push(...rows);
+    }
+    return all;
+};
+
 const validateMovementItems = (items) => {
     for (const item of items) {
         if (!item?.productId) {
@@ -31,6 +53,10 @@ const validateMovementItems = (items) => {
         }
         if (!Number.isInteger(u) || !Number.isInteger(b)) {
             return 'Las cantidades de unidades y cestas deben ser números enteros.';
+        }
+        const normTemp = normalizeTemperature(item.temperature);
+        if (Number.isNaN(normTemp)) {
+            return 'La temperatura del producto debe ser un número finito entre -100 °C y 100 °C.';
         }
     }
     return null;
@@ -128,8 +154,10 @@ export const registerMovementRoutes = (router) => {
             }
 
             const movIds = rows.map(m => m.id);
-            const [allItems] = await pool.query('SELECT * FROM movement_items WHERE movementId IN (?)', [movIds]);
-            const [allServices] = await pool.query('SELECT * FROM services WHERE movementId IN (?)', [movIds]);
+            const [allItems, allServices] = await Promise.all([
+                queryByMovementIdsChunked('movement_items', movIds),
+                queryByMovementIdsChunked('services', movIds)
+            ]);
 
             const itemsMap = allItems.reduce((acc, item) => {
                 if (!acc[item.movementId]) acc[item.movementId] = [];
@@ -150,13 +178,15 @@ export const registerMovementRoutes = (router) => {
             }));
 
             if (useEnvelope) {
+                const effectiveTotal = hasLimitOrOffset ? total : results.length;
+                const effectiveLimit = hasLimitOrOffset ? numLimit : Math.max(1, results.length);
                 return res.json({
                     data: results,
-                    total,
+                    total: effectiveTotal,
                     page: numPage,
-                    limit: numLimit,
+                    limit: effectiveLimit,
                     offset: numOffset,
-                    totalPages: Math.ceil(total / numLimit)
+                    totalPages: effectiveTotal > 0 ? Math.ceil(effectiveTotal / effectiveLimit) : 0
                 });
             }
 
@@ -267,14 +297,15 @@ export const registerMovementRoutes = (router) => {
             // 4. Insertar items y actualizar existencias
             for (const item of items) {
                 const safePounds = roundPounds(item.qtyPounds || 0);
+                const safeTemp = normalizeTemperature(item.temperature);
                 await connection.query(
                     'INSERT INTO movement_items (movementId, productId, temperature, qtyUnits, qtyPounds, qtyBaskets) VALUES (?, ?, ?, ?, ?, ?)',
-                    [id, item.productId, item.temperature !== undefined ? item.temperature : null, item.qtyUnits || 0, safePounds, item.qtyBaskets || 0]
+                    [id, item.productId, safeTemp, item.qtyUnits || 0, safePounds, item.qtyBaskets || 0]
                 );
 
                 const multiplier = type === 'in' ? 1 : -1;
                 await connection.query(
-                    'UPDATE products SET stockUnits = stockUnits + ?, stockPounds = ROUND(stockPounds + ?, 3), stockBaskets = stockBaskets + ? WHERE id = ?',
+                    'UPDATE products SET stockUnits = COALESCE(stockUnits, 0) + ?, stockPounds = ROUND(COALESCE(stockPounds, 0) + ?, 3), stockBaskets = COALESCE(stockBaskets, 0) + ? WHERE id = ?',
                     [Number(item.qtyUnits || 0) * multiplier, roundPounds(safePounds * multiplier), Number(item.qtyBaskets || 0) * multiplier, item.productId]
                 );
             }
@@ -470,7 +501,7 @@ export const registerMovementRoutes = (router) => {
             // 4. Aplicar reversión real de productos anteriores
             for (const item of previousItems) {
                 await connection.query(
-                    'UPDATE products SET stockUnits = stockUnits + ?, stockPounds = ROUND(stockPounds + ?, 3), stockBaskets = stockBaskets + ? WHERE id = ?',
+                    'UPDATE products SET stockUnits = COALESCE(stockUnits, 0) + ?, stockPounds = ROUND(COALESCE(stockPounds, 0) + ?, 3), stockBaskets = COALESCE(stockBaskets, 0) + ? WHERE id = ?',
                     [Number(item.qtyUnits || 0) * prevMultiplier, roundPounds(Number(item.qtyPounds || 0) * prevMultiplier), Number(item.qtyBaskets || 0) * prevMultiplier, item.productId]
                 );
             }
@@ -487,12 +518,13 @@ export const registerMovementRoutes = (router) => {
 
             for (const item of items) {
                 const safePounds = roundPounds(item.qtyPounds || 0);
+                const safeTemp = normalizeTemperature(item.temperature);
                 await connection.query(
                     'INSERT INTO movement_items (movementId, productId, temperature, qtyUnits, qtyPounds, qtyBaskets) VALUES (?, ?, ?, ?, ?, ?)',
-                    [id, item.productId, item.temperature !== undefined ? item.temperature : null, item.qtyUnits || 0, safePounds, item.qtyBaskets || 0]
+                    [id, item.productId, safeTemp, item.qtyUnits || 0, safePounds, item.qtyBaskets || 0]
                 );
                 await connection.query(
-                    'UPDATE products SET stockUnits = stockUnits + ?, stockPounds = ROUND(stockPounds + ?, 3), stockBaskets = stockBaskets + ? WHERE id = ?',
+                    'UPDATE products SET stockUnits = COALESCE(stockUnits, 0) + ?, stockPounds = ROUND(COALESCE(stockPounds, 0) + ?, 3), stockBaskets = COALESCE(stockBaskets, 0) + ? WHERE id = ?',
                     [Number(item.qtyUnits || 0) * newMultiplier, roundPounds(safePounds * newMultiplier), Number(item.qtyBaskets || 0) * newMultiplier, item.productId]
                 );
             }
@@ -607,7 +639,7 @@ export const registerMovementRoutes = (router) => {
             // Revertir stock
             for (const item of items) {
                 await connection.query(
-                    'UPDATE products SET stockUnits = stockUnits + ?, stockPounds = ROUND(stockPounds + ?, 3), stockBaskets = stockBaskets + ? WHERE id = ?',
+                    'UPDATE products SET stockUnits = COALESCE(stockUnits, 0) + ?, stockPounds = ROUND(COALESCE(stockPounds, 0) + ?, 3), stockBaskets = COALESCE(stockBaskets, 0) + ? WHERE id = ?',
                     [Number(item.qtyUnits || 0) * multiplier, roundPounds(Number(item.qtyPounds || 0) * multiplier), Number(item.qtyBaskets || 0) * multiplier, item.productId]
                 );
             }

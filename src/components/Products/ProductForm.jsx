@@ -5,6 +5,7 @@ import { toast } from 'react-hot-toast';
 
 const ProductForm = ({ onCancel, initialData }) => {
   const { addProduct, updateProduct, categories } = useInventory();
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [formData, setFormData] = useState(initialData || {
     sku: '',
     description: '',
@@ -22,8 +23,13 @@ const ProductForm = ({ onCancel, initialData }) => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (isSubmitting) return;
     if (!formData.sku || !formData.description || formData.price === '') return;
-    
+    if (Number(formData.price) < 0) {
+      toast.error('El precio unitario no puede ser negativo.');
+      return;
+    }
+
     const dataToSave = {
       ...formData,
       price: Number(formData.price),
@@ -32,23 +38,28 @@ const ProductForm = ({ onCancel, initialData }) => {
       stockBaskets: Number(formData.stockBaskets)
     };
 
-    if (initialData) {
-      const res = await updateProduct(initialData.id, dataToSave);
-      if (!res?.success) {
-        toast.error(res?.message || 'Error al actualizar el producto');
-        return;
+    setIsSubmitting(true);
+    try {
+      if (initialData) {
+        const res = await updateProduct(initialData.id, dataToSave);
+        if (!res?.success) {
+          toast.error(res?.message || 'Error al actualizar el producto');
+          return;
+        }
+        toast.success('Producto actualizado exitosamente');
+      } else {
+        const res = await addProduct(dataToSave);
+        if (!res?.success) {
+          toast.error(res?.message || 'Error al crear el producto');
+          return;
+        }
+        toast.success('Producto creado exitosamente');
       }
-      toast.success('Producto actualizado exitosamente');
-    } else {
-      const res = await addProduct(dataToSave);
-      if (!res?.success) {
-        toast.error(res?.message || 'Error al crear el producto');
-        return;
-      }
-      toast.success('Producto creado exitosamente');
+
+      onCancel(); // Return to list
+    } finally {
+      setIsSubmitting(false);
     }
-    
-    onCancel(); // Return to list
   };
 
   return (
@@ -108,6 +119,7 @@ const ProductForm = ({ onCancel, initialData }) => {
             <input 
               type="number" 
               name="price" 
+              min="0"
               step="0.001" 
               className="form-input" 
               value={formData.price} 
@@ -165,8 +177,8 @@ const ProductForm = ({ onCancel, initialData }) => {
           )}
 
           <div style={{ marginTop: '2rem', display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', flexWrap: 'wrap' }}>
-            <button type="button" className="btn btn-outline" onClick={onCancel}>Cancelar</button>
-            <button type="submit" className="btn btn-primary"><Save size={18} /> Guardar Producto</button>
+            <button type="button" className="btn btn-outline" onClick={onCancel} disabled={isSubmitting}>Cancelar</button>
+            <button type="submit" className="btn btn-primary" disabled={isSubmitting}><Save size={18} /> {isSubmitting ? 'Guardando...' : 'Guardar Producto'}</button>
           </div>
         </form>
       </div>

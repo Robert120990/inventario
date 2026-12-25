@@ -99,13 +99,12 @@ const isPrivilegedRoleId = async (roleId) => {
         return true;
     }
     const perms = safeJsonParse(r.permissions, {});
+    const isMutatingSec = (m) => Boolean(m && (m.all === true || m.create === true || m.edit === true || m.delete === true));
     if (
-        perms?.security?.all === true ||
-        perms?.['security-users']?.create === true ||
-        perms?.['security-users']?.edit === true ||
-        perms?.['security-roles']?.create === true ||
-        perms?.['security-roles']?.edit === true ||
-        perms?.['security-access']?.edit === true
+        isMutatingSec(perms?.security) ||
+        isMutatingSec(perms?.['security-users']) ||
+        isMutatingSec(perms?.['security-roles']) ||
+        isMutatingSec(perms?.['security-access'])
     ) {
         return true;
     }
@@ -718,7 +717,7 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
 
     router.put('/users/:id/permissions', requirePermission('security-access', 'edit'), async (req, res) => {
         const { id } = req.params;
-        const { permissions } = req.body;
+        const { permissions } = req.body || {};
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id || null;
 
@@ -995,7 +994,7 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
     });
 
     router.post('/active-sessions/heartbeat', async (req, res) => {
-        const { sessionId, userAgent } = req.body;
+        const { sessionId, userAgent } = req.body || {};
         const ip = extractClientIp(req) || '127.0.0.1';
         const ua = String(userAgent || req.headers['user-agent'] || 'Navegador Web').substring(0, 250);
         const currentSession = req.user?.sessionId || sessionId;
@@ -1063,7 +1062,7 @@ export const registerAuthAndSecurityRoutes = (router, { authLimiter, bcrypt }) =
     });
 
     router.post('/notifications', requirePermission('security-notifications', 'create'), async (req, res) => {
-        const { userId, title, message, type } = req.body;
+        const { userId, title, message, type } = req.body || {};
         if (!title || !message) return res.status(400).json({ error: 'Título y mensaje requeridos.' });
         try {
             const id = randomUUID();

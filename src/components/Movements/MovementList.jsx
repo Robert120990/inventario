@@ -142,15 +142,23 @@ const MovementList = ({ initialDraft = null, onDraftConsumed = null }) => {
     });
   }, [movements, typeFilter, startDateFilter, endDateFilter, searchTerm, products, productsMap]);
 
-  // Sort movements by date & time descending (newest first)
+  // Sort movements by date & time descending (newest first) with NaN-safe timestamp parsing
   const sortedMovements = useMemo(() => {
-    return [...filteredMovements].sort((a, b) => {
-      const timeA = a.timeStart || '00:00';
-      const timeB = b.timeStart || '00:00';
-      const dateStrA = a.date ? `${String(a.date).split('T')[0]}T${timeA}` : (a.created_at || '');
-      const dateStrB = b.date ? `${String(b.date).split('T')[0]}T${timeB}` : (b.created_at || '');
-      return new Date(dateStrB) - new Date(dateStrA);
-    });
+    const normalizeTime = (rawTime) => {
+      const m = String(rawTime || '').trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+      if (!m) return '00:00:00';
+      return `${m[1].padStart(2, '0')}:${m[2]}:${m[3] || '00'}`;
+    };
+    const toSortTs = (mov) => {
+      const datePart = mov?.date ? String(mov.date).split('T')[0].trim() : '';
+      if (/^\d{4}-\d{2}-\d{2}$/.test(datePart)) {
+        const ts = Date.parse(`${datePart}T${normalizeTime(mov.timeStart)}`);
+        if (Number.isFinite(ts)) return ts;
+      }
+      const createdTs = mov?.created_at ? Date.parse(String(mov.created_at)) : Number.NaN;
+      return Number.isFinite(createdTs) ? createdTs : 0;
+    };
+    return [...filteredMovements].sort((a, b) => toSortTs(b) - toSortTs(a));
   }, [filteredMovements]);
 
   // Reset to page 1 whenever search, filter or pageSize changes

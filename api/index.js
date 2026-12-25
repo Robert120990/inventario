@@ -62,9 +62,9 @@ app.use(cors({
     credentials: true
 }));
 
-// 3b. Límite JSON de 2MB global y 15MB únicamente para restauración de respaldos y logotipo en settings
+// 3b. Límite JSON de 2MB global y 18MB únicamente para restauración de respaldos, logotipo en settings y envío de correos con adjuntos
 const defaultJsonParser = express.json({ limit: '2mb' });
-const largeJsonParser = express.json({ limit: '15mb' });
+const largeJsonParser = express.json({ limit: '18mb' });
 app.use((req, res, next) => {
     if (req.path === '/api/system/restore' || req.path === '/api/settings' || req.path === '/api/email/send') {
         return largeJsonParser(req, res, next);
@@ -135,6 +135,14 @@ app.use(async (req, res, next) => {
     next();
 });
 
+const IDEMPOTENCY_IN_PROGRESS_TTL_MS = 2 * 60 * 1000;
+
+const isStalePendingIdempotencyRow = (row) => {
+    if (!row || Number(row.status_code) !== 0 || !row.created_at) return false;
+    const createdMs = new Date(row.created_at).getTime();
+    return Number.isFinite(createdMs) && (Date.now() - createdMs) > IDEMPOTENCY_IN_PROGRESS_TTL_MS;
+};
+
 const respondExistingIdempotencyKey = (row, req, res, method, endpoint) => {
     if (String(row.user_id) !== String(req.user.id)) {
         return res.status(403).json({
@@ -204,19 +212,35 @@ export const idempotencyMiddleware = async (req, res, next) => {
         if (insertErr?.code === 'ER_DUP_ENTRY' || insertErr?.errno === 1062) {
             try {
                 const [rows] = await pool.query(
-                    'SELECT user_id, method, endpoint, status_code, response_body FROM idempotency_keys WHERE idempotency_key = ? LIMIT 1',
+                    'SELECT user_id, method, endpoint, status_code, response_body, created_at FROM idempotency_keys WHERE idempotency_key = ? LIMIT 1',
                     [idempKey]
                 );
                 if (rows && rows.length > 0) {
-                    return respondExistingIdempotencyKey(rows[0], req, res, method, endpoint);
+                    if (isStalePendingIdempotencyRow(rows[0]) && String(rows[0].user_id) === String(req.user.id)) {
+                        await pool.query(
+                            'DELETE FROM idempotency_keys WHERE idempotency_key = ? AND user_id = ? AND status_code = 0',
+                            [idempKey, req.user.id]
+                        );
+                        const [reInsert] = await pool.query(
+                            'INSERT INTO idempotency_keys (idempotency_key, user_id, method, endpoint, status_code, response_body) VALUES (?, ?, ?, ?, 0, NULL)',
+                            [idempKey, req.user.id, method, endpoint]
+                        );
+                        if (reInsert && Number(reInsert.affectedRows) === 1) {
+                            reservedInDb = true;
+                        }
+                    } else {
+                        return respondExistingIdempotencyKey(rows[0], req, res, method, endpoint);
+                    }
                 }
             } catch {
                 // Continuar si no se pudo leer la fila duplicada
             }
-            return res.status(409).json({
-                error: 'Operación duplicada detectada en procesamiento.',
-                code: 'IDEMPOTENCY_IN_PROGRESS'
-            });
+            if (!reservedInDb) {
+                return res.status(409).json({
+                    error: 'Operación duplicada detectada en procesamiento.',
+                    code: 'IDEMPOTENCY_IN_PROGRESS'
+                });
+            }
         }
         // Si la tabla aún no existe o el entorno de pruebas usa un mock sin INSERT, continuar con SELECT de respaldo
     }
@@ -224,10 +248,10 @@ export const idempotencyMiddleware = async (req, res, next) => {
     if (!reservedInDb) {
         try {
             const [rows] = await pool.query(
-                'SELECT user_id, method, endpoint, status_code, response_body FROM idempotency_keys WHERE idempotency_key = ? LIMIT 1',
+                'SELECT user_id, method, endpoint, status_code, response_body, created_at FROM idempotency_keys WHERE idempotency_key = ? LIMIT 1',
                 [idempKey]
             );
-            if (rows && rows.length > 0) {
+            if (rows && rows.length > 0 && !isStalePendingIdempotencyRow(rows[0])) {
                 return respondExistingIdempotencyKey(rows[0], req, res, method, endpoint);
             }
         } catch {
@@ -256,7 +280,7 @@ export const idempotencyMiddleware = async (req, res, next) => {
             }
         };
         if (typeof res.on === 'function') {
-            res.on('close', releasePendingReservation);
+            // Solo liberar al terminar la respuesta sin res.json() (no en 'close' prematuro de cliente móvil mientras la transacción aún ejecuta)
             res.on('finish', releasePendingReservation);
         }
 
@@ -267,8 +291,10 @@ export const idempotencyMiddleware = async (req, res, next) => {
                 try {
                     if (statusCode >= 200 && statusCode < 300) {
                         await pool.query(
-                            'UPDATE idempotency_keys SET status_code = ?, response_body = ? WHERE idempotency_key = ? AND user_id = ?',
-                            [statusCode, JSON.stringify(body ?? { success: true }), idempKey, req.user.id]
+                            `INSERT INTO idempotency_keys (idempotency_key, user_id, method, endpoint, status_code, response_body)
+                             VALUES (?, ?, ?, ?, ?, ?)
+                             ON DUPLICATE KEY UPDATE status_code = VALUES(status_code), response_body = VALUES(response_body)`,
+                            [idempKey, req.user.id, method, endpoint, statusCode, JSON.stringify(body ?? { success: true })]
                         );
                     } else {
                         await pool.query(

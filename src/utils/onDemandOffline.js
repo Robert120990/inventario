@@ -745,11 +745,12 @@ export const saveOfflineQueue = (queue, userId = undefined) => {
   _memoryQueuesByUser.set(userKey, safeQueue);
   registerKnownUser(resolvedId);
 
+  const activeId = resolveUserId();
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.setItem(storageKey, JSON.stringify(safeQueue));
-      if (resolvedId !== 'default') {
-        // Mantener espejo en clave legacy solo como referencia si es el usuario activo
+      if (resolvedId !== 'default' && !_loggedOut && activeId === resolvedId) {
+        // Mantener espejo en clave legacy únicamente cuando pertenece al usuario activo con sesión abierta
         localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(safeQueue));
       }
       markLocalStorageAlive();
@@ -765,7 +766,6 @@ export const saveOfflineQueue = (queue, userId = undefined) => {
     updatedAt: new Date().toISOString()
   });
 
-  const activeId = resolveUserId();
   if (activeId === resolvedId) {
     notifyQueueChange(safeQueue);
   }
@@ -1338,12 +1338,19 @@ export const syncOfflineQueueWithServer = async ({
           error: errData.error || `Requiere revisión (HTTP ${res.status})`
         });
       } else {
-        // Error 5xx, 408 o 429: conservar como pendiente y detener el lote
+        // Error 5xx, 408 o 429: aplicar backoff exponencial y tope para evitar tormenta de reintentos
+        const nextAttempts = (item.attempts || 0) + 1;
+        const backoffMs = Math.min(60000, 3000 * (2 ** Math.min(nextAttempts - 1, 4)));
+        const exhausted = nextAttempts >= 5;
         remainingQueue.push({
           ...item,
-          status: 'pending',
-          attempts: (item.attempts || 0) + 1,
-          error: `Servidor temporalmente no disponible (HTTP ${res.status})`
+          status: exhausted ? 'conflict' : 'pending',
+          ...(exhausted ? { conflictCode: 'SERVER_ERROR', httpStatus: res.status } : {}),
+          attempts: nextAttempts,
+          nextRetryAt: exhausted ? null : (Date.now() + backoffMs),
+          error: exhausted
+            ? `Se agotaron los reintentos automáticos (HTTP ${res.status}). Reintenta manualmente.`
+            : `Servidor temporalmente no disponible (HTTP ${res.status})`
         });
         remainingQueue.push(...queue.slice(i + 1));
         break;

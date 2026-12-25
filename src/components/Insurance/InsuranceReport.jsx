@@ -375,7 +375,7 @@ const InsuranceReport = () => {
 
       if (res.success) {
         setSaveStatus('saved');
-        setActiveCut(prev => prev ? ({
+        setActiveCut(prev => (prev && String(prev.id) === String(currentCut.id)) ? ({
           ...prev,
           startDate: effectiveStart,
           cutoffDate: effectiveCutoff,
@@ -431,6 +431,13 @@ const InsuranceReport = () => {
   const handleStartDateChange = (newStart) => {
     if (activeCut && isLocked) return;
     setStartDate(newStart);
+    if (cutoffDate && newStart && newStart > cutoffDate) {
+      setCutoffDate(newStart);
+      if (activeCut && !isLocked) {
+        triggerAutoSave(null, newStart, newStart);
+      }
+      return;
+    }
     if (activeCut && !isLocked) {
       triggerAutoSave(null, newStart, null);
     }
@@ -439,6 +446,11 @@ const InsuranceReport = () => {
   const handleCutoffDateChange = async (newCutoff) => {
     if (activeCut && isLocked) return;
     setCutoffDate(newCutoff);
+    let adjustedStart = null;
+    if (startDate && newCutoff && newCutoff < startDate) {
+      setStartDate(newCutoff);
+      adjustedStart = newCutoff;
+    }
     if (activeCut && !isLocked) {
       const shouldRecalculate = await confirmAction({
         title: 'Recalcular existencias a la nueva fecha de corte',
@@ -450,10 +462,10 @@ const InsuranceReport = () => {
       if (shouldRecalculate) {
         const recalculatedRows = computeLiveInsuranceRows(newCutoff, premiumRate);
         setCustomRows(recalculatedRows);
-        triggerAutoSave(recalculatedRows, null, newCutoff);
+        triggerAutoSave(recalculatedRows, adjustedStart, newCutoff);
         toast.success('Corte recalculado con las existencias a la nueva fecha de corte.');
       } else {
-        triggerAutoSave(null, null, newCutoff);
+        triggerAutoSave(null, adjustedStart, newCutoff);
       }
     }
   };
@@ -664,7 +676,7 @@ const InsuranceReport = () => {
   };
 
   // Volver a Modo en Vivo (Cálculo dinámico en tiempo real)
-  const handleBackToLive = () => {
+  const handleBackToLive = (overrideCutsList = null) => {
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
@@ -674,7 +686,7 @@ const InsuranceReport = () => {
     setCustomRows(null);
     setIsLocked(false);
     setSaveStatus(null);
-    applyNextInsurancePeriod(cutsList);
+    applyNextInsurancePeriod(Array.isArray(overrideCutsList) ? overrideCutsList : cutsList);
     toast.success('Has regresado al Modo en Vivo (Tiempo Real).');
   };
 
@@ -740,8 +752,10 @@ const InsuranceReport = () => {
       const res = await deleteInsuranceCut(cut.id);
       if (res.success) {
         toast.success('Corte de seguro eliminado');
-        if (activeCut && activeCut.id === cut.id) {
-          handleBackToLive();
+        const remainingCuts = cutsList.filter((c) => String(c.id) !== String(cut.id));
+        setCutsList(remainingCuts);
+        if (activeCut && String(activeCut.id) === String(cut.id)) {
+          handleBackToLive(remainingCuts);
         }
         loadHistory();
       } else {
@@ -1204,6 +1218,7 @@ const InsuranceReport = () => {
               label="Fecha Inicio (Período)"
               value={startDate}
               onChange={handleStartDateChange}
+              max={cutoffDate}
               disabled={Boolean(activeCut && isLocked)}
             />
           </div>
@@ -1212,6 +1227,7 @@ const InsuranceReport = () => {
               label="Fecha de Corte (Fin)"
               value={cutoffDate}
               onChange={handleCutoffDateChange}
+              min={startDate}
               disabled={Boolean(activeCut && isLocked)}
             />
           </div>
@@ -1390,7 +1406,7 @@ const InsuranceReport = () => {
                       )}
                     </td>
 
-                    {/* Valor por LB */}
+                    {/* Valor por LB / Unidad */}
                     <td style={{ textAlign: 'right' }}>
                       {canEditCell && row.valuationMetric === 'pounds' ? (
                         <input
@@ -1401,6 +1417,18 @@ const InsuranceReport = () => {
                           value={row.poundRate ?? ''}
                           onChange={(e) => handleCellEdit(idx, 'poundRate', e.target.value)}
                         />
+                      ) : canEditCell && row.valuationMetric === 'units' ? (
+                        <input
+                          type="number"
+                          step="0.0001"
+                          className="form-input"
+                          title="Tarifa por unidad ($)"
+                          style={{ width: '85px', padding: '0.2rem 0.4rem', textAlign: 'right', fontSize: '0.85rem' }}
+                          value={row.unitRate ?? ''}
+                          onChange={(e) => handleCellEdit(idx, 'unitRate', e.target.value)}
+                        />
+                      ) : row.valuationMetric === 'units' ? (
+                        row.unitRate == null ? '' : `$${formatPrice(row.unitRate)} /u`
                       ) : (
                         row.poundRate == null ? '' : `$${formatPrice(row.poundRate)}`
                       )}

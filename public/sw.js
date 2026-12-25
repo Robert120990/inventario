@@ -22,11 +22,10 @@ self.addEventListener('install', event => {
 
 self.addEventListener('activate', event => {
   event.waitUntil(
-    caches.keys().then(keys =>
-      Promise.all(keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key)))
-    )
+    caches.keys()
+      .then(keys => Promise.all(keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key))))
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener('message', event => {
@@ -83,7 +82,14 @@ self.addEventListener('fetch', event => {
 
   // version.json: Network-Only (nunca cachear para detectar nuevas versiones de inmediato)
   if (url.pathname === '/version.json') {
-    event.respondWith(fetch(request, { cache: 'no-store' }));
+    event.respondWith(
+      fetch(request, { cache: 'no-store' }).catch(() =>
+        new Response(JSON.stringify({ offline: true }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      )
+    );
     return;
   }
 
@@ -98,7 +104,10 @@ self.addEventListener('fetch', event => {
           }
           return response;
         })
-        .catch(() => caches.match('/changelog.json'))
+        .catch(() => caches.match('/changelog.json').then(cached => cached || new Response('[]', {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' }
+        })))
     );
     return;
   }
@@ -114,7 +123,7 @@ self.addEventListener('fetch', event => {
           }
           return response;
         })
-        .catch(() => caches.match(request).then(cached => cached || caches.match('/index.html')))
+        .catch(() => caches.match(request).then(cached => cached || caches.match('/index.html') || new Response('Sin conexión', { status: 503 })))
     );
     return;
   }
@@ -123,14 +132,20 @@ self.addEventListener('fetch', event => {
   if (url.pathname.endsWith('.js') || url.pathname.endsWith('.mjs') || url.pathname.endsWith('.css')) {
     event.respondWith(
       fetch(request)
-        .then(response => {
+        .then(async response => {
           if (isValidStaticAssetResponse(url.pathname, response)) {
             const clone = response.clone();
             caches.open(CACHE_NAME).then(cache => cache.put(request, clone));
+            return response;
           }
-          return response;
+          const cached = await caches.match(request);
+          if (cached) return cached;
+          return new Response('', { status: 503, statusText: 'Invalid static asset response' });
         })
-        .catch(() => caches.match(request))
+        .catch(async () => {
+          const cached = await caches.match(request);
+          return cached || new Response('', { status: 503, statusText: 'Offline asset unavailable' });
+        })
     );
     return;
   }

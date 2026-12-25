@@ -116,6 +116,7 @@ export const registerBootstrapRoutes = (router) => {
                 versions,
                 notifications,
                 dailyCuts,
+                insuranceCuts,
                 users,
                 roles
             ] = await Promise.all([
@@ -131,9 +132,21 @@ export const registerBootstrapRoutes = (router) => {
                         const [rows] = await pool.query(movQuery, movParams);
                         if (rows.length === 0) return [];
                         const movIds = rows.map(m => m.id);
-                        const [[allItems], [allServices]] = await Promise.all([
-                            pool.query('SELECT * FROM movement_items WHERE movementId IN (?)', [movIds]),
-                            pool.query('SELECT * FROM services WHERE movementId IN (?)', [movIds])
+                        const fetchChunked = async (tbl) => {
+                            if (movIds.length <= 500) {
+                                const [r] = await pool.query(`SELECT * FROM ${tbl} WHERE movementId IN (?)`, [movIds]);
+                                return r;
+                            }
+                            const acc = [];
+                            for (let i = 0; i < movIds.length; i += 500) {
+                                const [r] = await pool.query(`SELECT * FROM ${tbl} WHERE movementId IN (?)`, [movIds.slice(i, i + 500)]);
+                                acc.push(...r);
+                            }
+                            return acc;
+                        };
+                        const [allItems, allServices] = await Promise.all([
+                            fetchChunked('movement_items'),
+                            fetchChunked('services')
                         ]);
                         const itemsMap = allItems.reduce((acc, item) => {
                             if (!acc[item.movementId]) acc[item.movementId] = [];
@@ -177,7 +190,7 @@ export const registerBootstrapRoutes = (router) => {
                     };
                 })(),
                 pool.query(
-                    "SELECT id, version, description, changes, author, DATE_FORMAT(created_at, '%Y-%m-%d') as date, DATE_FORMAT(created_at, '%H:%i') as time FROM versions ORDER BY id DESC"
+                    "SELECT id, version, description, changes, author, DATE_FORMAT(created_at, '%Y-%m-%d') as date, DATE_FORMAT(created_at, '%H:%i') as time FROM versions ORDER BY created_at DESC, id DESC"
                 ).then(([rows]) => rows.map(v => {
                     const parsedChanges = v.changes ? safeJsonParse(v.changes, [v.changes]) : [];
                     return { ...v, changes: Array.isArray(parsedChanges) ? parsedChanges : [parsedChanges] };
@@ -193,6 +206,31 @@ export const registerBootstrapRoutes = (router) => {
                     ? pool.query('SELECT * FROM daily_cuts ORDER BY endDate DESC, startDate DESC, created_at DESC').then(([rows]) =>
                         rows.map((r, idx) => formatDailyCutRow(r, idx, idx >= 3))
                     )
+                    : Promise.resolve([]),
+                canView('insurance')
+                    ? pool.query('SELECT * FROM insurance_cuts ORDER BY cutoffDate DESC, created_at DESC').then(([rows]) =>
+                        rows.map((r) => {
+                            const totals = safeJsonParse(r.totalsData, {}) || {};
+                            const rowsData = safeJsonParse(r.rowsData, []) || [];
+                            const { dte_payload: _omitDtePayload, ...insBase } = r;
+                            return {
+                                ...insBase,
+                                startDate: formatSqlDateOnly(r.startDate),
+                                cutoffDate: formatSqlDateOnly(r.cutoffDate) || '',
+                                premiumRate: (r.premiumRate !== null && r.premiumRate !== undefined) ? Number(r.premiumRate) : 0.10,
+                                isLocked: Boolean(r.isLocked),
+                                rowsData,
+                                totals,
+                                totalsData: totals,
+                                sipeSaleId: r.sipe_sale_id ?? null,
+                                dteCodigoGeneracion: r.dte_codigo_generacion ?? null,
+                                dteNumeroControl: r.dte_numero_control ?? null,
+                                dteSelloRecepcion: r.dte_sello_recepcion ?? null,
+                                dteStatus: r.dte_status || 'UNBILLED',
+                                dteEmittedAt: r.dte_emitted_at ?? null
+                            };
+                        })
+                    ).catch(() => [])
                     : Promise.resolve([]),
                 canView('security-users')
                     ? pool.query(`
@@ -242,6 +280,7 @@ export const registerBootstrapRoutes = (router) => {
                 versions,
                 notifications,
                 dailyCuts,
+                insuranceCuts,
                 users,
                 roles
             });
@@ -327,9 +366,21 @@ export const registerBootstrapRoutes = (router) => {
                         );
                         if (rows.length === 0) return [];
                         const movIds = rows.map(m => m.id);
-                        const [[allItems], [allServices]] = await Promise.all([
-                            pool.query('SELECT * FROM movement_items WHERE movementId IN (?)', [movIds]),
-                            pool.query('SELECT * FROM services WHERE movementId IN (?)', [movIds])
+                        const fetchChunked = async (tbl) => {
+                            if (movIds.length <= 500) {
+                                const [r] = await pool.query(`SELECT * FROM ${tbl} WHERE movementId IN (?)`, [movIds]);
+                                return r;
+                            }
+                            const acc = [];
+                            for (let i = 0; i < movIds.length; i += 500) {
+                                const [r] = await pool.query(`SELECT * FROM ${tbl} WHERE movementId IN (?)`, [movIds.slice(i, i + 500)]);
+                                acc.push(...r);
+                            }
+                            return acc;
+                        };
+                        const [allItems, allServices] = await Promise.all([
+                            fetchChunked('movement_items'),
+                            fetchChunked('services')
                         ]);
                         const itemsMap = allItems.reduce((acc, item) => {
                             if (!acc[item.movementId]) acc[item.movementId] = [];
@@ -367,10 +418,11 @@ export const registerBootstrapRoutes = (router) => {
                             ...r,
                             startDate: cleanStart,
                             cutoffDate: cleanCutoff,
-                            premiumRate: Number(r.premiumRate || 0.10),
+                            premiumRate: (r.premiumRate !== null && r.premiumRate !== undefined) ? Number(r.premiumRate) : 0.10,
                             isLocked: Boolean(r.isLocked),
                             rowsData,
                             totals,
+                            totalsData: totals,
                             sipeSaleId: r.sipe_sale_id ?? null,
                             dteCodigoGeneracion: r.dte_codigo_generacion ?? null,
                             dteNumeroControl: r.dte_numero_control ?? null,

@@ -23,6 +23,7 @@ const EmailRecipientsInput = ({
   const [showSuggestions, setShowSuggestions] = useState(false);
   const containerRef = useRef(null);
   const inputRef = useRef(null);
+  const internalEditRef = useRef(false);
 
   const recipients = useMemo(() => splitRecipientTokens(value).validEmails, [value]);
 
@@ -31,8 +32,12 @@ const EmailRecipientsInput = ({
     onPendingChange?.(nextVal);
   };
 
-  // Limpiar borrador cuando el modal se reinicia y vacía value
+  // Limpiar borrador únicamente cuando el modal se reinicia externamente (no al quitar el último chip mientras se escribe)
   useEffect(() => {
+    if (internalEditRef.current) {
+      internalEditRef.current = false;
+      return;
+    }
     if (!value) {
       setDraft('');
       onPendingChange?.('');
@@ -50,6 +55,7 @@ const EmailRecipientsInput = ({
   }, []);
 
   const emitList = (nextEmails) => {
+    internalEditRef.current = true;
     onChange?.(nextEmails.join(', '));
   };
 

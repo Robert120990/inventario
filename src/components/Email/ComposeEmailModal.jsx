@@ -101,6 +101,7 @@ const ComposeEmailModal = ({
   const editorApiRef = useRef(null);
   const lastInitKeyRef = useRef(null);
   const fetchedSourcesRef = useRef({ movements: false, daily_cuts: false, insurance_cuts: false });
+  const defaultTemplateRef = useRef({ to: '', cc: '', bcc: '', bodyHtml: '' });
   const draftOwnerId = currentUser?.id || 'anon';
   const [restoredDraftAt, setRestoredDraftAt] = useState(null);
 
@@ -276,6 +277,13 @@ const ComposeEmailModal = ({
 
       nextInitialHtml = `<p><br></p>${sigHtml}${quoteBlock}`;
     } else {
+      const defaultTemplateHtml = sigHtml ? `<p><br></p>${sigHtml}` : '';
+      defaultTemplateRef.current = {
+        to: emailConfig?.default_to || '',
+        cc: emailConfig?.default_cc || '',
+        bcc: emailConfig?.default_bcc || '',
+        bodyHtml: defaultTemplateHtml
+      };
       const savedDraft = loadEmailDraft(draftOwnerId);
       if (savedDraft) {
         const restoredSubj = savedDraft.subject || '';
@@ -284,7 +292,7 @@ const ComposeEmailModal = ({
         setBcc(savedDraft.bcc || emailConfig?.default_bcc || '');
         setSubject(restoredSubj);
         setSubjectIsAuto(!restoredSubj.trim() || AUTO_SUBJECT_PATTERN.test(restoredSubj.trim()));
-        nextInitialHtml = savedDraft.bodyHtml || (sigHtml ? `<p><br></p>${sigHtml}` : '');
+        nextInitialHtml = savedDraft.bodyHtml || defaultTemplateHtml;
         setRestoredDraftAt(savedDraft.updatedAt || new Date().toISOString());
       } else {
         setTo(emailConfig?.default_to || '');
@@ -292,7 +300,7 @@ const ComposeEmailModal = ({
         setBcc(emailConfig?.default_bcc || '');
         setSubject('');
         setSubjectIsAuto(true);
-        nextInitialHtml = sigHtml ? `<p><br></p>${sigHtml}` : '';
+        nextInitialHtml = defaultTemplateHtml;
       }
     }
     setInitialHtml(nextInitialHtml);
@@ -301,14 +309,30 @@ const ComposeEmailModal = ({
     setAttachments(nextAttachments);
   }, [isOpen, replyTo, replyAll, forwardFrom, initialAttachments, maxFiles, signature, emailConfig, draftOwnerId]);
 
-  // Autoguardado local de borradores para correos nuevos (sin interferir con respuestas/reenvíos)
+  // Autoguardado local de borradores para correos nuevos (solo si hay cambios reales respecto a la plantilla/firma inicial)
   useEffect(() => {
     if (!isOpen || replyTo || forwardFrom || sending) return undefined;
     const timer = setTimeout(() => {
+      const effTo = mergeRecipientEmail(to, pendingTo) || to;
+      const effCc = mergeRecipientEmail(cc, pendingCc) || cc;
+      const effBcc = mergeRecipientEmail(bcc, pendingBcc) || bcc;
+      const base = defaultTemplateRef.current;
+      const normalizePlain = (h) => htmlToPlainText(String(h || '')).replace(/\s+/g, ' ').trim();
+      const hasUserEdits = Boolean(
+        subject.trim() ||
+        effTo.trim() !== String(base.to || '').trim() ||
+        effCc.trim() !== String(base.cc || '').trim() ||
+        effBcc.trim() !== String(base.bcc || '').trim() ||
+        normalizePlain(bodyHtml) !== normalizePlain(base.bodyHtml)
+      );
+      if (!hasUserEdits) {
+        clearEmailDraft(draftOwnerId);
+        return;
+      }
       saveEmailDraft(draftOwnerId, {
-        to: mergeRecipientEmail(to, pendingTo) || to,
-        cc: mergeRecipientEmail(cc, pendingCc) || cc,
-        bcc: mergeRecipientEmail(bcc, pendingBcc) || bcc,
+        to: effTo,
+        cc: effCc,
+        bcc: effBcc,
         subject,
         bodyHtml
       });
@@ -709,7 +733,9 @@ const ComposeEmailModal = ({
     const accepted = [];
     for (const file of incoming) {
       const check = validateClientFile(file, [...currentSnapshot, ...accepted], {
-        reservedBytes: inlineImageBytes
+        reservedBytes: inlineImageBytes,
+        maxFiles,
+        maxTotalBytes
       });
       if (!check.valid) {
         toast.error(check.error);
@@ -733,7 +759,7 @@ const ComposeEmailModal = ({
     } catch (err) {
       toast.error(err.message);
     }
-  }, [attachments, inlineImageBytes, replyTo, forwardFrom, applyAutoSubjectIfAllowed]);
+  }, [attachments, inlineImageBytes, maxFiles, maxTotalBytes, replyTo, forwardFrom, applyAutoSubjectIfAllowed]);
 
   if (!isOpen) return null;
 
@@ -887,15 +913,16 @@ const ComposeEmailModal = ({
                   type="button"
                   className="btn btn-outline"
                   onClick={() => {
+                    const base = defaultTemplateRef.current;
                     clearEmailDraft(draftOwnerId);
                     setRestoredDraftAt(null);
-                    setTo(emailConfig?.default_to || '');
-                    setCc(emailConfig?.default_cc || '');
-                    setBcc(emailConfig?.default_bcc || '');
+                    setTo(base.to || '');
+                    setCc(base.cc || '');
+                    setBcc(base.bcc || '');
                     setSubject('');
                     setSubjectIsAuto(true);
-                    setInitialHtml('');
-                    setBodyHtml('');
+                    setInitialHtml(base.bodyHtml || '');
+                    setBodyHtml(base.bodyHtml || '');
                     setEditorResetKey((k) => k + 1);
                     toast.success('Borrador descartado.');
                   }}
@@ -1232,14 +1259,18 @@ const ComposeEmailModal = ({
                             )}
                           </select>
                         </div>
-                        {selectedDailyCutObj && (
-                          <div style={{ fontSize: '0.74rem', color: 'var(--color-text-light)', backgroundColor: 'var(--color-surface)', padding: '0.42rem 0.65rem', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-border-subtle)' }}>
-                            <strong>Seleccionado:</strong> {selectedDailyCutObj.title || 'Corte Diario'} · Período {formatDate(selectedDailyCutObj.startDate)} al {formatDate(selectedDailyCutObj.endDate)}
-                            {(selectedDailyCutObj.totals?.grandTotal ?? selectedDailyCutObj.totalsData?.grandTotal) !== undefined
-                              ? ` · Total $${formatCurrency(selectedDailyCutObj.totals?.grandTotal ?? selectedDailyCutObj.totalsData?.grandTotal)}`
-                              : ''}
-                          </div>
-                        )}
+                        {selectedDailyCutObj && (() => {
+                          const cutTotal = selectedDailyCutObj.totals?.totalGeneral
+                            ?? selectedDailyCutObj.totals?.grandTotal
+                            ?? selectedDailyCutObj.totalsData?.totalGeneral
+                            ?? selectedDailyCutObj.totalsData?.grandTotal;
+                          return (
+                            <div style={{ fontSize: '0.74rem', color: 'var(--color-text-light)', backgroundColor: 'var(--color-surface)', padding: '0.42rem 0.65rem', borderRadius: 'var(--radius-sm)', border: '1px solid var(--color-border-subtle)' }}>
+                              <strong>Seleccionado:</strong> {selectedDailyCutObj.title || 'Corte'} · Período {formatDate(selectedDailyCutObj.startDate)} al {formatDate(selectedDailyCutObj.endDate)}
+                              {cutTotal !== undefined && cutTotal !== null ? ` · Total $${formatCurrency(cutTotal)}` : ''}
+                            </div>
+                          );
+                        })()}
                         <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.76rem', cursor: 'pointer' }}>
                           <input
                             type="checkbox"

@@ -160,21 +160,22 @@ export const buildDailyCutEmailTables = (cut = {}, { includeDetail = true, contr
   const savedTotals = cut?.totals || cut?.totalsData || {};
   const totalServicios = servicesData.length > 0
     ? servicesData.reduce((acc, s) => acc + (Number(s?.value) || 0), 0)
-    : Number(savedTotals.totalServicios ?? savedTotals.servicesTotal ?? 0);
+    : Number(savedTotals.totalServicios ?? savedTotals.serviciosMonto ?? savedTotals.servicesTotal ?? 0);
   const totalServiciosQty = servicesData.reduce((acc, s) => acc + (Number(s?.quantity ?? 1) || 0), 0);
 
   const computedAlmacenaje = congTotals.totalMonto + prepTotals.totalMonto;
   const reportTotalAlmacenaje = (congeladosRows.length > 0 || preparadosRows.length > 0)
     ? computedAlmacenaje
-    : Number(savedTotals.totalAlmacenaje ?? savedTotals.storageTotal ?? 0);
+    : Number(savedTotals.totalAlmacenaje ?? savedTotals.almacenajeMonto ?? savedTotals.storageTotal ?? 0);
   const reportSubtotal = (congeladosRows.length > 0 || preparadosRows.length > 0 || servicesData.length > 0)
     ? (reportTotalAlmacenaje + totalServicios)
     : Number(savedTotals.subtotal ?? (reportTotalAlmacenaje + totalServicios));
+  const savedGrandTotal = savedTotals.totalGeneral ?? savedTotals.grandTotal;
   const reportIva = savedTotals.iva !== undefined && congeladosRows.length === 0 && preparadosRows.length === 0
     ? Number(savedTotals.iva)
     : Number((reportSubtotal * ivaRate).toFixed(2));
-  const reportGrandTotal = savedTotals.grandTotal !== undefined && congeladosRows.length === 0 && preparadosRows.length === 0
-    ? Number(savedTotals.grandTotal)
+  const reportGrandTotal = savedGrandTotal !== undefined && congeladosRows.length === 0 && preparadosRows.length === 0
+    ? Number(savedGrandTotal)
     : Number((reportSubtotal + reportIva).toFixed(2));
 
   const subject = formatCutEmailSubject({ ...cut, startDate, endDate });

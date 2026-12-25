@@ -8,6 +8,7 @@ import { DatePicker, getLocalDateStr } from '../Common/DatePicker';
 const MovementForm = ({ onCancel, initialData }) => {
   const { products, addMovement, updateMovement, documentTypes, currentUser } = useInventory();
   const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const isEditing = Boolean(initialData?.id);
   const fromEmailSubject = initialData?._fromEmailSubject || '';
   
@@ -54,7 +55,15 @@ const MovementForm = ({ onCancel, initialData }) => {
 
   const handleChange = (e) => {
     const { name, value } = e.target;
-    setFormData(prev => ({ ...prev, [name]: value }));
+    setFormData(prev => {
+      if (name === 'type' && value === 'out') {
+        const cleanedServices = (prev.services || []).filter(
+          (s) => !String(s.description || '').toLowerCase().includes('temperatura')
+        );
+        return { ...prev, [name]: value, services: cleanedServices };
+      }
+      return { ...prev, [name]: value };
+    });
     if (error) setError('');
   };
 
@@ -190,9 +199,11 @@ const MovementForm = ({ onCancel, initialData }) => {
         if (i !== index) return service;
         const updated = { ...service, [field]: value };
         if (field === 'quantity' || field === 'unitPrice') {
-          const q = Number(field === 'quantity' ? value : updated.quantity || 1);
-          const p = Number(field === 'unitPrice' ? value : updated.unitPrice || 0);
-          updated.value = Number((q * p).toFixed(2));
+          const rawQ = field === 'quantity' ? value : updated.quantity;
+          const rawP = field === 'unitPrice' ? value : updated.unitPrice;
+          const q = rawQ === '' || rawQ === null || rawQ === undefined ? 0 : Number(rawQ);
+          const p = rawP === '' || rawP === null || rawP === undefined ? 0 : Number(rawP);
+          updated.value = Number(((Number.isFinite(q) ? q : 0) * (Number.isFinite(p) ? p : 0)).toFixed(2));
         }
         return updated;
       })
@@ -201,6 +212,7 @@ const MovementForm = ({ onCancel, initialData }) => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (isSubmitting) return;
     
     // Validations
     const invalidItem = formData.items.find(it => !it.productId || !it.qtyUnits || Number(it.qtyUnits) <= 0);
@@ -220,35 +232,45 @@ const MovementForm = ({ onCancel, initialData }) => {
         qtyPounds: Number(it.qtyPounds || 0),
         qtyBaskets: Number(it.qtyBaskets || 0)
       })),
-      services: formData.services.map(s => ({
-        description: s.description,
-        quantity: Number(s.quantity || 1),
-        unitPrice: Number(s.unitPrice || s.value || 0),
-        value: Number(s.value || 0)
-      }))
+      services: formData.services.map(s => {
+        const parsedQty = s.quantity === '' || s.quantity === null || s.quantity === undefined ? 0 : Number(s.quantity);
+        const parsedVal = Number(s.value || 0);
+        const parsedUnit = s.unitPrice === '' || s.unitPrice === null || s.unitPrice === undefined ? parsedVal : Number(s.unitPrice);
+        return {
+          description: s.description,
+          quantity: Number.isFinite(parsedQty) ? parsedQty : 0,
+          unitPrice: Number.isFinite(parsedUnit) ? parsedUnit : 0,
+          value: Number.isFinite(parsedVal) ? parsedVal : 0
+        };
+      })
     };
 
-    if (isEditing) {
-      const res = await updateMovement(initialData.id, movementToSave);
-      if (!res?.success) {
-        const msg = res?.message || 'Error al actualizar el movimiento.';
-        setError(msg);
-        toast.error(msg);
-        return;
+    setIsSubmitting(true);
+    try {
+      if (isEditing) {
+        const res = await updateMovement(initialData.id, movementToSave);
+        if (!res?.success) {
+          const msg = res?.message || 'Error al actualizar el movimiento.';
+          setError(msg);
+          toast.error(msg);
+          return;
+        }
+        toast.success('Movimiento actualizado');
+      } else {
+        const res = await addMovement(movementToSave);
+        if (!res?.success) {
+          const msg = res?.message || 'Error al registrar el movimiento.';
+          setError(msg);
+          toast.error(msg);
+          return;
+        }
+        toast.success('Movimiento registrado exitosamente');
       }
-      toast.success('Movimiento actualizado');
-    } else {
-      const res = await addMovement(movementToSave);
-      if (!res?.success) {
-        const msg = res?.message || 'Error al registrar el movimiento.';
-        setError(msg);
-        toast.error(msg);
-        return;
-      }
-      toast.success('Movimiento registrado exitosamente');
+
+      onCancel();
+    } finally {
+      setIsSubmitting(false);
     }
-    
-    onCancel();
   };
 
   // Close dropdowns when clicking outside
@@ -384,9 +406,10 @@ const MovementForm = ({ onCancel, initialData }) => {
           </div>
 
           {formData.items.map((item, index) => {
+            const q = String(item.searchQuery || '').toLowerCase();
             const filteredProducts = products.filter(p => 
-              p.sku.toLowerCase().includes(item.searchQuery.toLowerCase()) || 
-              p.description.toLowerCase().includes(item.searchQuery.toLowerCase())
+              String(p?.sku || '').toLowerCase().includes(q) || 
+              String(p?.description || '').toLowerCase().includes(q)
             );
 
             return (
@@ -602,8 +625,8 @@ const MovementForm = ({ onCancel, initialData }) => {
         </div>
 
         <div style={{ marginTop: '2rem', paddingTop: '1.5rem', borderTop: '1px solid var(--color-border)', display: 'flex', justifyContent: 'flex-end', gap: '1rem' }}>
-          <button type="button" className="btn btn-outline" onClick={onCancel}>Cancelar</button>
-          <button type="submit" className="btn btn-primary"><Save size={18} /> Guardar Movimiento</button>
+          <button type="button" className="btn btn-outline" onClick={onCancel} disabled={isSubmitting}>Cancelar</button>
+          <button type="submit" className="btn btn-primary" disabled={isSubmitting}><Save size={18} /> {isSubmitting ? 'Guardando...' : 'Guardar Movimiento'}</button>
         </div>
       </form>
     </div>

@@ -319,10 +319,10 @@ export default function SipeBillingModal({
     emitIdempKeyRef.current = null;
   }, [isOpen, cutId, cutType]);
 
-  // Reiniciar clave de idempotencia si cambian parámetros fiscales de emisión
+  // Reiniciar clave de idempotencia si cambian parámetros fiscales o de observaciones de emisión
   useEffect(() => {
     emitIdempKeyRef.current = null;
-  }, [condicionOperacion, diasCredito, detailMode, emissionMode]);
+  }, [condicionOperacion, diasCredito, detailMode, emissionMode, observaciones]);
 
   // Inicializar observaciones por defecto al abrir un corte
   useEffect(() => {
@@ -400,15 +400,20 @@ export default function SipeBillingModal({
       });
       if (reqSeq !== previewSeqRef.current) return;
       if (res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => null);
         if (reqSeq !== previewSeqRef.current) return;
         setServerPreview(data);
-        if (data.contractStatus) {
+        if (data?.contractStatus) {
           setContractStatus(prev => prev || data.contractStatus);
         }
+      } else {
+        setServerPreview(null);
       }
     } catch {
-      // Se utiliza la vista previa determinista local si el endpoint aún no responde
+      // Limpiar vista previa obsoleta y usar la vista previa determinista local
+      if (reqSeq === previewSeqRef.current) {
+        setServerPreview(null);
+      }
     } finally {
       if (reqSeq === previewSeqRef.current) {
         setLoadingPreview(false);
@@ -423,10 +428,10 @@ export default function SipeBillingModal({
   }, [isOpen, cutId, handleVerifyContract]);
 
   useEffect(() => {
-    if (isOpen && cutId) {
+    if (isOpen && cutId && !existingDteInfo) {
       fetchPreview();
     }
-  }, [isOpen, cutId, fetchPreview]);
+  }, [isOpen, cutId, existingDteInfo, fetchPreview]);
 
   // Cerrar con tecla Escape
   useEffect(() => {
@@ -543,10 +548,26 @@ export default function SipeBillingModal({
   const driftDetails = Array.isArray(contractStatus?.driftDetails) ? contractStatus.driftDetails : [];
   const contingencyOpen = Boolean(contractStatus?.contingencyOpen);
 
-  const handleCopyText = (text, label) => {
+  const handleCopyText = async (text, label) => {
     if (!text) return;
-    navigator.clipboard.writeText(String(text));
-    toast.success(`${label} copiado al portapapeles`);
+    const str = String(text);
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(str);
+      } else if (typeof document !== 'undefined') {
+        const ta = document.createElement('textarea');
+        ta.value = str;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      toast.success(`${label} copiado al portapapeles`);
+    } catch {
+      toast.error(`No se pudo copiar ${label} al portapapeles.`);
+    }
   };
 
   const handleDownloadJson = () => {
@@ -617,9 +638,15 @@ export default function SipeBillingModal({
         })
       });
 
-      const data = await res.json();
+      const rawText = await res.text();
+      let data = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        throw new Error(`El servidor respondió con un formato inesperado (HTTP ${res.status}).`);
+      }
       if (!res.ok || data.error) {
-        throw new Error(data.error || data.message || 'Error al emitir el DTE en SIPE');
+        throw new Error(data.error || data.message || `Error al emitir el DTE en SIPE (HTTP ${res.status})`);
       }
 
       const resultObj = data.result || data;

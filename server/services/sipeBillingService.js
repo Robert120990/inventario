@@ -14,20 +14,19 @@ const __dirname = path.dirname(__filename);
 // Ensure .env from inventario root is loaded when imported from CLI scripts
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
-const round2 = (num) => {
-    if (num === null || num === undefined || Number.isNaN(Number(num))) return 0;
-    return Number(Math.round(Number(num) + 'e+2') + 'e-2');
+const safeRound = (num, decimals) => {
+    const n = Number(num);
+    if (num === null || num === undefined || !Number.isFinite(n)) return 0;
+    const factor = 10 ** decimals;
+    const rounded = Math.round((n + (Math.sign(n) * Number.EPSILON)) * factor) / factor;
+    return Object.is(rounded, -0) ? 0 : rounded;
 };
 
-const round4 = (num) => {
-    if (num === null || num === undefined || Number.isNaN(Number(num))) return 0;
-    return Number(Math.round(Number(num) + 'e+4') + 'e-4');
-};
+const round2 = (num) => safeRound(num, 2);
 
-const round6 = (num) => {
-    if (num === null || num === undefined || Number.isNaN(Number(num))) return 0;
-    return Number(Math.round(Number(num) + 'e+6') + 'e-6');
-};
+const round4 = (num) => safeRound(num, 4);
+
+const round6 = (num) => safeRound(num, 6);
 
 /**
  * Convierte un monto numérico a letras según formato oficial DTE El Salvador.
@@ -188,8 +187,10 @@ export function shouldReuseMainPool(env = process.env) {
     const sameOrUnsetHost = !env.SIPE_DB_HOST || env.SIPE_DB_HOST === env.DB_HOST;
     const sameDbName = (env.SIPE_DB_NAME || env.DB_NAME) === env.DB_NAME;
     const sameDbUser = (env.SIPE_DB_USER || env.DB_USER) === env.DB_USER;
+    const mainPass = env.DB_PASS ?? env.DB_PASSWORD ?? '';
+    const sameDbPass = env.SIPE_DB_PASS === undefined || env.SIPE_DB_PASS === mainPass;
     const samePort = String(env.SIPE_DB_PORT || env.DB_PORT || 3306) === String(env.DB_PORT || 3306);
-    return Boolean(sameOrUnsetHost && sameDbName && sameDbUser && samePort);
+    return Boolean(sameOrUnsetHost && sameDbName && sameDbUser && sameDbPass && samePort);
 }
 
 export function getSipeDbPool() {
@@ -213,6 +214,7 @@ export function getSipeDbPool() {
             password: process.env.SIPE_DB_PASS || process.env.DB_PASS || process.env.DB_PASSWORD || '',
             database: process.env.SIPE_DB_NAME || 'db_sistema_saas',
             port: Number(process.env.SIPE_DB_PORT || process.env.DB_PORT || 3306),
+            dateStrings: ['DATE'],
             timezone: 'Z',
             waitForConnections: true,
             connectionLimit,
@@ -766,7 +768,10 @@ export function buildCutDtePayload({ cutType = 'daily_cut', cutData = {}, option
     const detailMode = options.detailMode || 'consolidated'; // 'consolidated' | 'unitary'
     const servicesMode = options.servicesMode || 'grouped'; // 'grouped' | 'itemized' | 'single'
     const condicionOperacion = Number(options.condicionOperacion || 2); // 2 = Crédito (15 días por defecto), 1 = Contado
-    const diasCredito = Number(options.diasCredito || 15);
+    const rawDiasCredito = options.diasCredito !== undefined && options.diasCredito !== null && options.diasCredito !== ''
+        ? Number(options.diasCredito)
+        : 15;
+    const diasCredito = Number.isFinite(rawDiasCredito) && rawDiasCredito >= 0 ? Math.trunc(rawDiasCredito) : 15;
     const branchId = Number(options.branchId || 1);
 
     const rawIvaRate = Number(options.ivaRate ?? EXPECTED_SIPE_CONTRACT.schema.serviceDefaults.ivaRate ?? 0.13);
@@ -1190,6 +1195,7 @@ export function buildCutDtePayload({ cutType = 'daily_cut', cutData = {}, option
 
     if (!validation.valid && options.throwOnInvalid !== false) {
         const err = new Error(`Payload DTE 03 no cumple el contrato SIPE: ${validation.errors.join('; ')}`);
+        err.statusCode = 400;
         err.validationErrors = validation.errors;
         throw err;
     }
@@ -1318,7 +1324,7 @@ export async function emitCutToSipe({ cutId, cutType = 'daily_cut', options = {}
 
         if (cleanBaseUrl) {
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 4500);
+            const timer = setTimeout(() => controller.abort(), 12000);
             let httpRes;
             try {
                 httpRes = await fetch(`${cleanBaseUrl}/api/integration/coldroom-billing`, {
@@ -1339,17 +1345,20 @@ export async function emitCutToSipe({ cutId, cutType = 'daily_cut', options = {}
                 });
             } catch (fetchErr) {
                 if (fetchErr?.name === 'AbortError') {
+                    // No revertir EMITTING: SIPE pudo haber recibido y procesado el DTE
+                    sipeWriteConfirmed = true;
                     const timeoutErr = new Error(
-                        'Tiempo de espera agotado esperando confirmación de SIPE. No se aplicó fallback automático para evitar doble emisión; verifique en SIPE antes de reintentar.'
+                        'Tiempo de espera agotado esperando confirmación de SIPE. El corte queda protegido en estado EMITTING para evitar doble emisión fiscal; verifique en SIPE antes de reintentar.'
                     );
                     timeoutErr.statusCode = 504;
                     throw timeoutErr;
                 }
                 const errCode = fetchErr?.cause?.code || fetchErr?.code || '';
                 const isPreConnectRefusal = errCode === 'ECONNREFUSED' || errCode === 'ENOTFOUND' || errCode === 'EHOSTUNREACH';
-                const canFallbackToSharedDb = !process.env.SIPE_API_URL || isPreConnectRefusal || !isLiveTransmitRequested;
+                const canFallbackToSharedDb = !process.env.SIPE_API_URL || isPreConnectRefusal;
                 if (!canFallbackToSharedDb) {
-                    const netErr = new Error('No fue posible comunicarse con la API de SIPE para emitir el DTE.');
+                    sipeWriteConfirmed = true;
+                    const netErr = new Error('Se interrumpió la comunicación con SIPE tras enviar la solicitud. Verifique en SIPE antes de reintentar.');
                     netErr.statusCode = 502;
                     throw netErr;
                 }

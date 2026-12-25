@@ -102,6 +102,7 @@ export const registerCutRoutes = (router) => {
                 preparadosData: preparadosParsed,
                 servicesData: servicesParsed,
                 closingStock,
+                totals: totalsParsed,
                 totalsData: totalsParsed,
                 sipeSaleId: cut.sipe_sale_id ?? null,
                 dteCodigoGeneracion: cut.dte_codigo_generacion ?? null,
@@ -328,7 +329,19 @@ export const registerCutRoutes = (router) => {
                 });
             }
 
-            await pool.query('UPDATE daily_cuts SET isLocked = ? WHERE id = ?', [newLockState, req.params.id]);
+            const [updRes] = newLockState === 0
+                ? await pool.query(
+                    `UPDATE daily_cuts SET isLocked = 0
+                     WHERE id = ? AND (dte_status IS NULL OR UPPER(dte_status) NOT IN ('EMITTED', 'ACCEPTED', 'PRE_FACTURA', 'EMITTING', 'CONTINGENCY'))`,
+                    [req.params.id]
+                )
+                : await pool.query('UPDATE daily_cuts SET isLocked = 1 WHERE id = ?', [req.params.id]);
+
+            if (updRes && Number(updRes.affectedRows) === 0) {
+                return res.status(409).json({
+                    error: `No se puede desbloquear el corte diario '${current.title}' porque ya cuenta con facturación SIPE activa.`
+                });
+            }
 
             await logSystemEvent({
                 userId: actorId,
@@ -371,7 +384,14 @@ export const registerCutRoutes = (router) => {
                 return res.status(409).json({ error: 'No se puede eliminar un corte diario bloqueado. Debe desbloquearse primero.' });
             }
 
-            await pool.query('DELETE FROM daily_cuts WHERE id = ?', [req.params.id]);
+            const [delRes] = await pool.query(
+                `DELETE FROM daily_cuts
+                 WHERE id = ? AND isLocked = 0 AND (dte_status IS NULL OR UPPER(dte_status) NOT IN ('EMITTED', 'ACCEPTED', 'PRE_FACTURA', 'EMITTING', 'CONTINGENCY'))`,
+                [req.params.id]
+            );
+            if (delRes && Number(delRes.affectedRows) === 0) {
+                return res.status(409).json({ error: 'El corte diario cambió de estado (bloqueado o facturado) y no puede eliminarse.' });
+            }
             await recordSyncTombstone('dailyCuts', req.params.id, actor);
 
             await logSystemEvent({
@@ -411,10 +431,11 @@ export const registerCutRoutes = (router) => {
                     ...r,
                     startDate: cleanStart,
                     cutoffDate: cleanCutoff,
-                    premiumRate: Number(r.premiumRate || 0.10),
+                    premiumRate: (r.premiumRate !== null && r.premiumRate !== undefined) ? Number(r.premiumRate) : 0.10,
                     isLocked: Boolean(r.isLocked),
                     rowsData,
                     totals,
+                    totalsData: totals,
                     sipeSaleId: r.sipe_sale_id ?? null,
                     dteCodigoGeneracion: r.dte_codigo_generacion ?? null,
                     dteNumeroControl: r.dte_numero_control ?? null,
@@ -441,15 +462,17 @@ export const registerCutRoutes = (router) => {
             const cleanStart = formatSqlDateOnly(cut.startDate);
             const cleanCutoff = formatSqlDateOnly(cut.cutoffDate) || '';
             const dtePayload = cut.dte_payload ? safeJsonParse(cut.dte_payload, null) : null;
+            const parsedTotals = safeJsonParse(cut.totalsData, {}) || {};
 
             res.json({
                 ...cut,
                 startDate: cleanStart,
                 cutoffDate: cleanCutoff,
-                premiumRate: Number(cut.premiumRate || 0.10),
+                premiumRate: (cut.premiumRate !== null && cut.premiumRate !== undefined) ? Number(cut.premiumRate) : 0.10,
                 isLocked: Boolean(cut.isLocked),
                 rowsData: safeJsonParse(cut.rowsData, []) || [],
-                totalsData: safeJsonParse(cut.totalsData, {}) || {},
+                totals: parsedTotals,
+                totalsData: parsedTotals,
                 sipeSaleId: cut.sipe_sale_id ?? null,
                 dteCodigoGeneracion: cut.dte_codigo_generacion ?? null,
                 dteNumeroControl: cut.dte_numero_control ?? null,
@@ -676,7 +699,19 @@ export const registerCutRoutes = (router) => {
                 });
             }
 
-            await pool.query('UPDATE insurance_cuts SET isLocked = ? WHERE id = ?', [newLockState, req.params.id]);
+            const [updInsRes] = newLockState === 0
+                ? await pool.query(
+                    `UPDATE insurance_cuts SET isLocked = 0
+                     WHERE id = ? AND (dte_status IS NULL OR UPPER(dte_status) NOT IN ('EMITTED', 'ACCEPTED', 'PRE_FACTURA', 'EMITTING', 'CONTINGENCY'))`,
+                    [req.params.id]
+                )
+                : await pool.query('UPDATE insurance_cuts SET isLocked = 1 WHERE id = ?', [req.params.id]);
+
+            if (updInsRes && Number(updInsRes.affectedRows) === 0) {
+                return res.status(409).json({
+                    error: `No se puede desbloquear el corte de seguro '${current.title}' porque ya cuenta con facturación SIPE activa.`
+                });
+            }
 
             await logSystemEvent({
                 userId: actorId,
@@ -719,7 +754,14 @@ export const registerCutRoutes = (router) => {
                 return res.status(409).json({ error: 'No se puede eliminar un corte de seguro bloqueado. Debe desbloquearse primero.' });
             }
 
-            await pool.query('DELETE FROM insurance_cuts WHERE id = ?', [req.params.id]);
+            const [delInsRes] = await pool.query(
+                `DELETE FROM insurance_cuts
+                 WHERE id = ? AND isLocked = 0 AND (dte_status IS NULL OR UPPER(dte_status) NOT IN ('EMITTED', 'ACCEPTED', 'PRE_FACTURA', 'EMITTING', 'CONTINGENCY'))`,
+                [req.params.id]
+            );
+            if (delInsRes && Number(delInsRes.affectedRows) === 0) {
+                return res.status(409).json({ error: 'El corte de seguro cambió de estado (bloqueado o facturado) y no puede eliminarse.' });
+            }
             await recordSyncTombstone('insuranceCuts', req.params.id, actor);
 
             await logSystemEvent({

@@ -263,15 +263,15 @@ export const InventoryProvider = ({ children }) => {
     }
   }, [currentUser]);
 
-  // Persistir instantáneas locales cada vez que cambian las colecciones principales con sesión activa
-  useEffect(() => { if (currentUserId && products.length > 0) saveLocalSnapshot('products', products); }, [currentUserId, products]);
-  useEffect(() => { if (currentUserId && movements.length > 0) saveLocalSnapshot('movements', movements); }, [currentUserId, movements]);
-  useEffect(() => { if (categories.length > 0) saveLocalSnapshot('categories', categories); }, [categories]);
-  useEffect(() => { if (documentTypes.length > 0) saveLocalSnapshot('documentTypes', documentTypes); }, [documentTypes]);
-  useEffect(() => { if (currentUserId && users.length > 0) saveLocalSnapshot('users', users); }, [currentUserId, users]);
-  useEffect(() => { if (currentUserId && roles.length > 0) saveLocalSnapshot('roles', roles); }, [currentUserId, roles]);
-  useEffect(() => { if (currentUserId && dailyCuts.length > 0) saveLocalSnapshot('dailyCuts', dailyCuts); }, [currentUserId, dailyCuts]);
-  useEffect(() => { if (currentUserId && insuranceCuts.length > 0) saveLocalSnapshot('insuranceCuts', insuranceCuts); }, [currentUserId, insuranceCuts]);
+  // Persistir instantáneas locales cada vez que cambian las colecciones principales con sesión activa (incluyendo listas vacías tras hidratación)
+  useEffect(() => { if (currentUserId && (products.length > 0 || hasServerHydratedRef.current)) saveLocalSnapshot('products', products); }, [currentUserId, products]);
+  useEffect(() => { if (currentUserId && (movements.length > 0 || hasServerHydratedRef.current)) saveLocalSnapshot('movements', movements); }, [currentUserId, movements]);
+  useEffect(() => { if (categories.length > 0 || hasServerHydratedRef.current) saveLocalSnapshot('categories', categories); }, [categories]);
+  useEffect(() => { if (documentTypes.length > 0 || hasServerHydratedRef.current) saveLocalSnapshot('documentTypes', documentTypes); }, [documentTypes]);
+  useEffect(() => { if (currentUserId && (users.length > 0 || hasServerHydratedRef.current)) saveLocalSnapshot('users', users); }, [currentUserId, users]);
+  useEffect(() => { if (currentUserId && (roles.length > 0 || hasServerHydratedRef.current)) saveLocalSnapshot('roles', roles); }, [currentUserId, roles]);
+  useEffect(() => { if (currentUserId && (dailyCuts.length > 0 || hasServerHydratedRef.current)) saveLocalSnapshot('dailyCuts', dailyCuts); }, [currentUserId, dailyCuts]);
+  useEffect(() => { if (currentUserId && (insuranceCuts.length > 0 || hasServerHydratedRef.current)) saveLocalSnapshot('insuranceCuts', insuranceCuts); }, [currentUserId, insuranceCuts]);
   useEffect(() => { if (settings?.name) saveLocalSnapshot('settings', settings); }, [settings]);
   useEffect(() => {
     if (categoryUnits && Object.keys(categoryUnits).length > 0) {
@@ -606,16 +606,20 @@ export const InventoryProvider = ({ children }) => {
           return newItems.length > 0 ? [...newItems, ...updated] : updated;
         };
 
-        if (Array.isArray(data.changes?.products) || Array.isArray(data.deletions?.products)) {
+        const hasDelta = (changesArr, deletionsArr) =>
+          (Array.isArray(changesArr) && changesArr.length > 0) ||
+          (Array.isArray(deletionsArr) && deletionsArr.length > 0);
+
+        if (hasDelta(data.changes?.products, data.deletions?.products)) {
           setProducts(prev => mergeCollectionById(prev, data.changes?.products, data.deletions?.products));
         }
-        if (Array.isArray(data.changes?.movements) || Array.isArray(data.deletions?.movements)) {
+        if (hasDelta(data.changes?.movements, data.deletions?.movements)) {
           setMovements(prev => mergeCollectionById(prev, data.changes?.movements, data.deletions?.movements));
         }
-        if (Array.isArray(data.changes?.dailyCuts) || Array.isArray(data.deletions?.dailyCuts)) {
+        if (hasDelta(data.changes?.dailyCuts, data.deletions?.dailyCuts)) {
           setDailyCuts(prev => mergeCollectionById(prev, data.changes?.dailyCuts, data.deletions?.dailyCuts));
         }
-        if (Array.isArray(data.changes?.insuranceCuts) || Array.isArray(data.deletions?.insuranceCuts)) {
+        if (hasDelta(data.changes?.insuranceCuts, data.deletions?.insuranceCuts)) {
           setInsuranceCuts(prev => {
             const base = Array.isArray(prev) && prev.length > 0 ? prev : loadLocalSnapshot('insuranceCuts', []);
             const next = mergeCollectionById(base, data.changes?.insuranceCuts, data.deletions?.insuranceCuts);
@@ -624,7 +628,7 @@ export const InventoryProvider = ({ children }) => {
             return next;
           });
         }
-        if (Array.isArray(data.changes?.notifications)) {
+        if (hasDelta(data.changes?.notifications, null)) {
           setNotifications(prev => mergeCollectionById(prev, data.changes?.notifications, []));
         }
         if (data.changes?.contractRates && !data.changes.contractRates.error) {
@@ -906,9 +910,9 @@ export const InventoryProvider = ({ children }) => {
     return { allowed: true };
   }, []);
 
-  // Auto-sincronización al regresar el internet y estar accesible la página web
+  // Auto-sincronización al regresar el internet y estar accesible la página web (con respeto a backoff ante errores 5xx/429)
   useEffect(() => {
-    const pendingItems = offlineQueue.filter(i => i.status === 'pending' || i.status === 'syncing');
+    const pendingItems = offlineQueue.filter(i => (i.status === 'pending' || i.status === 'syncing') && (i.attempts || 0) < 5);
     if (
       currentUser?.id &&
       onDemandStatus.isOnline &&
@@ -917,11 +921,20 @@ export const InventoryProvider = ({ children }) => {
       !onDemandStatus.waitingAuth &&
       pendingItems.length > 0
     ) {
+      const now = Date.now();
+      const earliestRetryAt = pendingItems.reduce((minTs, item) => {
+        const ts = Number(item.nextRetryAt || 0);
+        return ts > now ? Math.min(minTs, ts) : minTs;
+      }, Infinity);
+      const delayMs = Number.isFinite(earliestRetryAt)
+        ? Math.max(1200, earliestRetryAt - now)
+        : 1200;
       const timer = setTimeout(() => {
         syncOnDemandNow();
-      }, 1200);
+      }, delayMs);
       return () => clearTimeout(timer);
     }
+    return undefined;
   }, [currentUser?.id, onDemandStatus.isOnline, onDemandStatus.isPageAccessible, onDemandStatus.isSyncing, onDemandStatus.waitingAuth, offlineQueue, syncOnDemandNow]);
 
   // Sync current user and session ID to local storage
@@ -2510,6 +2523,7 @@ export const InventoryProvider = ({ children }) => {
       }
       const data = await res.json();
       if (res.ok && data.success) {
+        await fetchInsuranceCuts();
         return { success: true, ...data };
       }
       return { success: false, message: data.error || 'Error al actualizar corte de seguro' };

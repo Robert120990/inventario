@@ -204,11 +204,17 @@ export function parseEmailToMovementDraft(emailDetail = {}, products = [], docum
     if (routeCode) carrier = routeCode[1];
   }
 
-  // 4. Extraer fecha operativa y horarios (HH:MM)
+  // 4. Extraer fecha operativa y horarios (HH:MM) usando fecha local (sin desfase UTC)
+  const formatLocalYmd = (dt) => {
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const day = String(dt.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
   const fallbackDate = (() => {
     const d = emailDetail?.date ? new Date(emailDetail.date) : new Date();
-    if (Number.isNaN(d.getTime())) return new Date().toISOString().slice(0, 10);
-    return d.toISOString().slice(0, 10);
+    if (Number.isNaN(d.getTime())) return formatLocalYmd(new Date());
+    return formatLocalYmd(d);
   })();
 
   let date = fallbackDate;

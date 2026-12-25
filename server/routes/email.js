@@ -60,6 +60,18 @@ const FALLBACK_PREFERENCES = {
     autoIncludeTable: false
 };
 
+const hasCredentialTargetChanged = (existing, { email, authUsername, imapHost, smtpHost }) => {
+    if (!existing) return false;
+    const norm = (v) => String(v || '').trim().toLowerCase();
+    const prevAuth = norm(existing.auth_username || existing.email);
+    const nextAuth = norm(authUsername || email || existing.auth_username || existing.email);
+    if (imapHost && existing.imap_host && norm(imapHost) !== norm(existing.imap_host)) return true;
+    if (smtpHost && existing.smtp_host && norm(smtpHost) !== norm(existing.smtp_host)) return true;
+    if (nextAuth && prevAuth && nextAuth !== prevAuth) return true;
+    if (email && existing.email && norm(email) !== norm(existing.email)) return true;
+    return false;
+};
+
 const requireEmailOrExportAccess = (mode = 'view') => (req, res, next) => {
     if (!req.user) {
         return res.status(401).json({ error: 'Sesión requerida.' });
@@ -71,20 +83,29 @@ const requireEmailOrExportAccess = (mode = 'view') => (req, res, next) => {
     const perms = req.user.permissions || {};
     const hasEmailAccess = mode === 'send'
         ? hasModulePermission(perms, 'email', 'create')
-        : hasModulePermission(perms, 'email', 'view');
+        : (mode === 'manage'
+            ? (hasModulePermission(perms, 'email', 'edit') || hasModulePermission(perms, 'email', 'create'))
+            : hasModulePermission(perms, 'email', 'view'));
 
     if (hasEmailAccess) {
         return next();
     }
 
+    if (mode === 'manage') {
+        return res.status(403).json({
+            error: 'Acceso denegado. Se requiere permiso de creación o edición en el módulo de correo para configurar o probar cuentas.'
+        });
+    }
+
     if (mode === 'send') {
         const entityType = String(req.body?.entityType || '').trim();
         const mappedModule = ENTITY_MODULE_MAP[entityType];
-        if (mappedModule && hasModulePermission(perms, mappedModule, 'export')) {
+        const hasAttachments = Array.isArray(req.body?.attachments) && req.body.attachments.length > 0;
+        if (mappedModule && hasModulePermission(perms, mappedModule, 'export') && (hasAttachments || hasModulePermission(perms, 'email', 'view'))) {
             return next();
         }
         return res.status(403).json({
-            error: 'Acceso denegado. Se requiere permiso de envío de correo o exportación del módulo correspondiente.'
+            error: 'Acceso denegado. Se requiere permiso de envío de correo o exportación con documento del módulo correspondiente.'
         });
     }
 
@@ -243,7 +264,7 @@ export const registerEmailRoutes = (router) => {
     });
 
     // 2. Guardar o actualizar configuración completa IMAP/SMTP, firma, preferencias, plantillas y contactos
-    router.post('/email/config', requireEmailOrExportAccess('view'), async (req, res) => {
+    router.post('/email/config', requireEmailOrExportAccess('manage'), async (req, res) => {
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id;
         const isAdminActor = String(req.user?.role || '').toLowerCase() === 'admin';
@@ -333,6 +354,17 @@ export const registerEmailRoutes = (router) => {
 
             if (!rawPassword && !existing?.password) {
                 return res.status(400).json({ error: 'La contraseña o contraseña de aplicación es obligatoria.' });
+            }
+
+            if (!rawPassword && existing && hasCredentialTargetChanged(existing, {
+                email,
+                authUsername,
+                imapHost: imapHostCheck.host,
+                smtpHost: smtpHostCheck.host
+            })) {
+                return res.status(400).json({
+                    error: 'Por seguridad, debes volver a ingresar la contraseña al cambiar el correo, usuario o servidor IMAP/SMTP.'
+                });
             }
 
             const passwordToStore = rawPassword
@@ -437,7 +469,7 @@ export const registerEmailRoutes = (router) => {
     });
 
     // 3. Desconectar / eliminar configuración de correo del usuario autenticado
-    router.delete('/email/config', requireEmailOrExportAccess('view'), async (req, res) => {
+    router.delete('/email/config', requireEmailOrExportAccess('manage'), async (req, res) => {
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id;
         try {
@@ -459,7 +491,7 @@ export const registerEmailRoutes = (router) => {
     });
 
     // 4. Probar conexión IMAP y SMTP en paralelo
-    router.post('/email/test', emailTestLimiter, requireEmailOrExportAccess('view'), async (req, res) => {
+    router.post('/email/test', emailTestLimiter, requireEmailOrExportAccess('manage'), async (req, res) => {
         try {
             const svc = await getEmailService();
             const body = req.body || {};
@@ -489,6 +521,17 @@ export const registerEmailRoutes = (router) => {
                 return res.status(400).json({ error: `SMTP: ${smtpCheck.error}` });
             }
 
+            if (!rawPassword && existing && hasCredentialTargetChanged(existing, {
+                email,
+                authUsername: body.auth_username !== undefined ? body.auth_username : existing?.auth_username,
+                imapHost: imapCheck.host,
+                smtpHost: smtpCheck.host
+            })) {
+                return res.status(400).json({
+                    error: 'Por seguridad, debes ingresar la contraseña para probar un servidor o usuario distinto al guardado.'
+                });
+            }
+
             const testConfig = {
                 email,
                 auth_username: body.auth_username !== undefined ? body.auth_username : existing?.auth_username,
@@ -516,7 +559,7 @@ export const registerEmailRoutes = (router) => {
     });
 
     // 4b. Enviar correo de prueba real vía SMTP
-    router.post('/email/test-send', emailTestLimiter, requireEmailOrExportAccess('view'), async (req, res) => {
+    router.post('/email/test-send', emailTestLimiter, requireEmailOrExportAccess('manage'), async (req, res) => {
         try {
             const svc = await getEmailService();
             const body = req.body || {};
@@ -545,6 +588,17 @@ export const registerEmailRoutes = (router) => {
             const smtpCheck = svc.validateMailHost(smtpHost);
             if (!smtpCheck.valid) {
                 return res.status(400).json({ error: `SMTP: ${smtpCheck.error}` });
+            }
+
+            if (!rawPassword && existing && hasCredentialTargetChanged(existing, {
+                email,
+                authUsername: body.auth_username !== undefined ? body.auth_username : existing?.auth_username,
+                imapHost: existing?.imap_host,
+                smtpHost: smtpCheck.host
+            })) {
+                return res.status(400).json({
+                    error: 'Por seguridad, debes ingresar la contraseña SMTP para enviar una prueba a través de un servidor o cuenta distinta.'
+                });
             }
 
             const testConfig = {
@@ -687,11 +741,17 @@ export const registerEmailRoutes = (router) => {
     });
 
     // 6b. Acciones masivas en mensajes IMAP (marcar leídos/no leídos, destacar o eliminar en bloque)
-    router.post('/email/messages/bulk', requirePermission('email', 'edit'), async (req, res) => {
+    router.post('/email/messages/bulk', async (req, res) => {
         try {
             const action = String(req.body?.action || '').trim().toLowerCase();
-            if (action === 'delete' && String(req.user?.role || '').toLowerCase() !== 'admin' && !hasModulePermission(req.user?.permissions, 'email', 'delete')) {
-                return res.status(403).json({ error: 'No tienes permiso para eliminar correos en bloque.' });
+            const isAdmin = String(req.user?.role || '').toLowerCase() === 'admin';
+            const requiredAct = action === 'delete' ? 'delete' : 'edit';
+            if (!isAdmin && !hasModulePermission(req.user?.permissions, 'email', requiredAct)) {
+                return res.status(403).json({
+                    error: action === 'delete'
+                        ? 'No tienes permiso para eliminar correos en bloque.'
+                        : 'No tienes permiso para modificar el estado de correos en bloque.'
+                });
             }
 
             const account = await loadUserEmailAccount(req.user.id);
@@ -766,8 +826,10 @@ export const registerEmailRoutes = (router) => {
                 : attachment.content;
 
             const encodedName = encodeURIComponent(attachment.filename);
-            const asciiFallback = attachment.filename.replace(/[^\x20-\x7E]+/g, '_').replace(/"/g, '');
-            const dispositionMode = req.query.disposition === 'inline' ? 'inline' : 'attachment';
+            const asciiFallback = attachment.filename.replace(/[^\x20-\x7E]+/g, '_').replace(/["\\;\r\n]/g, '');
+            const lowerMime = String(attachment.contentType || '').toLowerCase();
+            const isActiveContentType = lowerMime.includes('html') || lowerMime.includes('svg') || lowerMime.includes('javascript') || lowerMime.includes('xml');
+            const dispositionMode = (req.query.disposition === 'inline' && !isActiveContentType) ? 'inline' : 'attachment';
 
             res.setHeader('Content-Type', hasChunkQuery ? 'application/octet-stream' : attachment.contentType);
             res.setHeader('Content-Length', String(slice.length));
@@ -778,6 +840,7 @@ export const registerEmailRoutes = (router) => {
             res.setHeader('X-Attachment-Content-Type', attachment.contentType);
             res.setHeader('Cache-Control', 'private, no-store');
             res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
 
             return res.status(200).send(slice);
         } catch (error) {
@@ -906,7 +969,8 @@ export const registerEmailRoutes = (router) => {
                 inlineImagesCount: result.inlineImagesCount || 0
             });
         } catch (error) {
-            if (account) {
+            const isClientValidationError = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 500;
+            if (account && !isClientValidationError) {
                 try {
                     const historyId = randomUUID();
                     const toStr = Array.isArray(body.to) ? body.to.join(', ') : String(body.to || '');

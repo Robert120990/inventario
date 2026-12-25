@@ -424,8 +424,15 @@ export const estimateInlineDataImagesBytes = (html) => {
 export const validateClientFile = (
   file,
   existingFiles = [],
-  { reservedCount = 0, reservedBytes = 0 } = {}
+  {
+    reservedCount = 0,
+    reservedBytes = 0,
+    maxFiles = MAX_EMAIL_ATTACHMENTS,
+    maxTotalBytes = MAX_EMAIL_TOTAL_BYTES
+  } = {}
 ) => {
+  const effectiveMaxFiles = Math.min(Math.max(1, Number(maxFiles || MAX_EMAIL_ATTACHMENTS)), MAX_EMAIL_ATTACHMENTS);
+  const effectiveMaxBytes = Math.min(Math.max(1024 * 1024, Number(maxTotalBytes || MAX_EMAIL_TOTAL_BYTES)), MAX_EMAIL_TOTAL_BYTES);
   const name = String(file?.name || '').trim();
   if (!name) {
     return { valid: false, error: 'El archivo no tiene un nombre válido.' };
@@ -441,14 +448,15 @@ export const validateClientFile = (
   }
 
   const currentCount = (Array.isArray(existingFiles) ? existingFiles.length : 0) + Number(reservedCount || 0);
-  if (currentCount + 1 > MAX_EMAIL_ATTACHMENTS) {
-    return { valid: false, error: `Máximo ${MAX_EMAIL_ATTACHMENTS} archivos adjuntos por correo.` };
+  if (currentCount + 1 > effectiveMaxFiles) {
+    return { valid: false, error: `Máximo ${effectiveMaxFiles} archivos adjuntos por correo.` };
   }
 
   const currentBytes = (Array.isArray(existingFiles) ? existingFiles : [])
     .reduce((acc, f) => acc + Number(f?.size || 0), 0) + Number(reservedBytes || 0);
-  if (currentBytes + size > MAX_EMAIL_TOTAL_BYTES) {
-    return { valid: false, error: `Agregar "${name}" excedería el límite total de 10 MB.` };
+  if (currentBytes + size > effectiveMaxBytes) {
+    const limitMb = (effectiveMaxBytes / (1024 * 1024)).toFixed(0);
+    return { valid: false, error: `Agregar "${name}" excedería el límite total de ${limitMb} MB.` };
   }
 
   return { valid: true };

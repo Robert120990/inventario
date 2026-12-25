@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Mail, Send, X, Paperclip, AlertCircle, CheckCircle2,
@@ -80,6 +80,28 @@ const SendDocumentEmailModal = ({
   const [sending, setSending] = useState(false);
   const [saveToSent, setSaveToSent] = useState(true);
   const [contactTarget, setContactTarget] = useState('to');
+  const wasOpenRef = useRef(false);
+  const latestInitPropsRef = useRef({
+    entityType,
+    defaultSubject,
+    defaultBody,
+    defaultTo,
+    attachmentOptions,
+    documentTableHtml,
+    templateVariables
+  });
+
+  useEffect(() => {
+    latestInitPropsRef.current = {
+      entityType,
+      defaultSubject,
+      defaultBody,
+      defaultTo,
+      attachmentOptions,
+      documentTableHtml,
+      templateVariables
+    };
+  }, [entityType, defaultSubject, defaultBody, defaultTo, attachmentOptions, documentTableHtml, templateVariables]);
 
   const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
   const maxFiles = Math.min(Number(config?.globalSettings?.maxAttachmentsCount || MAX_EMAIL_ATTACHMENTS), MAX_EMAIL_ATTACHMENTS);
@@ -127,33 +149,42 @@ const SendDocumentEmailModal = ({
   }, []);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return undefined;
+    }
+    if (wasOpenRef.current) return undefined;
+    wasOpenRef.current = true;
+
+    let cancelled = false;
+    const snap = latestInitPropsRef.current;
     const initialSelected = {};
-    (attachmentOptions || []).forEach((opt) => {
+    (snap.attachmentOptions || []).forEach((opt) => {
       initialSelected[opt.id] = opt.defaultChecked !== false;
     });
     setSelectedIds(initialSelected);
     setExtraFiles([]);
-    setSubject(defaultSubject || '');
+    setSubject(snap.defaultSubject || '');
     setBcc('');
     setPendingTo('');
     setPendingCc('');
     setPendingBcc('');
 
-    const baseHtml = plainTextToHtml(defaultBody || '');
+    const baseHtml = plainTextToHtml(snap.defaultBody || '');
     setInitialHtml(baseHtml);
     setBodyHtml(baseHtml);
     setEditorResetKey((k) => k + 1);
 
     fetchEmailConfig().then((cfg) => {
+      if (cancelled) return;
       const resolved = resolveDocumentEmailDefaults({
-        entityType,
+        entityType: snap.entityType,
         config: cfg,
-        defaultToOverride: defaultTo,
-        fallbackSubject: defaultSubject,
-        fallbackBody: defaultBody,
-        variables: templateVariables,
-        attachmentOptions
+        defaultToOverride: snap.defaultTo,
+        fallbackSubject: snap.defaultSubject,
+        fallbackBody: snap.defaultBody,
+        variables: snap.templateVariables,
+        attachmentOptions: snap.attachmentOptions
       });
       setTo(resolved.to);
       setCc(resolved.cc);
@@ -161,14 +192,16 @@ const SendDocumentEmailModal = ({
       setSubject(resolved.subject);
       setSaveToSent(resolved.saveToSent);
       setSelectedIds(resolved.selectedIds);
-      const htmlWithTable = resolved.autoIncludeTable && documentTableHtml
-        ? `${resolved.bodyHtml}${documentTableHtml}`
+      const htmlWithTable = resolved.autoIncludeTable && snap.documentTableHtml
+        ? `${resolved.bodyHtml}${snap.documentTableHtml}`
         : resolved.bodyHtml;
       setInitialHtml(htmlWithTable);
       setBodyHtml(htmlWithTable);
       setEditorResetKey((k) => k + 1);
     });
-  }, [isOpen, entityType, defaultSubject, defaultBody, defaultTo, attachmentOptions, documentTableHtml, templateVariables, fetchEmailConfig]);
+
+    return () => { cancelled = true; };
+  }, [isOpen, fetchEmailConfig]);
 
   useEffect(() => {
     if (!isOpen || showConfigModal) return undefined;
@@ -197,7 +230,9 @@ const SendDocumentEmailModal = ({
     for (const file of incoming) {
       const check = validateClientFile(file, [...currentSnapshot, ...accepted], {
         reservedCount: selectedGeneratedCount,
-        reservedBytes: inlineImageBytes
+        reservedBytes: inlineImageBytes,
+        maxFiles,
+        maxTotalBytes
       });
       if (!check.valid) {
         toast.error(check.error);
@@ -214,7 +249,7 @@ const SendDocumentEmailModal = ({
     } catch (err) {
       toast.error(err.message);
     }
-  }, [extraFiles, selectedGeneratedCount, inlineImageBytes]);
+  }, [extraFiles, selectedGeneratedCount, inlineImageBytes, maxFiles, maxTotalBytes]);
 
   if (!isOpen) return null;
 

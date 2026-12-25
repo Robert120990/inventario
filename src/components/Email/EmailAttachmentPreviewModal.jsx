@@ -125,6 +125,7 @@ const EmailAttachmentPreviewModal = ({
     if (!isOpen || !activeAttachment) return undefined;
 
     let cancelled = false;
+    const abortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
     let localObjectUrl = '';
     let extraCleanupUrls = [];
 
@@ -158,6 +159,7 @@ const EmailAttachmentPreviewModal = ({
             uid: messageUid,
             attachment: activeAttachment,
             attachmentIndex,
+            signal: abortController?.signal,
             onProgress: (loaded, total) => {
               if (!cancelled) setProgress({ loaded, total });
             }
@@ -172,13 +174,15 @@ const EmailAttachmentPreviewModal = ({
         if (cancelled) return;
         setLoadedBytes(bytes);
 
-        // Para SVG forzamos image/svg+xml en <img> (seguro contra scripts) y nunca navegación directa a SVG crudo
-        const safeBlobMime = previewKind === 'pdf'
-          ? 'application/pdf'
-          : resolvedMime;
-        const blob = new Blob([bytes], { type: safeBlobMime });
-        localObjectUrl = URL.createObjectURL(blob);
-        setBlobUrl(localObjectUrl);
+        // Solo reservar Blob/ObjectURL para tipos que realmente renderizan desde blobUrl
+        if (previewKind === 'pdf' || previewKind === 'image' || previewKind === 'audio' || previewKind === 'video') {
+          const safeBlobMime = previewKind === 'pdf'
+            ? 'application/pdf'
+            : resolvedMime;
+          const blob = new Blob([bytes], { type: safeBlobMime });
+          localObjectUrl = URL.createObjectURL(blob);
+          setBlobUrl(localObjectUrl);
+        }
 
         if (previewKind === 'docx') {
           const parsedDocx = parseDocxBytesToHtml(bytes, { useBlobUrls: true });
@@ -216,7 +220,7 @@ const EmailAttachmentPreviewModal = ({
           if (!cancelled) setZipEntries(zipRes.entries || []);
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && err?.name !== 'AbortError') {
           setError(err?.message || 'No se pudo cargar la vista previa del archivo.');
         }
       } finally {
@@ -228,6 +232,7 @@ const EmailAttachmentPreviewModal = ({
 
     return () => {
       cancelled = true;
+      abortController?.abort();
       if (localObjectUrl) URL.revokeObjectURL(localObjectUrl);
       extraCleanupUrls.forEach((u) => {
         try { URL.revokeObjectURL(u); } catch { /* noop */ }

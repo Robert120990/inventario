@@ -657,7 +657,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
 
       if (res.success) {
         setSaveStatus('saved');
-        setActiveCut(prev => prev ? ({
+        setActiveCut(prev => (prev && String(prev.id) === String(targetCut.id)) ? ({
           ...prev,
           title: newTitle,
           startDate: effectiveStart,
@@ -1801,7 +1801,14 @@ const Summary2 = ({ openHistoryOnLoad }) => {
               type="text"
               className="form-input"
               value={clientName}
-              onChange={(e) => setClientName(e.target.value)}
+              onChange={(e) => {
+                const nextClient = e.target.value;
+                setClientName(nextClient);
+                latestStateRef.current.clientName = nextClient;
+                if (activeCut && !isLocked) {
+                  triggerAutoSave(null, null, null);
+                }
+              }}
               placeholder="Nombre del Cliente"
               disabled={Boolean(activeCut && isLocked)}
             />

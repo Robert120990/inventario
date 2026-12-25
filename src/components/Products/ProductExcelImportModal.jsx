@@ -36,8 +36,11 @@ const ProductExcelImportModal = ({ onClose }) => {
     return xlsxRef.current;
   };
 
-  // Map of existing products by SKU for quick lookup
-  const existingMap = new Map(products.map(p => [String(p.sku).trim(), p]));
+  // Map of existing products by SKU (case-insensitive) for quick lookup
+  const existingMap = React.useMemo(
+    () => new Map(products.map(p => [String(p.sku || '').trim().toLowerCase(), p])),
+    [products]
+  );
 
   const processExcelFile = (uploadedFile) => {
     if (!uploadedFile) return;
@@ -52,6 +55,10 @@ const ProductExcelImportModal = ({ onClose }) => {
     setLoading(true);
 
     const reader = new FileReader();
+    reader.onerror = () => {
+      setLoading(false);
+      toast.error('No se pudo leer el archivo seleccionado. Verifica que no esté dañado o bloqueado.');
+    };
     reader.onload = async (evt) => {
       try {
         const XLSX = await getXlsx();
@@ -209,9 +216,15 @@ const ProductExcelImportModal = ({ onClose }) => {
     }
   };
 
-  // Stats
-  const toUpdateList = parsedItems.filter(item => existingMap.has(item.sku));
-  const toCreateList = parsedItems.filter(item => !existingMap.has(item.sku));
+  // Stats (contar solo productos existentes con cambio real de precio o descripción)
+  const toUpdateList = parsedItems.filter((item) => {
+    const existing = existingMap.get(String(item.sku || '').trim().toLowerCase());
+    if (!existing) return false;
+    const priceDiff = item.price > 0 && Math.abs(Number(existing.price || 0) - Number(item.price || 0)) > 0.0001;
+    const descDiff = Boolean(item.description && String(existing.description || '').trim() !== String(item.description).trim());
+    return priceDiff || descDiff;
+  });
+  const toCreateList = parsedItems.filter(item => !existingMap.has(String(item.sku || '').trim().toLowerCase()));
 
   const filteredItems = parsedItems.filter(item => {
     if (!searchTerm) return true;
@@ -383,7 +396,7 @@ const ProductExcelImportModal = ({ onClose }) => {
                 </thead>
                 <tbody>
                   {filteredItems.map(item => {
-                    const existing = existingMap.get(item.sku);
+                    const existing = existingMap.get(String(item.sku || '').trim().toLowerCase());
                     const oldPrice = existing ? Number(existing.price) : null;
                     const hasDiff = oldPrice !== null && oldPrice !== item.price && item.price > 0;
 

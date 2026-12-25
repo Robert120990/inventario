@@ -110,6 +110,7 @@ export const fetchEmailAttachmentBytes = async ({
   attachment,
   attachmentIndex = 0,
   onProgress,
+  signal,
   fetchImpl
 } = {}) => {
   if (!attachment) {
@@ -150,8 +151,13 @@ export const fetchEmailAttachmentBytes = async ({
   let serverMime = resolvedMime;
 
   while (true) {
+    if (signal?.aborted) {
+      const abortErr = new Error('Descarga cancelada.');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
     const url = `${apiBaseUrl}/api/email/messages/${encodeURIComponent(uid)}/attachments/${encodeURIComponent(idx)}?folder=${encodeURIComponent(folder)}&offset=${offset}&length=${ATTACHMENT_CHUNK_BYTES}`;
-    const res = await emailApiFetch(url, { headers: authHeaders, fetchImpl });
+    const res = await emailApiFetch(url, { headers: authHeaders, ...(signal ? { signal } : {}), fetchImpl });
     if (!res.ok) {
       const errJson = await safeReadJson(res, `No se pudo descargar el adjunto (HTTP ${res.status}).`);
       throw new Error(errJson?.error || `No se pudo descargar el adjunto (HTTP ${res.status}).`);

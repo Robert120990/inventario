@@ -225,7 +225,13 @@ export const formatSqlDateOnly = (val) => {
     const str = String(val).trim();
     if (!str) return null;
     const match = str.match(/^(\d{4}-\d{2}-\d{2})/);
-    return match ? match[1] : str.split('T')[0].split(' ')[0];
+    if (!match) return null;
+    const [y, m, d] = match[1].split('-').map(Number);
+    const check = new Date(Date.UTC(y, m - 1, d));
+    if (check.getUTCFullYear() !== y || (check.getUTCMonth() + 1) !== m || check.getUTCDate() !== d) {
+        return null;
+    }
+    return match[1];
 };
 
 // Garantiza que startDate, endDate y título automático coincidan con la serie diaria congelada del corte
@@ -306,8 +312,9 @@ export const formatDailyCutRow = (r, _index = 0, summaryOnly = false) => {
     };
 
     if (summaryOnly) {
+        const { dte_payload: _omitDtePayload, ...summaryBase } = r;
         return {
-            ...r,
+            ...summaryBase,
             title: cleanTitle,
             startDate: cleanStart,
             endDate: cleanEnd,

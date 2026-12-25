@@ -104,8 +104,8 @@ export const registerProductRoutes = (router) => {
 
         const effectiveId = id || randomUUID();
         const cleanSku = String(sku ?? '').trim();
-        if (!cleanSku || cleanSku.length > 100) {
-            return res.status(400).json({ error: 'El código SKU del producto es obligatorio (máx. 100 caracteres).' });
+        if (!cleanSku || cleanSku.length > 50) {
+            return res.status(400).json({ error: 'El código SKU del producto es obligatorio (máx. 50 caracteres).' });
         }
         const safePrice = roundPrice(numPrice);
         const safePounds = roundPounds(numPounds);
@@ -150,6 +150,10 @@ export const registerProductRoutes = (router) => {
         }
 
         for (const item of items) {
+            const cleanItemSku = String(item?.sku ?? '').trim();
+            if (cleanItemSku.length > 50) {
+                return res.status(400).json({ error: `El código SKU '${cleanItemSku.slice(0, 30)}...' excede el límite de 50 caracteres.` });
+            }
             if (item?.price !== undefined && item?.price !== null && item?.price !== '') {
                 const p = Number(item.price);
                 if (!Number.isFinite(p) || p < 0) {
@@ -166,7 +170,7 @@ export const registerProductRoutes = (router) => {
             txStarted = true;
 
             const [existingProducts] = await connection.query('SELECT id, sku, description, price, category FROM products FOR UPDATE');
-            const dbMap = new Map(existingProducts.map(p => [String(p.sku).trim(), p]));
+            const dbMap = new Map(existingProducts.map(p => [String(p.sku || '').trim().toLowerCase(), p]));
 
             let createdCount = 0;
             let updatedCount = 0;
@@ -174,30 +178,33 @@ export const registerProductRoutes = (router) => {
             for (const item of items) {
                 const sku = String(item?.sku || '').trim();
                 if (!sku) continue;
+                const skuKey = sku.toLowerCase();
 
-                const price = Number(item.price) || 0;
+                const price = roundPrice(Number(item.price) || 0);
                 const desc = item.description ? String(item.description).trim() : '';
-                const cat = item.category ? String(item.category).trim() : 'Preparados';
+                const cat = item.category ? String(item.category).trim() : '';
 
-                if (dbMap.has(sku)) {
-                    const existing = dbMap.get(sku);
-                    if (price > 0 || desc) {
+                if (dbMap.has(skuKey)) {
+                    const existing = dbMap.get(skuKey);
+                    if (price > 0 || desc || cat) {
                         await connection.query(
-                            'UPDATE products SET price = COALESCE(NULLIF(?, 0), price), description = COALESCE(NULLIF(?, ""), description) WHERE id = ?',
-                            [price, desc, existing.id]
+                            'UPDATE products SET price = COALESCE(NULLIF(?, 0), price), description = COALESCE(NULLIF(?, ""), description), category = COALESCE(NULLIF(?, ""), category) WHERE id = ?',
+                            [price, desc, cat, existing.id]
                         );
                         if (price > 0) existing.price = price;
                         if (desc) existing.description = desc;
+                        if (cat) existing.category = cat;
                         updatedCount++;
                     }
                 } else if (createIfNotExists) {
                     const newId = randomUUID();
                     const finalDesc = desc || `Producto ${sku}`;
+                    const finalCat = cat || 'Preparados';
                     await connection.query(
                         'INSERT INTO products (id, sku, description, category, price, stockUnits, stockPounds, stockBaskets) VALUES (?, ?, ?, ?, ?, 0, 0, 0)',
-                        [newId, sku, finalDesc, cat, price]
+                        [newId, sku, finalDesc, finalCat, price]
                     );
-                    dbMap.set(sku, { id: newId, sku, description: finalDesc, category: cat, price });
+                    dbMap.set(skuKey, { id: newId, sku, description: finalDesc, category: finalCat, price });
                     createdCount++;
                 }
             }
@@ -240,9 +247,11 @@ export const registerProductRoutes = (router) => {
         const actorId = req.user?.id || null;
 
         const cleanSku = String(sku ?? '').trim();
-        if (!cleanSku || cleanSku.length > 100) {
-            return res.status(400).json({ error: 'El código SKU del producto es obligatorio (máx. 100 caracteres).' });
+        if (!cleanSku || cleanSku.length > 50) {
+            return res.status(400).json({ error: 'El código SKU del producto es obligatorio (máx. 50 caracteres).' });
         }
+        const cleanDesc = String(description ?? '').trim();
+        const cleanCat = String(category ?? '').trim();
         const numPrice = price !== undefined && price !== null && price !== '' ? Number(price) : 0;
         if (!Number.isFinite(numPrice) || numPrice < 0) {
             return res.status(400).json({ error: 'El precio del producto debe ser un valor numérico finito y no negativo.' });
@@ -276,7 +285,7 @@ export const registerProductRoutes = (router) => {
             // Se gestionan exclusivamente por /api/movements y /api/inventory-adjustments auditados.
             const [updateResult] = await connection.query(
                 'UPDATE products SET sku=?, description=?, category=?, price=? WHERE id=?',
-                [cleanSku, description, category, safePrice, id]
+                [cleanSku, cleanDesc, cleanCat, safePrice, id]
             );
 
             if (!updateResult || Number(updateResult.affectedRows) === 0) {
@@ -318,7 +327,10 @@ export const registerProductRoutes = (router) => {
             const [rows] = await pool.query('SELECT sku, description FROM products WHERE id=?', [req.params.id]);
             const prod = rows[0] || { sku: req.params.id };
 
-            await pool.query('DELETE FROM products WHERE id=?', [req.params.id]);
+            const [delResult] = await pool.query('DELETE FROM products WHERE id=?', [req.params.id]);
+            if (delResult && Number(delResult.affectedRows) === 0) {
+                return res.status(404).json({ error: 'Producto no encontrado.' });
+            }
             await recordSyncTombstone('products', req.params.id, actor);
 
             await logSystemEvent({
@@ -359,9 +371,10 @@ export const registerProductRoutes = (router) => {
         }
         const countedPounds = roundPounds(rawCountedPounds);
 
+        const serverToday = new Date().toLocaleDateString('en-CA', { timeZone: 'America/El_Salvador' });
         const effectiveDate = date !== undefined && date !== null && String(date).trim() !== ''
             ? String(date).trim()
-            : new Date().toLocaleDateString('en-CA', { timeZone: 'America/El_Salvador' });
+            : serverToday;
         if (!isValidStrictDate(effectiveDate)) {
             return res.status(400).json({ error: 'Formato de fecha de ajuste inválido. Use estrictamente YYYY-MM-DD.' });
         }
@@ -373,12 +386,13 @@ export const registerProductRoutes = (router) => {
             await connection.beginTransaction();
             txStarted = true;
 
-            // Verificar bloqueo de cortes cerrados para la fecha del ajuste físico
-            const lockError = await checkLockedCuts(connection, effectiveDate);
-            if (lockError) {
+            // Verificar bloqueo de cortes cerrados tanto para la fecha real actual del servidor (stock en vivo) como para la fecha enviada
+            const todayLockError = await checkLockedCuts(connection, serverToday);
+            const effectiveLockError = todayLockError || (effectiveDate !== serverToday ? await checkLockedCuts(connection, effectiveDate) : null);
+            if (effectiveLockError) {
                 await connection.rollback();
                 txStarted = false;
-                return res.status(409).json({ error: lockError });
+                return res.status(409).json({ error: effectiveLockError });
             }
 
             const [products] = await connection.query(

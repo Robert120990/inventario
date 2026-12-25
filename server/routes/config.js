@@ -72,8 +72,8 @@ export const registerConfigRoutes = (router) => {
     router.post('/config/document-types', requirePermission('settings', 'edit'), async (req, res) => {
         const { name } = req.body || {};
         const cleanName = String(name || '').trim();
-        if (!cleanName) {
-            return res.status(400).json({ error: 'El nombre del tipo de documento es obligatorio.' });
+        if (!cleanName || cleanName.length > 100) {
+            return res.status(400).json({ error: 'El nombre del tipo de documento es obligatorio (máx. 100 caracteres).' });
         }
         try {
             await pool.query('INSERT INTO document_types (name) VALUES (?)', [cleanName]);
@@ -147,7 +147,7 @@ export const registerConfigRoutes = (router) => {
     // Versions & Changelog
     router.get('/versions', async (req, res) => {
         try {
-            const [rows] = await pool.query("SELECT id, version, description, changes, author, DATE_FORMAT(created_at, '%Y-%m-%d') as date, DATE_FORMAT(created_at, '%H:%i') as time FROM versions ORDER BY id DESC");
+            const [rows] = await pool.query("SELECT id, version, description, changes, author, DATE_FORMAT(created_at, '%Y-%m-%d') as date, DATE_FORMAT(created_at, '%H:%i') as time FROM versions ORDER BY created_at DESC, id DESC");
             const parsed = rows.map(v => {
                 const parsedChanges = v.changes ? safeJsonParse(v.changes, [v.changes]) : [];
                 return { ...v, changes: Array.isArray(parsedChanges) ? parsedChanges : [parsedChanges] };
@@ -331,12 +331,12 @@ export const registerConfigRoutes = (router) => {
             if (
                 !isNonNegativeFinite(defaultStorageRatePounds) ||
                 !isNonNegativeFinite(defaultStorageRateBaskets) ||
-                !isNonNegativeFinite(palletBasketCapacity) ||
+                !Number.isFinite(palletBasketCapacity) || palletBasketCapacity <= 0 ||
                 !isNonNegativeFinite(ivaRate) || ivaRate > 1 ||
                 !isNonNegativeFinite(insuranceRate)
             ) {
                 return res.status(400).json({
-                    error: 'Las tarifas y parámetros numéricos del contrato deben ser valores finitos no negativos (IVA entre 0 y 1).'
+                    error: 'Las tarifas deben ser valores finitos no negativos, la capacidad por tarima debe ser mayor a 0 y el IVA estar entre 0 y 1.'
                 });
             }
 
@@ -357,7 +357,9 @@ export const registerConfigRoutes = (router) => {
                     return res.status(400).json({ error: 'temperatureRates debe ser un objeto válido.' });
                 }
                 const validatedTempRates = { ...current.temperatureRates };
+                const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
                 for (const [k, v] of Object.entries(incoming.temperatureRates)) {
+                    if (FORBIDDEN_KEYS.has(k)) continue;
                     const numV = Number(v);
                     if (!isNonNegativeFinite(numV)) {
                         return res.status(400).json({ error: `Tarifa de temperatura inválida para '${k}'. Debe ser numérica finita >= 0.` });

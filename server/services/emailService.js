@@ -310,16 +310,67 @@ const isPrivateOrReservedIpv4 = (ip) => {
     return false;
 };
 
-const isPrivateOrReservedIpv6 = (ip) => {
-    const lower = String(ip || '').toLowerCase();
-    if (lower === '::' || lower === '::1') return true;
-    if (lower.startsWith('::ffff:')) {
-        const mapped = lower.slice(7);
-        if (net.isIPv4(mapped)) return isPrivateOrReservedIpv4(mapped);
+const expandIpv6Groups = (rawIp) => {
+    const lower = String(rawIp || '').toLowerCase().split('%')[0];
+    if (!lower.includes(':')) return null;
+
+    // Convertir sufijo IPv4 embebido (ej. ::ffff:127.0.0.1) a dos grupos hex de 16 bits
+    let normalized = lower;
+    const lastColon = lower.lastIndexOf(':');
+    const tail = lower.slice(lastColon + 1);
+    if (tail.includes('.')) {
+        const octets = tail.split('.').map(Number);
+        if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+        const hi = ((octets[0] << 8) | octets[1]).toString(16);
+        const lo = ((octets[2] << 8) | octets[3]).toString(16);
+        normalized = `${lower.slice(0, lastColon + 1)}${hi}:${lo}`;
     }
-    if (lower.startsWith('fc') || lower.startsWith('fd')) return true; // Unique local
-    if (lower.startsWith('fe8') || lower.startsWith('fe9') || lower.startsWith('fea') || lower.startsWith('feb')) return true; // Link-local
-    if (lower.startsWith('ff')) return true; // Multicast
+
+    const halves = normalized.split('::');
+    if (halves.length > 2) return null;
+    const left = halves[0] ? halves[0].split(':') : [];
+    const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+    const missing = halves.length === 2 ? (8 - (left.length + right.length)) : 0;
+    if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
+
+    const full = [...left, ...Array(missing).fill('0'), ...right];
+    if (full.length !== 8) return null;
+    const nums = full.map((g) => (/^[0-9a-f]{1,4}$/.test(g) ? Number.parseInt(g, 16) : Number.NaN));
+    if (nums.some((n) => Number.isNaN(n))) return null;
+    return nums;
+};
+
+const groupsToIpv4 = (hi, lo) => `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+
+const isPrivateOrReservedIpv6 = (ip) => {
+    const groups = expandIpv6Groups(ip);
+    if (!groups) return true;
+
+    const allZeroExceptLast = groups.slice(0, 7).every((g) => g === 0);
+    if (allZeroExceptLast && (groups[7] === 0 || groups[7] === 1)) return true; // :: y ::1
+
+    // IPv4-mapped (::ffff:0:0/96) tanto en notación punteada como hexadecimal (::ffff:7f00:1)
+    if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
+        return isPrivateOrReservedIpv4(groupsToIpv4(groups[6], groups[7]));
+    }
+    // IPv4-compatible legacy (::a.b.c.d)
+    if (groups.slice(0, 6).every((g) => g === 0) && (groups[6] !== 0 || groups[7] > 1)) {
+        return isPrivateOrReservedIpv4(groupsToIpv4(groups[6], groups[7]));
+    }
+    // NAT64 well-known prefix (64:ff9b::/96)
+    if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0)) {
+        return isPrivateOrReservedIpv4(groupsToIpv4(groups[6], groups[7]));
+    }
+    // 6to4 (2002::/16)
+    if (groups[0] === 0x2002) {
+        return isPrivateOrReservedIpv4(groupsToIpv4(groups[1], groups[2]));
+    }
+
+    const first = groups[0];
+    if ((first & 0xfe00) === 0xfc00) return true; // fc00::/7 Unique local
+    if ((first & 0xffc0) === 0xfe80) return true; // fe80::/10 Link-local
+    if ((first & 0xff00) === 0xff00) return true; // ff00::/8 Multicast
+    if (groups[0] === 0x2001 && groups[1] === 0x0db8) return true; // 2001:db8::/32 Documentation
     return false;
 };
 
@@ -365,9 +416,9 @@ export function validateMailHost(rawHost) {
 }
 
 /**
- * Valida el host y resuelve DNS para bloquear DNS rebinding o registros que apunten a IPs internas.
+ * Valida el host y resuelve DNS retornando tanto el hostname validado como una IP pública fijada (anti-TOCTOU).
  */
-export async function resolveAndAssertSafeMailHost(rawHost, deps = {}) {
+export async function resolveSafeMailHostTarget(rawHost, deps = {}) {
     const syntax = validateMailHost(rawHost);
     if (!syntax.valid) {
         const err = new Error(syntax.error);
@@ -377,7 +428,7 @@ export async function resolveAndAssertSafeMailHost(rawHost, deps = {}) {
 
     const allowPrivate = process.env.ALLOW_PRIVATE_MAIL_HOST === 'true';
     if (allowPrivate || net.isIP(syntax.host) !== 0) {
-        return syntax.host;
+        return { host: syntax.host, pinnedIp: null };
     }
 
     const lookupFn = deps.lookup || ((h, opts) => dns.promises.lookup(h, opts));
@@ -404,7 +455,17 @@ export async function resolveAndAssertSafeMailHost(rawHost, deps = {}) {
         }
     }
 
-    return syntax.host;
+    const preferredV4 = addresses.find((a) => net.isIP(a.address) === 4);
+    const pinnedIp = (preferredV4 || addresses[0])?.address || null;
+    return { host: syntax.host, pinnedIp };
+}
+
+/**
+ * Valida el host y resuelve DNS para bloquear DNS rebinding o registros que apunten a IPs internas.
+ */
+export async function resolveAndAssertSafeMailHost(rawHost, deps = {}) {
+    const { host } = await resolveSafeMailHostTarget(rawHost, deps);
+    return host;
 }
 
 /**
@@ -613,9 +674,12 @@ export function createImapClient(config, deps = {}) {
     const secure = config.imap_secure !== false && config.imap_secure !== 0 && config.imap_secure !== '0';
     const rejectUnauthorized = config.imap_tls_reject_unauthorized !== false && config.imap_tls_reject_unauthorized !== 0 && config.imap_tls_reject_unauthorized !== '0';
     const ClientClass = deps.ImapFlow || ImapFlow;
+    const originalHost = String(config.imap_host || '').trim();
+    const shouldPinIp = Boolean(deps.pinnedIp && !deps.ImapFlow && net.isIP(originalHost) === 0);
 
     return new ClientClass({
-        host: String(config.imap_host || '').trim(),
+        host: shouldPinIp ? deps.pinnedIp : originalHost,
+        ...(shouldPinIp ? { servername: originalHost } : {}),
         port,
         secure,
         ...(rejectUnauthorized ? {} : { tls: { rejectUnauthorized: false } }),
@@ -629,6 +693,11 @@ export function createImapClient(config, deps = {}) {
         logger: false
     });
 }
+
+const createSafeImapClient = async (config, deps = {}) => {
+    const { host, pinnedIp } = await resolveSafeMailHostTarget(config.imap_host, deps);
+    return createImapClient({ ...config, imap_host: host }, { ...deps, pinnedIp });
+};
 
 export function createSmtpTransport(config, deps = {}) {
     const pass = resolveAccountPassword(config);
@@ -657,8 +726,7 @@ export function createSmtpTransport(config, deps = {}) {
 export async function testImapConnection(config, deps = {}) {
     let client;
     try {
-        await resolveAndAssertSafeMailHost(config.imap_host, deps);
-        client = createImapClient(config, deps);
+        client = await createSafeImapClient(config, deps);
         await client.connect();
         const list = await client.list();
         return {
@@ -710,8 +778,7 @@ export async function testEmailConnections(config, deps = {}) {
 }
 
 export async function fetchMailboxes(config, deps = {}) {
-    await resolveAndAssertSafeMailHost(config.imap_host, deps);
-    const client = createImapClient(config, deps);
+    const client = await createSafeImapClient(config, deps);
     try {
         await client.connect();
         const list = await client.list({ statusQuery: { messages: true, unseen: true } });
@@ -769,7 +836,6 @@ const formatImapMessageSummary = (msg) => {
  * búsqueda directa en el servidor IMAP (SEARCH) y filtros de no leídos / destacados.
  */
 export async function fetchFolderMessagesPage(config, folder = 'INBOX', options = {}, deps = {}) {
-    await resolveAndAssertSafeMailHost(config.imap_host, deps);
     const safeLimit = Math.min(Math.max(Number.parseInt(options.limit, 10) || 25, 1), 50);
     const safeOffset = Math.max(Number.parseInt(options.offset, 10) || 0, 0);
     const cleanSearch = sanitizeHeaderValue(options.search || '', 120).trim();
@@ -777,7 +843,7 @@ export async function fetchFolderMessagesPage(config, folder = 'INBOX', options 
     const flaggedOnly = Boolean(options.flaggedOnly);
     const useServerFilter = Boolean(cleanSearch || unreadOnly || flaggedOnly);
 
-    const client = createImapClient(config, deps);
+    const client = await createSafeImapClient(config, deps);
     try {
         await client.connect();
         const lock = await client.getMailboxLock(String(folder || 'INBOX'));
@@ -905,8 +971,7 @@ export async function bulkUpdateMessages(config, folder = 'INBOX', rawUids = [],
         throw err;
     }
 
-    await resolveAndAssertSafeMailHost(config.imap_host, deps);
-    const client = createImapClient(config, deps);
+    const client = await createSafeImapClient(config, deps);
     const sourceFolder = String(folder || 'INBOX');
     const uidRange = uids.join(',');
 
@@ -1013,7 +1078,6 @@ export async function parseRfc822Message(rawBuffer) {
 }
 
 export async function getMessageDetails(config, folder = 'INBOX', uid, deps = {}) {
-    await resolveAndAssertSafeMailHost(config.imap_host, deps);
     const cleanUid = Number.parseInt(String(uid), 10);
     if (!Number.isInteger(cleanUid) || cleanUid <= 0) {
         const err = new Error('UID de mensaje inválido.');
@@ -1021,7 +1085,7 @@ export async function getMessageDetails(config, folder = 'INBOX', uid, deps = {}
         throw err;
     }
 
-    const client = createImapClient(config, deps);
+    const client = await createSafeImapClient(config, deps);
     try {
         await client.connect();
         const lock = await client.getMailboxLock(String(folder || 'INBOX'));
@@ -1125,7 +1189,7 @@ export function getAttachmentCacheStats() {
  * (con caché efímera aislada por usuario y límite estricto de memoria para descargas fragmentadas).
  */
 export async function getMessageAttachment(config, folder = 'INBOX', uid, attachmentIndex, deps = {}) {
-    await resolveAndAssertSafeMailHost(config.imap_host, deps);
+    const { host: safeImapHost, pinnedIp } = await resolveSafeMailHostTarget(config.imap_host, deps);
     const cleanUid = Number.parseInt(String(uid), 10);
     if (!Number.isInteger(cleanUid) || cleanUid <= 0) {
         const err = new Error('UID de mensaje inválido.');
@@ -1159,7 +1223,7 @@ export async function getMessageAttachment(config, folder = 'INBOX', uid, attach
         }
     }
 
-    const client = createImapClient(config, deps);
+    const client = createImapClient({ ...config, imap_host: safeImapHost }, { ...deps, pinnedIp });
     try {
         await client.connect();
         const lock = await client.getMailboxLock(String(folder || 'INBOX'));
@@ -1234,8 +1298,7 @@ export async function toggleMessageFlag(config, folder = 'INBOX', uid, flag = '\
         throw err;
     }
 
-    await resolveAndAssertSafeMailHost(config.imap_host, deps);
-    const client = createImapClient(config, deps);
+    const client = await createSafeImapClient(config, deps);
     try {
         await client.connect();
         const lock = await client.getMailboxLock(String(folder || 'INBOX'));
@@ -1262,8 +1325,7 @@ export async function deleteMessage(config, folder = 'INBOX', uid, deps = {}) {
         throw err;
     }
 
-    await resolveAndAssertSafeMailHost(config.imap_host, deps);
-    const client = createImapClient(config, deps);
+    const client = await createSafeImapClient(config, deps);
     try {
         await client.connect();
         const sourceFolder = String(folder || 'INBOX');
@@ -1307,8 +1369,7 @@ const tryAppendToSentFolder = async (config, rawMimeBuffer, deps = {}) => {
     if (!config.imap_host || !rawMimeBuffer) return false;
     let client;
     try {
-        await resolveAndAssertSafeMailHost(config.imap_host, deps);
-        client = createImapClient(config, deps);
+        client = await createSafeImapClient(config, deps);
         await client.connect();
         const list = await client.list();
         const customSent = String(config.sentFolder || deps.sentFolder || '').trim();
@@ -1357,6 +1418,19 @@ export function stripHtmlToText(html) {
     return out.trim();
 }
 
+const decodeHtmlEntitiesForCheck = (raw) => String(raw ?? '')
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => {
+        const cp = Number.parseInt(hex, 16);
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#(\d+);?/g, (_, dec) => {
+        const cp = Number.parseInt(dec, 10);
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&colon;/gi, ':')
+    .replace(/&tab;/gi, '\t')
+    .replace(/&newline;/gi, '\n');
+
 /**
  * Sanitiza HTML saliente preservando tablas, formato y estilos inline seguros.
  */
@@ -1364,28 +1438,42 @@ export function sanitizeOutgoingEmailHtml(rawHtml) {
     if (!rawHtml) return '';
     let clean = String(rawHtml);
 
-    // Eliminar etiquetas peligrosas con su contenido completo
-    clean = clean.replace(/<(script|style|iframe|object|embed|form|xml|noembed|noscript|svg|math|applet|frame|frameset)\b[\s\S]*?<\/\1>/gi, '');
-    // Eliminar etiquetas peligrosas auto-cerradas o huérfanas
-    clean = clean.replace(/<\/?(script|style|iframe|object|embed|form|input|button|textarea|select|meta|link|base|xml|svg|math|applet|frame|frameset|marquee)\b[^>]*>/gi, '');
-    // Eliminar controladores de eventos inline (on*="...", on*='...', on*=...)
-    clean = clean.replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-    // Neutralizar esquemas peligrosos en href y src (javascript:, vbscript:, data:text/html)
-    clean = clean.replace(/\s+(href|src)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi, (match, _attr, _raw, dVal, sVal, uVal) => {
-        const val = String(dVal ?? sVal ?? uVal ?? '').trim();
+    // Iterar hasta estabilizar para bloquear reconstrucción de etiquetas anidadas (<scr<script></script>ipt>)
+    let prev;
+    let guard = 0;
+    do {
+        prev = clean;
+        guard += 1;
+        clean = clean.replace(/<!--[\s\S]*?-->/g, '');
+        clean = clean.replace(/<(script|style|iframe|object|embed|form|xml|noembed|noscript|svg|math|applet|frame|frameset)\b[\s\S]*?<\/\1\s*>/gi, '');
+        clean = clean.replace(/<\/?(script|style|iframe|object|embed|form|input|button|textarea|select|meta|link|base|xml|svg|math|applet|frame|frameset|marquee)\b[^>]*>/gi, '');
+        // Eliminar controladores de eventos inline precedidos por espacio o barra (ej. <img/onerror=...>)
+        clean = clean.replace(/([\s/]+)on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, ' ');
+    } while (clean !== prev && guard < 6);
+
+    // Neutralizar esquemas peligrosos en href, src y xlink:href (incluyendo entidades HTML y SVG/HTML data URLs)
+    clean = clean.replace(/([\s/]+)(href|src|xlink:href|formaction)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi, (match, _sep, _attr, _raw, dVal, sVal, uVal) => {
+        const val = decodeHtmlEntitiesForCheck(String(dVal ?? sVal ?? uVal ?? '')).trim();
         const lower = Array.from(val)
             .filter((ch) => ch.charCodeAt(0) > 31 && ch !== ' ' && ch !== '\t')
             .join('')
             .toLowerCase();
-        if (lower.startsWith('javascript:') || lower.startsWith('vbscript:') || lower.startsWith('data:text/html')) {
+        if (
+            lower.startsWith('javascript:') ||
+            lower.startsWith('vbscript:') ||
+            lower.startsWith('data:text/') ||
+            lower.startsWith('data:image/svg') ||
+            lower.startsWith('data:application/')
+        ) {
             return '';
         }
         return match;
     });
-    // Neutralizar expresiones CSS peligrosas en style
-    clean = clean.replace(/\sstyle\s*=\s*("([^"]*)"|'([^']*)')/gi, (match, _raw, dVal, sVal) => {
-        const val = String(dVal ?? sVal ?? '');
-        if (/expression\s*\(|javascript:|vbscript:|@import|data:text\/html/i.test(val)) {
+
+    // Neutralizar expresiones CSS peligrosas en style (con o sin comillas)
+    clean = clean.replace(/([\s/]+)style\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi, (match, _sep, _raw, dVal, sVal, uVal) => {
+        const val = decodeHtmlEntitiesForCheck(String(dVal ?? sVal ?? uVal ?? ''));
+        if (/expression\s*\(|javascript:|vbscript:|@import|behavior\s*:|-moz-binding|data:text\/|data:image\/svg|url\s*\(\s*['"]?\s*(?:javascript|data:text|data:image\/svg)/i.test(val)) {
             return '';
         }
         return match;
@@ -1572,13 +1660,18 @@ export async function sendEmail(config, payload = {}, deps = {}) {
         }
     }
 
-    // Best-effort: guardar copia en carpeta Sent vía IMAP si hay host configurado
+    // Best-effort: guardar copia en carpeta Sent vía IMAP conservando el mismo Message-ID (sin filtrar BCC)
     let savedToSent = false;
     if (payload.saveToSent !== false && config.imap_host && !deps.skipSentAppend) {
         try {
             const MailComposer = (await import('nodemailer/lib/mail-composer/index.js')).default;
             if (MailComposer) {
-                const rawMime = await new MailComposer(mailOptions).compile().build();
+                const { bcc: _omitBcc, ...sentBaseOptions } = mailOptions;
+                const sentComposerOptions = {
+                    ...sentBaseOptions,
+                    ...(info?.messageId ? { messageId: info.messageId } : {})
+                };
+                const rawMime = await new MailComposer(sentComposerOptions).compile().build();
                 savedToSent = await tryAppendToSentFolder(config, rawMime, deps);
             }
         } catch {
