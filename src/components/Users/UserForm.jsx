@@ -9,7 +9,7 @@ const isAdministratorRole = (roleObj) =>
   String(roleObj?.name || '').trim().toLowerCase() === 'administrador';
 
 const UserForm = ({ onCancel, initialData }) => {
-  const { addUser, updateUser, users, roles } = useInventory();
+  const { addUser, updateUser, users, roles, isAdmin } = useInventory();
   const [error, setError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
@@ -64,6 +64,7 @@ const UserForm = ({ onCancel, initialData }) => {
   const handleChange = (e) => {
     const { name, value } = e.target;
     if (name === 'role_id') {
+      if (!isAdmin) return;
       const selectedRole = roles.find(r => String(r.id) === String(value));
       const isAdm = isAdministratorRole(selectedRole);
       setFormData(prev => ({
@@ -123,14 +124,17 @@ const UserForm = ({ onCancel, initialData }) => {
     }
 
     const selectedRoleObj = roles.find((r) => String(r.id) === String(formData.role_id));
-    const syncedRole = isAdministratorRole(selectedRoleObj) ? 'admin' : 'user';
+    const syncedRole = isAdmin && isAdministratorRole(selectedRoleObj) ? 'admin' : 'user';
+    const safeRoleId = isAdmin
+      ? Number(formData.role_id)
+      : Number(initialData?.role_id || getDefaultNonAdminRole(roles)?.id || formData.role_id);
 
     if (initialData) {
       const payload = {
         username: cleanUsername,
         email: cleanEmail || null,
-        role: syncedRole,
-        role_id: Number(formData.role_id),
+        role: isAdmin ? syncedRole : (initialData.role || 'user'),
+        role_id: safeRoleId,
         isActive: formData.isActive
       };
       if (formData.password && formData.password.trim() !== '') {
@@ -149,7 +153,7 @@ const UserForm = ({ onCancel, initialData }) => {
         email: cleanEmail || null,
         password: formData.password.trim(),
         role: syncedRole,
-        role_id: Number(formData.role_id),
+        role_id: safeRoleId,
         isActive: true
       });
       if (res.success) {
@@ -248,8 +252,8 @@ const UserForm = ({ onCancel, initialData }) => {
           </div>
         </div>
         <div className="form-group">
-          <label className="form-label">Rol del Sistema</label>
-          <select name="role_id" className="form-select" value={formData.role_id} onChange={handleChange} required>
+          <label className="form-label" htmlFor="user-form-role">Rol del Sistema</label>
+          <select id="user-form-role" name="role_id" className="form-select" value={formData.role_id} onChange={handleChange} disabled={!isAdmin} required>
             {!formData.role_id && <option value="">Selecciona un rol...</option>}
             {roles.map(r => (
               <option key={r.id} value={r.id}>
@@ -257,6 +261,11 @@ const UserForm = ({ onCancel, initialData }) => {
               </option>
             ))}
           </select>
+          {!isAdmin && (
+            <p style={{ margin: '0.3rem 0 0', fontSize: '0.73rem', color: 'var(--color-text-light)' }}>
+              Solo un Administrador puede cambiar el rol asignado o modificar permisos elevados.
+            </p>
+          )}
         </div>
 
         <div style={{ marginTop: '2rem', display: 'flex', justifyContent: 'flex-end', gap: '1rem' }}>

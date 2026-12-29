@@ -75,7 +75,7 @@ const UserList = ({ onConfigureAccess }) => {
           </p>
         </div>
         {allowCreate && (
-          <button className="btn btn-primary" onClick={() => { setEditingUser(null); setIsAdding(true); }}>
+          <button type="button" className="btn btn-primary" onClick={() => { setEditingUser(null); setIsAdding(true); }}>
             <Plus size={18} /> Nuevo Usuario
           </button>
         )}
@@ -145,6 +145,7 @@ const UserList = ({ onConfigureAccess }) => {
                       <div style={{ display: 'flex', gap: '0.4rem', justifyContent: 'center', flexWrap: 'wrap' }}>
                         {allowEdit && (
                           <button
+                            type="button"
                             onClick={() => { setEditingUser(u); setIsAdding(true); }}
                             className="btn btn-outline"
                             style={{ padding: '0.25rem 0.5rem', fontSize: '0.8rem' }}
@@ -155,6 +156,7 @@ const UserList = ({ onConfigureAccess }) => {
                         )}
                         {allowAccessMatrix && onConfigureAccess && (
                           <button
+                            type="button"
                             onClick={() => onConfigureAccess(u)}
                             className="btn btn-outline"
                             style={{ padding: '0.25rem 0.5rem', fontSize: '0.8rem', color: 'var(--color-primary)' }}
@@ -176,10 +178,12 @@ const UserList = ({ onConfigureAccess }) => {
                         )}
                         {allowDelete && !isSelf && (
                           <button 
+                            type="button"
                             onClick={() => handleDelete(u)} 
                             className="btn btn-danger" 
                             style={{ padding: '0.25rem 0.5rem', fontSize: '0.8rem' }}
                             title="Eliminar usuario permanentemente"
+                            aria-label={`Eliminar usuario ${u.username}`}
                           >
                             <Trash2 size={13} />
                           </button>

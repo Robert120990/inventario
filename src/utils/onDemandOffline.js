@@ -24,9 +24,15 @@ const FULL_LOCALSTORAGE_MIRROR_KEYS = new Set([
   'insuranceCuts'
 ]);
 
-const SENSITIVE_SNAPSHOT_KEYS = new Set([
+export const SENSITIVE_SNAPSHOT_KEYS = new Set([
   'users',
   'roles',
+  'products',
+  'contractRates',
+  'settings',
+  'categories',
+  'documentTypes',
+  'categoryUnits',
   'dailyCuts',
   'insuranceCuts',
   'movements',
@@ -92,6 +98,7 @@ let _status = {
   dbConnected: true,
   isSyncing: false,
   waitingAuth: false,
+  storageWarning: null,
   lastCheckedAt: null,
   lastSyncedAt: null,
   lastCachedAt: null,
@@ -746,6 +753,7 @@ export const saveOfflineQueue = (queue, userId = undefined) => {
   registerKnownUser(resolvedId);
 
   const activeId = resolveUserId();
+  let lsFailed = false;
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.setItem(storageKey, JSON.stringify(safeQueue));
@@ -755,8 +763,11 @@ export const saveOfflineQueue = (queue, userId = undefined) => {
       }
       markLocalStorageAlive();
     } catch (err) {
+      lsFailed = true;
       console.warn('[OnDemand] Error guardando cola offline en localStorage:', err?.message);
     }
+  } else {
+    lsFailed = true;
   }
 
   idbPut('queues', {
@@ -764,6 +775,20 @@ export const saveOfflineQueue = (queue, userId = undefined) => {
     userId: resolvedId,
     queue: safeQueue,
     updatedAt: new Date().toISOString()
+  }).then((idbOk) => {
+    if (lsFailed && !idbOk && safeQueue.length > 0) {
+      setOnDemandConnectivity({
+        storageWarning: 'No se pudo persistir la cola offline en localStorage ni en IndexedDB. No cierres esta pestaña hasta sincronizar o exportar el paquete OnDemand.'
+      });
+    } else if ((!lsFailed || idbOk) && _status.storageWarning) {
+      setOnDemandConnectivity({ storageWarning: null });
+    }
+  }).catch(() => {
+    if (lsFailed && safeQueue.length > 0) {
+      setOnDemandConnectivity({
+        storageWarning: 'No se pudo persistir la cola offline en localStorage ni en IndexedDB. No cierres esta pestaña hasta sincronizar o exportar el paquete OnDemand.'
+      });
+    }
   });
 
   if (activeId === resolvedId) {
@@ -1039,6 +1064,7 @@ export const retryOfflineOperation = (opId, { forceOverwrite = false, userId = u
     status: 'pending',
     error: null,
     conflictCode: null,
+    nextRetryAt: null,
     forceOverwrite: Boolean(forceOverwrite || item.forceOverwrite),
     body: updatedBody
   };
@@ -1109,6 +1135,7 @@ export const setOnDemandConnectivity = (patch = {}) => {
     prev.dbConnected !== next.dbConnected ||
     prev.isSyncing !== next.isSyncing ||
     prev.waitingAuth !== next.waitingAuth ||
+    prev.storageWarning !== next.storageWarning ||
     prev.lastSyncedAt !== next.lastSyncedAt ||
     prev.lastError !== next.lastError;
 
@@ -1238,6 +1265,18 @@ export const syncOfflineQueueWithServer = async ({
       if (!otherQueue.some((op) => op.id === item.id)) {
         saveOfflineQueue([...otherQueue, item], item.userId);
       }
+      continue;
+    }
+
+    // No reenviar operaciones en estado de conflicto hasta que el usuario las reintente manualmente
+    if (item.status === 'conflict') {
+      remainingQueue.push(item);
+      continue;
+    }
+
+    // Respetar el backoff exponencial programado tras errores temporales (5xx / 408 / 429)
+    if (item.nextRetryAt && Number(item.nextRetryAt) > Date.now()) {
+      remainingQueue.push(item);
       continue;
     }
 

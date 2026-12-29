@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { useInventory } from '../../context/InventoryContext';
 import { exportCorteSeguro, exportCorteSeguroPDF } from '../../utils/exportManager';
-import { formatCurrency, formatDate, formatPrice } from '../../utils/formatUtils';
+import { formatCurrency, formatDate, formatPrice, round2 } from '../../utils/formatUtils';
 import { CONTRACT_INFO } from '../../utils/contractRates';
 import { toast } from 'react-hot-toast';
 import { DatePicker, getLocalDateStr } from '../Common/DatePicker';
@@ -23,6 +23,7 @@ const InsuranceReport = () => {
     categoryUnits, 
     contractRates,
     canExport,
+    canView,
     canCreate,
     canEdit,
     canDelete,
@@ -35,6 +36,7 @@ const InsuranceReport = () => {
   } = useInventory();
 
   const allowExport = canExport('insurance');
+  const canSendEmail = Boolean((canView && canView('email')) || (canCreate && canCreate('email')) || (canEdit && canEdit('email')));
   const allowCreateCut = Boolean((canCreate && canCreate('insurance')) || (canEdit && canEdit('insurance')));
   const allowEditCut = Boolean(canEdit && canEdit('insurance'));
   const allowDeleteCut = canDelete ? canDelete('insurance') : false;
@@ -73,6 +75,7 @@ const InsuranceReport = () => {
   const [saveStatus, setSaveStatus] = useState(null); // 'saving' | 'saved' | null
 
   const autoSaveTimerRef = useRef(null);
+  const saveStatusTimerRef = useRef(null);
   const activeCutRef = useRef(null);
   const isLockedRef = useRef(true);
   const latestStateRef = useRef({
@@ -98,6 +101,10 @@ const InsuranceReport = () => {
       if (autoSaveTimerRef.current) {
         clearTimeout(autoSaveTimerRef.current);
         autoSaveTimerRef.current = null;
+      }
+      if (saveStatusTimerRef.current) {
+        clearTimeout(saveStatusTimerRef.current);
+        saveStatusTimerRef.current = null;
       }
     };
   }, []);
@@ -196,7 +203,7 @@ const InsuranceReport = () => {
           : valuationMetric === 'units'
             ? units
             : pounds;
-      const insuredValue = Number((valuationQty * rate).toFixed(2));
+      const insuredValue = round2(valuationQty * rate);
       const premium = Number((insuredValue * effectiveRatePct).toFixed(4));
 
       return {
@@ -255,14 +262,15 @@ const InsuranceReport = () => {
     };
   }, [reportRows, customRows, startDate, cutoffDate, customerName, warehouseName, premiumRate]);
 
-  const totalInsuredValue = Number(
-    reportRows.reduce((total, row) => total + Number(row.insuredValue || 0), 0).toFixed(2)
+  const totalUnits = reportRows.reduce((total, row) => total + Number(row.units || 0), 0);
+  const totalInsuredValue = round2(
+    reportRows.reduce((total, row) => total + Number(row.insuredValue || 0), 0)
   );
-  const totalPremium = Number(
-    reportRows.reduce((total, row) => total + Number(row.premium || 0), 0).toFixed(2)
+  const totalPremium = round2(
+    reportRows.reduce((total, row) => total + Number(row.premium || 0), 0)
   );
-  const totalIva = Number((totalPremium * ivaRate).toFixed(2));
-  const totalWithIva = Number((totalPremium + totalIva).toFixed(2));
+  const totalIva = round2(totalPremium * ivaRate);
+  const totalWithIva = round2(totalPremium + totalIva);
   const totalPounds = reportRows.reduce((total, row) => total + Number(row.pounds || 0), 0);
   const totalBaskets = reportRows.reduce((total, row) => total + Number(row.baskets || 0), 0);
 
@@ -270,6 +278,7 @@ const InsuranceReport = () => {
     if (!activeCut) return null;
     const totalsObj = {
       ...(activeCut.totalsData || activeCut.totals || {}),
+      totalUnits,
       totalPounds,
       totalBaskets,
       totalInsuredValue,
@@ -296,6 +305,7 @@ const InsuranceReport = () => {
     warehouseName,
     premiumRate,
     customRows,
+    totalUnits,
     totalPounds,
     totalBaskets,
     totalInsuredValue,
@@ -347,14 +357,16 @@ const InsuranceReport = () => {
       const effectiveWarehouse = stateSnap.warehouseName;
       const effectiveRate = stateSnap.premiumRate;
 
-      const calcInsured = Number(rowsPayload.reduce((acc, r) => acc + (Number(r.insuredValue) || 0), 0).toFixed(2));
-      const calcPremium = Number(rowsPayload.reduce((acc, r) => acc + (Number(r.premium) || 0), 0).toFixed(2));
-      const calcIva = Number((calcPremium * ivaRate).toFixed(2));
-      const calcTotalWithIva = Number((calcPremium + calcIva).toFixed(2));
+      const calcUnits = rowsPayload.reduce((acc, r) => acc + (Number(r.units) || 0), 0);
+      const calcInsured = round2(rowsPayload.reduce((acc, r) => acc + (Number(r.insuredValue) || 0), 0));
+      const calcPremium = round2(rowsPayload.reduce((acc, r) => acc + (Number(r.premium) || 0), 0));
+      const calcIva = round2(calcPremium * ivaRate);
+      const calcTotalWithIva = round2(calcPremium + calcIva);
       const calcPounds = rowsPayload.reduce((acc, r) => acc + (Number(r.pounds) || 0), 0);
       const calcBaskets = rowsPayload.reduce((acc, r) => acc + (Number(r.baskets) || 0), 0);
 
       const totalsPayload = {
+        totalUnits: calcUnits,
         totalPounds: calcPounds,
         totalBaskets: calcBaskets,
         totalInsuredValue: calcInsured,
@@ -386,7 +398,11 @@ const InsuranceReport = () => {
           totalsData: totalsPayload
         }) : prev);
         fetchInsuranceCuts().then(cuts => setCutsList(Array.isArray(cuts) ? cuts : []));
-        setTimeout(() => setSaveStatus(null), 3000);
+        if (saveStatusTimerRef.current) clearTimeout(saveStatusTimerRef.current);
+        saveStatusTimerRef.current = setTimeout(() => {
+          saveStatusTimerRef.current = null;
+          setSaveStatus(null);
+        }, 3000);
       } else {
         setSaveStatus(null);
         toast.error('Error al autoguardar cambios en el corte de seguro');
@@ -419,7 +435,7 @@ const InsuranceReport = () => {
         ? (field === 'units' ? numVal : (row.units || 0))
         : (field === 'pounds' ? numVal : (row.pounds || 0));
 
-    row.insuredValue = Number((qty * rate).toFixed(2));
+    row.insuredValue = round2(qty * rate);
     row.premium = Number((row.insuredValue * (Number(premiumRate || 0) / 100)).toFixed(4));
 
     newRows[index] = row;
@@ -528,6 +544,7 @@ const InsuranceReport = () => {
     setIsSavingCut(true);
     try {
       const totalsPayload = {
+        totalUnits,
         totalPounds,
         totalBaskets,
         totalInsuredValue,
@@ -609,14 +626,16 @@ const InsuranceReport = () => {
       // Bloquear: guardar cambios primero y solo si tiene éxito bloquear vía /lock-status
       const stateSnap = latestStateRef.current;
       const rowsPayload = stateSnap.customRows || stateSnap.reportRows || reportRows;
+      const calcUnits = rowsPayload.reduce((acc, r) => acc + Number(r.units || 0), 0);
       const calcPounds = rowsPayload.reduce((acc, r) => acc + Number(r.pounds || 0), 0);
       const calcBaskets = rowsPayload.reduce((acc, r) => acc + Number(r.baskets || 0), 0);
-      const calcInsured = Number(rowsPayload.reduce((acc, r) => acc + Number(r.insuredValue || 0), 0).toFixed(2));
-      const calcPremium = Number(rowsPayload.reduce((acc, r) => acc + Number(r.premium || 0), 0).toFixed(2));
-      const calcIva = Number((calcPremium * ivaRate).toFixed(2));
-      const calcTotalWithIva = Number((calcPremium + calcIva).toFixed(2));
+      const calcInsured = round2(rowsPayload.reduce((acc, r) => acc + Number(r.insuredValue || 0), 0));
+      const calcPremium = round2(rowsPayload.reduce((acc, r) => acc + Number(r.premium || 0), 0));
+      const calcIva = round2(calcPremium * ivaRate);
+      const calcTotalWithIva = round2(calcPremium + calcIva);
 
       const totalsPayload = {
+        totalUnits: calcUnits,
         totalPounds: calcPounds,
         totalBaskets: calcBaskets,
         totalInsuredValue: calcInsured,
@@ -719,11 +738,16 @@ const InsuranceReport = () => {
       const fullCut = await fetchInsuranceCutById(cutSummary.id);
       if (fullCut) {
         activeCutRef.current = fullCut;
-        if (fullCut.startDate) setStartDate(normalizeDateOnly(fullCut.startDate));
-        setCutoffDate(normalizeDateOnly(fullCut.cutoffDate));
+        const normalizedCutoff = normalizeDateOnly(fullCut.cutoffDate);
+        setStartDate(fullCut.startDate ? normalizeDateOnly(fullCut.startDate) : normalizedCutoff);
+        setCutoffDate(normalizedCutoff);
         setCustomerName(fullCut.customerName || 'AVICOLA SALVADOREÑA S.A. DE C.V.');
         setWarehouseName(fullCut.warehouseName || 'ALMACENADORA LIL');
-        setPremiumRate(Number(fullCut.premiumRate || 0.10));
+        setPremiumRate(
+          (fullCut.premiumRate !== null && fullCut.premiumRate !== undefined && fullCut.premiumRate !== '')
+            ? Number(fullCut.premiumRate)
+            : defaultInsuranceRate
+        );
         setActiveCut(fullCut);
         setCustomRows(fullCut.rowsData || []);
         setIsLocked(Boolean(fullCut.isLocked));
@@ -775,6 +799,7 @@ const InsuranceReport = () => {
         premiumRate,
         reportRows,
         totals: {
+          totalUnits,
           totalPounds,
           totalBaskets,
           totalInsuredValue,
@@ -800,6 +825,7 @@ const InsuranceReport = () => {
         premiumRate,
         reportRows,
         totals: {
+          totalUnits,
           totalPounds,
           totalBaskets,
           totalInsuredValue,
@@ -825,6 +851,7 @@ const InsuranceReport = () => {
         periodLabel,
         premiumRate,
         reportRows,
+        totalUnits,
         totalPounds,
         totalBaskets,
         totalInsuredValue,
@@ -849,6 +876,7 @@ const InsuranceReport = () => {
       premiumRate,
       reportRows,
       totals: {
+        totalUnits,
         totalPounds,
         totalBaskets,
         totalInsuredValue,
@@ -864,6 +892,7 @@ const InsuranceReport = () => {
       periodLabel,
       premiumRate,
       reportRows,
+      totalUnits,
       totalPounds,
       totalBaskets,
       totalInsuredValue,
@@ -899,6 +928,7 @@ const InsuranceReport = () => {
     periodLabel,
     premiumRate,
     reportRows,
+    totalUnits,
     totalPounds,
     totalBaskets,
     totalInsuredValue,
@@ -987,6 +1017,7 @@ const InsuranceReport = () => {
           {!activeCut ? (
             allowCreateCut && (
               <button 
+                type="button"
                 className="btn btn-primary" 
                 onClick={handleOpenFreezeModal}
                 title="Congelar y guardar el estado de este corte en la base de datos"
@@ -998,6 +1029,7 @@ const InsuranceReport = () => {
             <>
               {allowEditCut && (
                 <button 
+                  type="button"
                   className={`btn ${isLocked ? 'btn-outline' : 'btn-primary'}`}
                   onClick={handleToggleLock}
                   title={isLocked ? 'Desbloquear corte para editar cantidades o tarifas' : 'Bloquear y cerrar corte guardando cambios'}
@@ -1015,16 +1047,27 @@ const InsuranceReport = () => {
                   activeCut.dte_numero_control
                 );
                 if (!isBilled && !allowEditCut) return null;
+                const billingDisabled = !isBilled && (!isLocked || saveStatus === 'saving');
+                const billingTooltip = isBilled
+                  ? 'Consultar comprobante DTE-03 emitido en SIPE'
+                  : saveStatus === 'saving'
+                    ? 'Espera a que finalice el autoguardado antes de facturar en SIPE'
+                    : !isLocked
+                      ? 'Debes bloquear y cerrar el corte antes de emitir el DTE en SIPE'
+                      : 'Emitir Comprobante de Crédito Fiscal (DTE-03) en SIPE como Inversiones LIL';
                 return (
                   <button
+                    type="button"
                     className="btn btn-primary"
+                    disabled={billingDisabled}
                     style={{
-                      backgroundColor: isBilled ? '#059669' : '#10b981',
-                      borderColor: isBilled ? '#059669' : '#10b981',
-                      color: '#ffffff'
+                      backgroundColor: billingDisabled ? '#64748b' : (isBilled ? '#059669' : '#10b981'),
+                      borderColor: billingDisabled ? '#64748b' : (isBilled ? '#059669' : '#10b981'),
+                      color: '#ffffff',
+                      opacity: billingDisabled ? 0.65 : 1
                     }}
                     onClick={() => setBillingModalOpen(true)}
-                    title={isBilled ? 'Consultar comprobante DTE-03 emitido en SIPE' : 'Emitir Comprobante de Crédito Fiscal (DTE-03) en SIPE como Inversiones LIL'}
+                    title={billingTooltip}
                   >
                     <Receipt size={18} />
                     {isBilled ? 'Ver DTE Emitido' : 'Facturar en SIPE (LIL)'}
@@ -1036,6 +1079,7 @@ const InsuranceReport = () => {
 
           {/* Botón Historial de Cortes */}
           <button 
+            type="button"
             className="btn btn-outline" 
             onClick={handleOpenHistory}
             title="Ver historial de cortes de seguro congelados"
@@ -1045,13 +1089,13 @@ const InsuranceReport = () => {
 
           {allowExport && (
             <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-              <button className="btn btn-outline" onClick={handleExportXlsx} title="Descargar en Excel (.xlsx)">
+              <button type="button" className="btn btn-outline" onClick={handleExportXlsx} title="Descargar en Excel (.xlsx)">
                 <FileSpreadsheet size={16} /> Excel
               </button>
-              <button className="btn btn-outline" onClick={handleExportCsv} title="Descargar en CSV">
+              <button type="button" className="btn btn-outline" onClick={handleExportCsv} title="Descargar en CSV">
                 <Download size={16} /> CSV
               </button>
-              <button className="btn btn-outline" onClick={handleExportPdf} title="Descargar reporte en PDF">
+              <button type="button" className="btn btn-outline" onClick={handleExportPdf} title="Descargar reporte en PDF">
                 <FileOutput size={16} /> PDF
               </button>
               <button
@@ -1068,6 +1112,7 @@ const InsuranceReport = () => {
                       premiumRate,
                       rowsData: reportRows,
                       totals: {
+                        totalUnits,
                         totalPounds,
                         totalBaskets,
                         totalInsuredValue,
@@ -1086,14 +1131,16 @@ const InsuranceReport = () => {
               >
                 <ClipboardCopy size={16} /> Copiar Datos
               </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => setEmailModalOpen(true)}
-                title="Enviar corte de seguro por correo electrónico (SMTP)"
-              >
-                <Mail size={16} /> Enviar Correo
-              </button>
+              {canSendEmail && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => setEmailModalOpen(true)}
+                  title="Enviar corte de seguro por correo electrónico (SMTP)"
+                >
+                  <Mail size={16} /> Enviar Correo
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1140,7 +1187,8 @@ const InsuranceReport = () => {
                   (activeCut.dte_status && activeCut.dte_status !== 'UNBILLED') ||
                   activeCut.dteNumeroControl ||
                   activeCut.dte_numero_control) && (
-                  <span
+                  <button
+                    type="button"
                     onClick={() => setBillingModalOpen(true)}
                     style={{
                       fontSize: '0.7rem',
@@ -1159,7 +1207,7 @@ const InsuranceReport = () => {
                   >
                     <CheckCircle2 size={12} />
                     Facturado DTE: {activeCut.dteNumeroControl || activeCut.dte_numero_control || activeCut.dteStatus || activeCut.dte_status}
-                  </span>
+                  </button>
                 )}
                 {saveStatus === 'saving' && (
                   <span className="badge badge-warning" style={{ fontSize: '0.7rem', display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
@@ -1179,26 +1227,42 @@ const InsuranceReport = () => {
           </div>
 
           <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-            {(allowEditCut ||
-              (activeCut.dteStatus && activeCut.dteStatus !== 'UNBILLED') ||
-              (activeCut.dte_status && activeCut.dte_status !== 'UNBILLED') ||
-              activeCut.dteNumeroControl ||
-              activeCut.dte_numero_control) && (
-              <button
-                className="btn btn-outline"
-                style={{
-                  fontSize: '0.8rem',
-                  padding: '0.4rem 0.75rem',
-                  borderColor: 'rgba(16, 185, 129, 0.45)',
-                  color: '#059669'
-                }}
-                onClick={() => setBillingModalOpen(true)}
-                title="Abrir módulo de Facturación Electrónica SIPE (DTE-03)"
-              >
-                <Receipt size={14} /> Facturación SIPE
-              </button>
-            )}
+            {(() => {
+              const isBilled = Boolean(
+                (activeCut.dteStatus && activeCut.dteStatus !== 'UNBILLED') ||
+                (activeCut.dte_status && activeCut.dte_status !== 'UNBILLED') ||
+                activeCut.dteNumeroControl ||
+                activeCut.dte_numero_control
+              );
+              if (!allowEditCut && !isBilled) return null;
+              const billingDisabled = !isBilled && (!isLocked || saveStatus === 'saving');
+              return (
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={billingDisabled}
+                  style={{
+                    fontSize: '0.8rem',
+                    padding: '0.4rem 0.75rem',
+                    borderColor: billingDisabled ? 'var(--color-border)' : 'rgba(16, 185, 129, 0.45)',
+                    color: billingDisabled ? 'var(--color-text-muted)' : '#059669',
+                    opacity: billingDisabled ? 0.6 : 1
+                  }}
+                  onClick={() => setBillingModalOpen(true)}
+                  title={
+                    billingDisabled
+                      ? (saveStatus === 'saving'
+                          ? 'Espera a que finalice el autoguardado antes de facturar en SIPE'
+                          : 'Debes bloquear y cerrar el corte antes de emitir el DTE en SIPE')
+                      : 'Abrir módulo de Facturación Electrónica SIPE (DTE-03)'
+                  }
+                >
+                  <Receipt size={14} /> Facturación SIPE
+                </button>
+              );
+            })()}
             <button 
+              type="button"
               className="btn btn-outline" 
               style={{ fontSize: '0.8rem', padding: '0.4rem 0.75rem' }} 
               onClick={handleBackToLive}
@@ -1468,7 +1532,7 @@ const InsuranceReport = () => {
                 <tr style={{ fontWeight: 'bold', backgroundColor: 'var(--color-surface)' }}>
                   <td></td>
                   <td>TOTAL</td>
-                  <td></td>
+                  <td style={{ textAlign: 'right' }}>{totalUnits.toLocaleString('en-US')}</td>
                   <td style={{ textAlign: 'right' }}>{totalPounds.toLocaleString('en-US', { maximumFractionDigits: 2 })}</td>
                   <td style={{ textAlign: 'right' }}>{totalBaskets.toLocaleString('en-US', { maximumFractionDigits: 2 })}</td>
                   <td></td>

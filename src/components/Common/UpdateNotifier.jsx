@@ -83,6 +83,7 @@ export const UpdateNotifier = () => {
             </div>
 
             <button
+              type="button"
               onClick={() => {
                 isToastActiveRef.current = false;
                 snoozedUntilRef.current = Date.now() + 10 * 60 * 1000; // Snooze 10 min
@@ -97,6 +98,7 @@ export const UpdateNotifier = () => {
                 display: 'flex'
               }}
               title="Cerrar aviso"
+              aria-label="Cerrar aviso de actualización"
             >
               <X size={16} />
             </button>
@@ -115,6 +117,7 @@ export const UpdateNotifier = () => {
           {/* Action Buttons */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.25rem' }}>
             <button
+              type="button"
               onClick={() => {
                 toast.dismiss(t.id);
                 triggerUpdate();
@@ -133,6 +136,7 @@ export const UpdateNotifier = () => {
             </button>
 
             <button
+              type="button"
               onClick={() => {
                 isToastActiveRef.current = false;
                 snoozedUntilRef.current = Date.now() + 10 * 60 * 1000;

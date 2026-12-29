@@ -8,12 +8,17 @@ import nodemailer from 'nodemailer';
 const GCM_PREFIX = 'gcm:';
 const GCM_IV_LENGTH = 12;
 const MAX_MESSAGE_BYTES = 50 * 1024 * 1024; // 50 MB
-const MAX_ATTACHMENT_PREVIEW_BYTES = 3 * 1024 * 1024; // 3 MB inline JSON; mayores se sirven por streaming binario
+const MAX_ATTACHMENT_PREVIEW_BYTES = 3 * 1024 * 1024; // 3 MB por adjunto individual
+const MAX_TOTAL_INLINE_ATTACHMENT_BYTES = Math.floor(1.5 * 1024 * 1024); // 1.5 MB acumulado raw (~2 MB base64) seguro bajo tope 4.5 MB Vercel
 const ATTACHMENT_CACHE_TTL_MS = 90 * 1000;
 const ATTACHMENT_CACHE_MAX_ENTRIES = 3;
 const ATTACHMENT_CACHE_MAX_BYTES = 24 * 1024 * 1024;
 const ATTACHMENT_CACHE_TOTAL_MAX_BYTES = 24 * 1024 * 1024;
 const attachmentBufferCache = new Map();
+
+const STANDARD_IMAP_PORTS = new Set([143, 993]);
+const STANDARD_SMTP_PORTS = new Set([25, 465, 587, 2525]);
+const STANDARD_MAIL_PORTS = new Set([25, 143, 465, 587, 993, 2525]);
 
 const MIME_BY_EXTENSION = {
     '.pdf': 'application/pdf',
@@ -422,7 +427,9 @@ export function mergeHarvestedContacts(existingContacts = [], harvested = [], op
 
 const BLOCKED_EXTENSIONS = new Set([
     '.exe', '.bat', '.cmd', '.sh', '.ps1', '.js', '.mjs', '.cjs',
-    '.msi', '.vbs', '.scr', '.com', '.pif', '.jar', '.hta'
+    '.msi', '.vbs', '.scr', '.com', '.pif', '.jar', '.hta',
+    '.html', '.htm', '.svg', '.xhtml', '.lnk', '.iso', '.chm',
+    '.dll', '.docm', '.xlsm', '.pptm', '.reg', '.wsf', '.wsh'
 ]);
 
 const ALLOWED_IMAP_FLAGS = new Set(['\\Seen', '\\Flagged']);
@@ -448,6 +455,18 @@ const getEncryptionKey = () => {
     return crypto.createHash('sha256').update(String(secret)).digest();
 };
 
+const getPreviousEncryptionKey = () => {
+    const prevSecret = process.env.EMAIL_ENCRYPTION_KEY_PREV;
+    if (!prevSecret) return null;
+    return crypto.createHash('sha256').update(String(prevSecret)).digest();
+};
+
+const createDecryptFailureError = () => {
+    const err = new Error('No se pudo descifrar la contraseña guardada. Vuelve a guardarla en configuración.');
+    err.statusCode = 400;
+    return err;
+};
+
 /**
  * Cifra una contraseña con AES-256-GCM autenticado.
  * Formato: gcm:<ivHex>:<authTagHex>:<cipherHex>
@@ -463,38 +482,52 @@ export function encryptPassword(plainText) {
 }
 
 /**
- * Descifra una contraseña cifrada con AES-256-GCM o mantiene retrocompatibilidad con AES-256-CBC legacy.
+ * Descifra una contraseña cifrada con AES-256-GCM (con rotación EMAIL_ENCRYPTION_KEY_PREV)
+ * o mantiene retrocompatibilidad con AES-256-CBC legacy.
  */
 export function decryptPassword(stored) {
     if (!stored) return '';
     const raw = String(stored);
-    const key = getEncryptionKey();
+    const candidateKeys = [getEncryptionKey(), getPreviousEncryptionKey()].filter(Boolean);
 
     if (raw.startsWith(GCM_PREFIX)) {
         const parts = raw.slice(GCM_PREFIX.length).split(':');
         if (parts.length !== 3) {
-            throw new Error('Formato de contraseña cifrada inválido.');
+            throw createDecryptFailureError();
         }
         const [ivHex, tagHex, cipherHex] = parts;
+        if (!/^[0-9a-fA-F]+$/.test(ivHex) || !/^[0-9a-fA-F]+$/.test(tagHex) || (cipherHex && !/^[0-9a-fA-F]+$/.test(cipherHex))) {
+            throw createDecryptFailureError();
+        }
         const iv = Buffer.from(ivHex, 'hex');
         const authTag = Buffer.from(tagHex, 'hex');
         const encrypted = Buffer.from(cipherHex, 'hex');
-        const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-        decipher.setAuthTag(authTag);
-        return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8');
+        for (const key of candidateKeys) {
+            try {
+                const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+                decipher.setAuthTag(authTag);
+                return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8');
+            } catch {
+                // Intentar siguiente clave (rotación zero-downtime)
+            }
+        }
+        throw createDecryptFailureError();
     }
 
     // Compatibilidad con formato legacy <ivHex>:<cipherHex> (AES-256-CBC)
     const parts = raw.split(':');
     if (parts.length >= 2 && /^[0-9a-fA-F]{32}$/.test(parts[0])) {
-        try {
-            const iv = Buffer.from(parts.shift(), 'hex');
-            const encrypted = Buffer.from(parts.join(':'), 'hex');
-            const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
-            return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8');
-        } catch {
-            throw new Error('No se pudo descifrar la contraseña legacy guardada. Vuelve a guardarla en la configuración.');
+        const iv = Buffer.from(parts.shift(), 'hex');
+        const encrypted = Buffer.from(parts.join(':'), 'hex');
+        for (const key of candidateKeys) {
+            try {
+                const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
+                return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8');
+            } catch {
+                // Intentar siguiente clave
+            }
         }
+        throw createDecryptFailureError();
     }
 
     return raw;
@@ -525,11 +558,16 @@ export function sanitizeAttachmentFilename(name) {
 const isPrivateOrReservedIpv4 = (ip) => {
     const octets = ip.split('.').map(Number);
     if (octets.length !== 4 || octets.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true;
-    const [a, b] = octets;
+    const [a, b, c] = octets;
     if (a === 0 || a === 10 || a === 127) return true;
     if (a === 169 && b === 254) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
+    if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24 IETF Protocol Assignments
+    if (a === 192 && b === 0 && c === 2) return true; // 192.0.2.0/24 TEST-NET-1
+    if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 Benchmarking
+    if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24 TEST-NET-2
+    if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24 TEST-NET-3
     if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
     if (a >= 224) return true; // Multicast / reserved
     return false;
@@ -578,22 +616,46 @@ const isPrivateOrReservedIpv6 = (ip) => {
     if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
         return isPrivateOrReservedIpv4(groupsToIpv4(groups[6], groups[7]));
     }
+    // SIIT IPv4-translated (::ffff:0:0:0/96)
+    if (groups.slice(0, 4).every((g) => g === 0) && groups[4] === 0xffff && groups[5] === 0) {
+        return true;
+    }
     // IPv4-compatible legacy (::a.b.c.d)
     if (groups.slice(0, 6).every((g) => g === 0) && (groups[6] !== 0 || groups[7] > 1)) {
         return isPrivateOrReservedIpv4(groupsToIpv4(groups[6], groups[7]));
     }
-    // NAT64 well-known prefix (64:ff9b::/96)
+    // NAT64 well-known prefix (64:ff9b::/96) y local-use (64:ff9b:1::/48)
     if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0)) {
         return isPrivateOrReservedIpv4(groupsToIpv4(groups[6], groups[7]));
+    }
+    if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0x0001) {
+        return true;
     }
     // 6to4 (2002::/16)
     if (groups[0] === 0x2002) {
         return isPrivateOrReservedIpv4(groupsToIpv4(groups[1], groups[2]));
     }
+    // Discard-Only (0100::/64)
+    if (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) {
+        return true;
+    }
+    // Teredo (2001:0000::/32)
+    if (groups[0] === 0x2001 && groups[1] === 0x0000) {
+        return true;
+    }
+    // Benchmarking (2001:2::/48)
+    if (groups[0] === 0x2001 && groups[1] === 0x0002 && groups[2] === 0x0000) {
+        return true;
+    }
+    // ORCHID (2001:10::/28) y ORCHIDv2 (2001:20::/28)
+    if (groups[0] === 0x2001 && ((groups[1] & 0xfff0) === 0x0010 || (groups[1] & 0xfff0) === 0x0020)) {
+        return true;
+    }
 
     const first = groups[0];
     if ((first & 0xfe00) === 0xfc00) return true; // fc00::/7 Unique local
     if ((first & 0xffc0) === 0xfe80) return true; // fe80::/10 Link-local
+    if ((first & 0xffc0) === 0xfec0) return true; // fec0::/10 Deprecated site-local
     if ((first & 0xff00) === 0xff00) return true; // ff00::/8 Multicast
     if (groups[0] === 0x2001 && groups[1] === 0x0db8) return true; // 2001:db8::/32 Documentation
     return false;
@@ -623,18 +685,29 @@ export function validateMailHost(rawHost) {
 
     const allowPrivate = process.env.ALLOW_PRIVATE_MAIL_HOST === 'true';
     const lower = host.toLowerCase();
+    const ipType = net.isIP(host);
 
     if (!allowPrivate) {
         if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local') || lower.endsWith('.internal')) {
             return { valid: false, error: 'No se permiten servidores de correo locales o internos.' };
         }
-        if (net.isIP(host) !== 0 && isPrivateIp(host)) {
+        if (ipType !== 0 && isPrivateIp(host)) {
             return { valid: false, error: 'No se permiten direcciones IP privadas, loopback o reservadas para correo.' };
         }
     }
 
-    if (net.isIP(host) === 0 && !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(host)) {
-        return { valid: false, error: 'Formato de servidor de correo inválido.' };
+    if (ipType === 0) {
+        if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(host)) {
+            return { valid: false, error: 'Formato de servidor de correo inválido.' };
+        }
+        const labels = lower.split('.');
+        const isNumericOrHexLabel = (lbl) => /^(?:0x[0-9a-f]+|\d+)$/i.test(lbl);
+        if (labels.every(isNumericOrHexLabel) || /^\d+$/.test(labels[labels.length - 1])) {
+            return { valid: false, error: 'Formato de servidor de correo inválido (IP numérica u ofuscada no permitida).' };
+        }
+        if (!allowPrivate && labels.length < 2) {
+            return { valid: false, error: 'El servidor de correo debe ser un nombre de dominio completo (FQDN) o una dirección IP pública.' };
+        }
     }
 
     return { valid: true, host };
@@ -745,13 +818,27 @@ export function createSafeDnsLookup(deps = {}) {
     };
 }
 
-export function validatePort(rawPort, fallback) {
+export function validatePort(rawPort, fallback, protocol = null) {
     if (rawPort === undefined || rawPort === null || rawPort === '') return fallback;
     const n = Number.parseInt(String(rawPort), 10);
     if (!Number.isInteger(n) || n < 1 || n > 65535) {
         const err = new Error(`Puerto inválido (${rawPort}). Debe estar entre 1 y 65535.`);
         err.statusCode = 400;
         throw err;
+    }
+    if (process.env.ALLOW_NONSTANDARD_MAIL_PORTS !== 'true') {
+        const proto = String(protocol || '').toLowerCase();
+        let allowed = STANDARD_MAIL_PORTS;
+        if (proto === 'imap' || (!proto && (fallback === 993 || fallback === 143))) {
+            allowed = STANDARD_IMAP_PORTS;
+        } else if (proto === 'smtp' || (!proto && (fallback === 465 || fallback === 587 || fallback === 25 || fallback === 2525))) {
+            allowed = STANDARD_SMTP_PORTS;
+        }
+        if (!allowed.has(n)) {
+            const err = new Error(`Puerto no permitido (${n}). Usa un puerto estándar de correo (${Array.from(allowed).join(', ')}).`);
+            err.statusCode = 400;
+            throw err;
+        }
     }
     return n;
 }
@@ -871,7 +958,15 @@ export function validateAttachments(rawAttachments = [], limits = {}) {
             return { valid: false, error: `El tamaño total de los adjuntos excede el límite máximo de ${limitMb} MB.` };
         }
 
-        const contentType = sanitizeHeaderValue(att.contentType || 'application/octet-stream', 120);
+        const rawContentType = sanitizeHeaderValue(att.contentType || 'application/octet-stream', 120);
+        const strippedMime = rawContentType.replace(/;\s*charset\s*=\s*"?[a-z0-9_-]+"?$/i, '').trim().toLowerCase();
+        if (att.contentType && !/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(strippedMime)) {
+            return { valid: false, error: `Tipo MIME inválido en el adjunto "${safeName}".` };
+        }
+        const isActiveMime = strippedMime === 'text/html'
+            || strippedMime === 'application/xhtml+xml'
+            || strippedMime === 'image/svg+xml';
+        const contentType = (!strippedMime || isActiveMime) ? 'application/octet-stream' : strippedMime;
         normalized.push({
             filename: safeName,
             content: buf,
@@ -893,21 +988,52 @@ const resolveAccountPassword = (config) => {
     return decryptPassword(config.password);
 };
 
+const sanitizeMailConnectionError = (error, protocol = 'IMAP') => {
+    if (Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 500) {
+        return error.message || `Error de configuración ${protocol}.`;
+    }
+    if (process.env.NODE_ENV !== 'production') {
+        return error?.message || `No se pudo conectar al servidor ${protocol}.`;
+    }
+    const raw = `${error?.code || ''} ${error?.responseCode || ''} ${error?.message || ''}`.toLowerCase();
+    if (/eauth|535|auth|credential|password|login/.test(raw)) {
+        return `Credenciales rechazadas por el servidor ${protocol}. Verifica el usuario y la contraseña.`;
+    }
+    if (/etimedout|esockettimedout|timeout|timed out/.test(raw)) {
+        return `Tiempo de espera agotado al conectar con el servidor ${protocol}. Verifica host y puerto.`;
+    }
+    if (/enotfound|eai_again|dns/.test(raw)) {
+        return `No se encontró el servidor ${protocol}. Verifica el nombre del host.`;
+    }
+    if (/econnrefused|econnreset|ehostunreach|enetunreach/.test(raw)) {
+        return `Conexión rechazada o interrumpida por el servidor ${protocol}. Verifica puerto y cifrado SSL/TLS.`;
+    }
+    if (/cert|tls|ssl|self_signed|unable_to_verify/.test(raw)) {
+        return `Error de certificado TLS/SSL al conectar con ${protocol}. Verifica el cifrado SSL/TLS.`;
+    }
+    return `No se pudo establecer conexión con el servidor ${protocol}. Verifica host, puerto, cifrado y credenciales.`;
+};
+
 export function createImapClient(config, deps = {}) {
     const pass = resolveAccountPassword(config);
-    const port = validatePort(config.imap_port, 993);
+    const port = validatePort(config.imap_port, 993, 'imap');
     const secure = config.imap_secure !== false && config.imap_secure !== 0 && config.imap_secure !== '0';
     const rejectUnauthorized = config.imap_tls_reject_unauthorized !== false && config.imap_tls_reject_unauthorized !== 0 && config.imap_tls_reject_unauthorized !== '0';
     const ClientClass = deps.ImapFlow || ImapFlow;
     const originalHost = String(config.imap_host || '').trim();
-    const shouldPinIp = Boolean(deps.pinnedIp && !deps.ImapFlow && net.isIP(originalHost) === 0);
+    const isHostDomain = Boolean(originalHost && net.isIP(originalHost) === 0);
+    const shouldPinIp = Boolean(deps.pinnedIp && !deps.ImapFlow && isHostDomain);
+    const tlsConfig = {
+        ...(rejectUnauthorized ? {} : { rejectUnauthorized: false }),
+        ...(shouldPinIp ? { servername: originalHost } : {})
+    };
 
-    return new ClientClass({
+    const client = new ClientClass({
         host: shouldPinIp ? deps.pinnedIp : originalHost,
         ...(shouldPinIp ? { servername: originalHost } : {}),
         port,
         secure,
-        ...(rejectUnauthorized ? {} : { tls: { rejectUnauthorized: false } }),
+        ...(Object.keys(tlsConfig).length > 0 ? { tls: tlsConfig } : {}),
         auth: {
             user: String(config.auth_username || config.email || '').trim(),
             pass
@@ -917,6 +1043,17 @@ export function createImapClient(config, deps = {}) {
         socketTimeout: 20000,
         logger: false
     });
+
+    // Adjuntar manejador de errores inmediatamente para prevenir ERR_UNHANDLED_ERROR en sockets async
+    if (typeof client?.on === 'function') {
+        client.on('error', (err) => {
+            if (process.env.NODE_ENV !== 'test') {
+                console.error('[IMAP Client Error]', err?.code || err?.message || 'socket error');
+            }
+        });
+    }
+
+    return client;
 }
 
 const createSafeImapClient = async (config, deps = {}) => {
@@ -926,18 +1063,24 @@ const createSafeImapClient = async (config, deps = {}) => {
 
 export function createSmtpTransport(config, deps = {}) {
     const pass = resolveAccountPassword(config);
-    const port = validatePort(config.smtp_port, 465);
+    const port = validatePort(config.smtp_port, 465, 'smtp');
     const secure = config.smtp_secure !== false && config.smtp_secure !== 0 && config.smtp_secure !== '0';
     const rejectUnauthorized = config.smtp_tls_reject_unauthorized !== false && config.smtp_tls_reject_unauthorized !== 0 && config.smtp_tls_reject_unauthorized !== '0';
     const createTransport = deps.createTransport || nodemailer.createTransport;
-    const safeLookup = !deps.createTransport ? createSafeDnsLookup(deps) : undefined;
+    const originalHost = String(config.smtp_host || '').trim();
+    const isHostDomain = Boolean(originalHost && net.isIP(originalHost) === 0);
+    const shouldPinIp = Boolean(deps.pinnedIp && isHostDomain);
+    const tlsConfig = {
+        ...(rejectUnauthorized ? {} : { rejectUnauthorized: false }),
+        ...(isHostDomain ? { servername: originalHost } : {})
+    };
 
     return createTransport({
-        host: String(config.smtp_host || '').trim(),
+        host: shouldPinIp ? deps.pinnedIp : originalHost,
+        ...(isHostDomain ? { servername: originalHost } : {}),
         port,
         secure,
-        ...(rejectUnauthorized ? {} : { tls: { rejectUnauthorized: false } }),
-        ...(safeLookup ? { dnsLookup: safeLookup } : {}),
+        ...(Object.keys(tlsConfig).length > 0 ? { tls: tlsConfig } : {}),
         auth: {
             user: String(config.auth_username || config.email || '').trim(),
             pass
@@ -962,7 +1105,7 @@ export async function testImapConnection(config, deps = {}) {
         return {
             ok: false,
             mailboxes: [],
-            error: error?.message || 'No se pudo conectar al servidor IMAP.'
+            error: sanitizeMailConnectionError(error, 'IMAP')
         };
     } finally {
         if (client) {
@@ -974,14 +1117,14 @@ export async function testImapConnection(config, deps = {}) {
 export async function testSmtpConnection(config, deps = {}) {
     let transporter;
     try {
-        await resolveAndAssertSafeMailHost(config.smtp_host, deps);
-        transporter = createSmtpTransport(config, deps);
+        const { host, pinnedIp } = await resolveSafeMailHostTarget(config.smtp_host, deps);
+        transporter = createSmtpTransport({ ...config, smtp_host: host }, { ...deps, pinnedIp });
         await transporter.verify();
         return { ok: true };
     } catch (error) {
         return {
             ok: false,
-            error: error?.message || 'No se pudo conectar al servidor SMTP.'
+            error: sanitizeMailConnectionError(error, 'SMTP')
         };
     } finally {
         if (transporter && typeof transporter.close === 'function') {
@@ -1299,15 +1442,17 @@ export async function syncContactsFromMailbox(config, options = {}, deps = {}) {
         : PRIORITY_CONTACT_DOMAINS;
     const includePrioritySearch = options.includePrioritySearch !== false;
     const maxPrioritySearchHits = Math.min(Math.max(Number(options.maxPrioritySearchHits) || 600, 50), 4000);
+    const deadlineMs = Math.min(Math.max(Number(options.deadlineMs) || 18000, 500), 25000);
+    const deadlineAt = Date.now() + deadlineMs;
 
     const client = await createSafeImapClient(config, deps);
-    await client.connect();
 
     const stats = {
         sentFolder: null,
         inboxFolder: 'INBOX',
         sentScanned: 0,
-        inboxScanned: 0
+        inboxScanned: 0,
+        timedOut: false
     };
     const contactsMap = new Map();
 
@@ -1343,6 +1488,7 @@ export async function syncContactsFromMailbox(config, options = {}, deps = {}) {
     };
 
     try {
+        await client.connect();
         const mailboxes = await client.list();
         const customSent = String(options.sentFolder || config.sentFolder || '').trim();
         const sentBox = customSent
@@ -1354,7 +1500,10 @@ export async function syncContactsFromMailbox(config, options = {}, deps = {}) {
         stats.inboxFolder = inboxBox;
 
         const scanFolder = async (folderPath, source, recentLimit) => {
-            if (!folderPath) return 0;
+            if (!folderPath || Date.now() >= deadlineAt) {
+                if (Date.now() >= deadlineAt) stats.timedOut = true;
+                return 0;
+            }
             const lock = await client.getMailboxLock(folderPath, { readOnly: true });
             try {
                 const total = Number(client.mailbox?.exists || 0);
@@ -1365,8 +1514,13 @@ export async function syncContactsFromMailbox(config, options = {}, deps = {}) {
 
                 if (includePrioritySearch && total > recentLimit) {
                     const extraHits = [];
+                    outerSearch:
                     for (const domain of priorityDomains) {
                         for (const field of ['from', 'to', 'cc']) {
+                            if (Date.now() >= deadlineAt) {
+                                stats.timedOut = true;
+                                break outerSearch;
+                            }
                             try {
                                 const hits = await client.search({ [field]: domain });
                                 if (Array.isArray(hits)) {
@@ -1389,6 +1543,10 @@ export async function syncContactsFromMailbox(config, options = {}, deps = {}) {
                 const seqs = Array.from(seqSet).sort((a, b) => a - b);
                 let scanned = 0;
                 for (let i = 0; i < seqs.length; i += 400) {
+                    if (Date.now() >= deadlineAt) {
+                        stats.timedOut = true;
+                        break;
+                    }
                     const chunk = seqs.slice(i, i + 400);
                     for await (const msg of client.fetch(chunk, { envelope: true })) {
                         scanned += 1;
@@ -1398,6 +1556,10 @@ export async function syncContactsFromMailbox(config, options = {}, deps = {}) {
                         for (const a of (env.to || [])) recordAddress(a, source, false);
                         for (const a of (env.cc || [])) recordAddress(a, source, false);
                         for (const a of (env.bcc || [])) recordAddress(a, source, false);
+                        if (Date.now() >= deadlineAt) {
+                            stats.timedOut = true;
+                            break;
+                        }
                     }
                 }
                 return scanned;
@@ -1409,7 +1571,11 @@ export async function syncContactsFromMailbox(config, options = {}, deps = {}) {
         if (sentBox) {
             stats.sentScanned = await scanFolder(sentBox, 'sent', sentLimit);
         }
-        stats.inboxScanned = await scanFolder(inboxBox, 'recv', inboxLimit);
+        if (Date.now() < deadlineAt) {
+            stats.inboxScanned = await scanFolder(inboxBox, 'recv', inboxLimit);
+        } else {
+            stats.timedOut = true;
+        }
     } finally {
         try { await client.logout(); } catch { try { client.close?.(); } catch { /* noop */ } }
     }
@@ -1588,7 +1754,7 @@ export async function bulkUpdateMessages(config, folder = 'INBOX', rawUids = [],
 
 export async function parseRfc822Message(rawBuffer) {
     const parsed = await PostalMime.parse(rawBuffer);
-    const attachments = (parsed.attachments || []).map((att, index) => {
+    const prepared = (parsed.attachments || []).map((att, index) => {
         const attBuf = Buffer.isBuffer(att.content)
             ? att.content
             : (att.content instanceof ArrayBuffer
@@ -1598,15 +1764,42 @@ export async function parseRfc822Message(rawBuffer) {
                     : Buffer.from(String(att.content || ''), 'utf8')));
         const safeName = sanitizeAttachmentFilename(att.filename || `adjunto-${index + 1}`);
         const resolvedMime = resolveAttachmentMimeType(safeName, att.mimeType);
-        const inlineEligible = attBuf.length < MAX_ATTACHMENT_PREVIEW_BYTES;
+        const isInlineCidImage = Boolean(att.contentId && /^image\//i.test(resolvedMime));
         return {
             index,
+            attBuf,
             filename: safeName,
             contentType: resolvedMime,
             size: attBuf.length,
             contentId: att.contentId || null,
+            isInlineCidImage
+        };
+    });
+
+    // Presupuesto acumulativo inline de 1.5 MB raw (~2 MB Base64), priorizando imágenes inline CID
+    let remainingInlineBudget = MAX_TOTAL_INLINE_ATTACHMENT_BYTES;
+    const inlineAllowedIdx = new Set();
+    const prioritizedOrder = [
+        ...prepared.filter((item) => item.isInlineCidImage),
+        ...prepared.filter((item) => !item.isInlineCidImage)
+    ];
+    for (const item of prioritizedOrder) {
+        if (item.size < MAX_ATTACHMENT_PREVIEW_BYTES && item.size <= remainingInlineBudget) {
+            inlineAllowedIdx.add(item.index);
+            remainingInlineBudget -= item.size;
+        }
+    }
+
+    const attachments = prepared.map((item) => {
+        const inlineEligible = inlineAllowedIdx.has(item.index);
+        return {
+            index: item.index,
+            filename: item.filename,
+            contentType: item.contentType,
+            size: item.size,
+            contentId: item.contentId,
             hasInlineContent: inlineEligible,
-            contentBase64: inlineEligible ? attBuf.toString('base64') : null
+            contentBase64: inlineEligible ? item.attBuf.toString('base64') : null
         };
     });
 
@@ -1634,10 +1827,12 @@ export async function getMessageDetails(config, folder = 'INBOX', uid, deps = {}
         throw err;
     }
 
+    const safeFolder = sanitizeHeaderValue(folder || 'INBOX', 200) || 'INBOX';
+    const shouldMarkSeen = deps.markSeen !== false;
     const client = await createSafeImapClient(config, deps);
     try {
         await client.connect();
-        const lock = await client.getMailboxLock(String(folder || 'INBOX'));
+        const lock = await client.getMailboxLock(safeFolder);
         let parsedEmail = null;
         try {
             const download = await client.download(String(cleanUid), null, { uid: true });
@@ -1648,6 +1843,8 @@ export async function getMessageDetails(config, folder = 'INBOX', uid, deps = {}
                     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
                     totalBytes += buf.length;
                     if (totalBytes > MAX_MESSAGE_BYTES) {
+                        try { download.content.destroy?.(); } catch { /* noop */ }
+                        try { client.close?.(); } catch { /* noop */ }
                         const err = new Error('El mensaje excede el tamaño máximo permitido de 50 MB.');
                         err.statusCode = 413;
                         throw err;
@@ -1656,7 +1853,9 @@ export async function getMessageDetails(config, folder = 'INBOX', uid, deps = {}
                 }
 
                 const parsed = await parseRfc822Message(Buffer.concat(chunks));
-                await client.messageFlagsAdd(String(cleanUid), ['\\Seen'], { uid: true }).catch(() => {});
+                if (shouldMarkSeen) {
+                    await client.messageFlagsAdd(String(cleanUid), ['\\Seen'], { uid: true }).catch(() => {});
+                }
                 parsedEmail = {
                     uid: cleanUid,
                     ...parsed
@@ -1775,7 +1974,7 @@ export async function getMessageAttachment(config, folder = 'INBOX', uid, attach
     const client = createImapClient({ ...config, imap_host: safeImapHost }, { ...deps, pinnedIp });
     try {
         await client.connect();
-        const lock = await client.getMailboxLock(String(folder || 'INBOX'));
+        const lock = await client.getMailboxLock(sanitizeHeaderValue(folder || 'INBOX', 200) || 'INBOX');
         let targetAttachment = null;
         try {
             const download = await client.download(String(cleanUid), null, { uid: true });
@@ -1786,6 +1985,8 @@ export async function getMessageAttachment(config, folder = 'INBOX', uid, attach
                     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
                     totalBytes += buf.length;
                     if (totalBytes > MAX_MESSAGE_BYTES) {
+                        try { download.content.destroy?.(); } catch { /* noop */ }
+                        try { client.close?.(); } catch { /* noop */ }
                         const err = new Error('El mensaje excede el tamaño máximo permitido de 50 MB.');
                         err.statusCode = 413;
                         throw err;
@@ -1916,11 +2117,17 @@ export async function deleteMessage(config, folder = 'INBOX', uid, deps = {}) {
 
 const tryAppendToSentFolder = async (config, rawMimeBuffer, deps = {}) => {
     if (!config.imap_host || !rawMimeBuffer) return false;
+    const timeoutMs = Math.min(Math.max(Number(deps.sentAppendTimeoutMs) || 6000, 200), 15000);
     let client;
-    try {
+    let timerId = null;
+    let timedOut = false;
+
+    const appendWork = async () => {
         client = await createSafeImapClient(config, deps);
         await client.connect();
+        if (timedOut) return false;
         const list = await client.list();
+        if (timedOut) return false;
         const customSent = String(config.sentFolder || deps.sentFolder || '').trim();
         const customMatch = customSent
             ? (list || []).find((m) => String(m.path || '').toLowerCase() === customSent.toLowerCase())
@@ -1928,14 +2135,35 @@ const tryAppendToSentFolder = async (config, rawMimeBuffer, deps = {}) => {
         const sentBox = customMatch || (list || []).find(
             (m) => m.specialUse === '\\Sent' || /^(inbox\.)?(sent|sent items|enviados)$/i.test(m.path)
         );
-        if (!sentBox) return false;
+        if (!sentBox || timedOut) return false;
         await client.append(sentBox.path, rawMimeBuffer, ['\\Seen']);
-        return true;
+        return !timedOut;
+    };
+
+    const timeoutPromise = new Promise((resolve) => {
+        timerId = setTimeout(() => {
+            timedOut = true;
+            try { client?.close?.(); } catch { /* noop */ }
+            resolve(false);
+        }, timeoutMs);
+        timerId.unref?.();
+    });
+
+    try {
+        return await Promise.race([
+            appendWork().catch(() => false),
+            timeoutPromise
+        ]);
     } catch {
         return false;
     } finally {
+        if (timerId) clearTimeout(timerId);
         if (client) {
-            try { await client.logout(); } catch { try { client.close?.(); } catch { /* noop */ } }
+            if (timedOut) {
+                try { client.close?.(); } catch { /* noop */ }
+            } else {
+                try { await client.logout(); } catch { try { client.close?.(); } catch { /* noop */ } }
+            }
         }
     }
 };
@@ -1978,57 +2206,382 @@ const decodeHtmlEntitiesForCheck = (raw) => String(raw ?? '')
     })
     .replace(/&colon;/gi, ':')
     .replace(/&tab;/gi, '\t')
-    .replace(/&newline;/gi, '\n');
+    .replace(/&newline;/gi, '\n')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&amp;/gi, '&');
+
+const escapeHtmlAttr = (val) => String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+const OUTGOING_ALLOWED_TAGS = new Set([
+    'div', 'p', 'span', 'br', 'hr',
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+    'strong', 'b', 'em', 'i', 'u', 's', 'strike', 'del', 'ins', 'sub', 'sup', 'small', 'mark',
+    'blockquote', 'pre', 'code',
+    'ul', 'ol', 'li', 'dl', 'dt', 'dd',
+    'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'colgroup', 'col', 'caption',
+    'a', 'img', 'center', 'font'
+]);
+
+const OUTGOING_VOID_TAGS = new Set(['br', 'hr', 'img', 'col']);
+
+const OUTGOING_DROP_CONTENT_TAGS = new Set([
+    'script', 'style', 'iframe', 'object', 'embed', 'applet',
+    'svg', 'math', 'xml', 'noembed', 'noscript', 'template',
+    'title', 'xmp', 'plaintext', 'frame', 'frameset',
+    'video', 'audio', 'source', 'animate', 'textarea', 'select'
+]);
+
+const OUTGOING_URI_ATTRS = new Set([
+    'href', 'src', 'xlink:href', 'formaction', 'background',
+    'poster', 'srcset', 'action', 'ping', 'dynsrc', 'lowsrc'
+]);
+
+const OUTGOING_GLOBAL_ATTRS = new Set(['style', 'align', 'valign', 'width', 'height', 'dir', 'lang', 'title']);
+
+const OUTGOING_TAG_ATTRS = {
+    a: new Set(['href', 'target', 'rel']),
+    img: new Set(['src', 'alt', 'width', 'height', 'border']),
+    table: new Set(['border', 'cellpadding', 'cellspacing', 'bgcolor', 'width', 'align']),
+    thead: new Set(['align', 'valign', 'bgcolor']),
+    tbody: new Set(['align', 'valign', 'bgcolor']),
+    tfoot: new Set(['align', 'valign', 'bgcolor']),
+    tr: new Set(['align', 'valign', 'bgcolor']),
+    th: new Set(['colspan', 'rowspan', 'align', 'valign', 'width', 'height', 'bgcolor', 'scope']),
+    td: new Set(['colspan', 'rowspan', 'align', 'valign', 'width', 'height', 'bgcolor', 'scope']),
+    col: new Set(['span', 'width', 'align', 'valign']),
+    colgroup: new Set(['span', 'width', 'align', 'valign']),
+    font: new Set(['color', 'size', 'face'])
+};
+
+const OUTGOING_ALLOWED_CSS_PROPS = new Set([
+    'color', 'background-color', 'background',
+    'font', 'font-family', 'font-size', 'font-weight', 'font-style', 'font-variant',
+    'line-height', 'letter-spacing', 'word-spacing',
+    'text-align', 'text-decoration', 'text-decoration-line', 'text-decoration-color',
+    'text-indent', 'text-transform', 'white-space', 'word-break', 'overflow-wrap', 'vertical-align',
+    'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+    'padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+    'border', 'border-top', 'border-right', 'border-bottom', 'border-left',
+    'border-color', 'border-width', 'border-style', 'border-radius', 'border-collapse', 'border-spacing',
+    'width', 'min-width', 'max-width', 'height', 'min-height', 'max-height',
+    'display', 'list-style', 'list-style-type', 'opacity', 'box-sizing', 'table-layout',
+    'overflow', 'overflow-x', 'overflow-y'
+]);
+
+const SAFE_DISPLAY_VALUES = new Set([
+    'block', 'inline', 'inline-block', 'table', 'table-row', 'table-cell',
+    'table-header-group', 'table-row-group', 'table-footer-group',
+    'flex', 'inline-flex', 'list-item', 'none'
+]);
+
+const SAFE_COLOR_VALUE_RE = /^(?:#[0-9a-f]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)|hsla?\([^()]{1,40}\)|[a-z]{3,24}|transparent)$/i;
+
+const sanitizeOutgoingInlineStyle = (rawStyle) => {
+    const decoded = decodeHtmlEntitiesForCheck(String(rawStyle || ''));
+    if (!decoded.trim()) return '';
+    const safeDecls = [];
+    const parts = decoded.split(';');
+    for (const part of parts) {
+        const colonIdx = part.indexOf(':');
+        if (colonIdx <= 0) continue;
+        const prop = part.slice(0, colonIdx).trim().toLowerCase();
+        const val = part.slice(colonIdx + 1).trim();
+        if (!prop || !val) continue;
+        if (!OUTGOING_ALLOWED_CSS_PROPS.has(prop)) continue;
+        // Bloquear escapes CSS (\65xpression, u\72l), url(), expression(), behavior, @import, comentarios y datos
+        if (/\\|\/\*|\*\/|@import|expression\s*\(|behavior\s*:|-moz-binding|javascript\s*:|vbscript\s*:|url\s*\(|data\s*:|var\s*\(|[<>{}]/i.test(val)) {
+            continue;
+        }
+        if (prop === 'background' && !SAFE_COLOR_VALUE_RE.test(val)) {
+            continue;
+        }
+        if (prop === 'display' && !SAFE_DISPLAY_VALUES.has(val.toLowerCase())) {
+            continue;
+        }
+        safeDecls.push(`${prop}: ${val}`);
+    }
+    return safeDecls.join('; ');
+};
+
+const isSafeOutgoingUri = (rawVal, attrName) => {
+    const decoded = decodeHtmlEntitiesForCheck(String(rawVal || '')).trim();
+    if (!decoded) return false;
+    const normalizedForScheme = Array.from(decoded)
+        .filter((ch) => ch.charCodeAt(0) > 31 && ch !== ' ' && ch !== '\t')
+        .join('')
+        .toLowerCase();
+    if (attrName === 'href') {
+        return normalizedForScheme.startsWith('https:')
+            || normalizedForScheme.startsWith('http:')
+            || normalizedForScheme.startsWith('mailto:');
+    }
+    if (attrName === 'src') {
+        if (
+            normalizedForScheme.startsWith('https:') ||
+            normalizedForScheme.startsWith('http:') ||
+            normalizedForScheme.startsWith('cid:')
+        ) {
+            return true;
+        }
+        return /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=]+$/i.test(normalizedForScheme);
+    }
+    return false;
+};
+
+const parseTagAttributes = (src, startIdx) => {
+    const attrs = [];
+    let i = startIdx;
+    const len = src.length;
+    let selfClosing = false;
+    let abortedAtLt = false;
+
+    while (i < len) {
+        while (i < len && (src[i] === ' ' || src[i] === '\t' || src[i] === '\r' || src[i] === '\n' || src[i] === '/')) {
+            if (src[i] === '/' && src[i + 1] === '>') {
+                selfClosing = true;
+            }
+            i += 1;
+        }
+        if (i >= len) break;
+        if (src[i] === '>') {
+            i += 1;
+            break;
+        }
+        if (src[i] === '<') {
+            abortedAtLt = true;
+            break;
+        }
+
+        // Leer nombre de atributo
+        const nameStart = i;
+        while (i < len && !/[\s=/>"'<]/.test(src[i])) {
+            i += 1;
+        }
+        const rawName = src.slice(nameStart, i);
+        if (!rawName) {
+            i += 1;
+            continue;
+        }
+
+        while (i < len && (src[i] === ' ' || src[i] === '\t' || src[i] === '\r' || src[i] === '\n')) {
+            i += 1;
+        }
+
+        let value = '';
+        let hasValue = false;
+        if (i < len && src[i] === '=') {
+            hasValue = true;
+            i += 1;
+            while (i < len && (src[i] === ' ' || src[i] === '\t' || src[i] === '\r' || src[i] === '\n')) {
+                i += 1;
+            }
+            if (i < len && (src[i] === '"' || src[i] === "'")) {
+                const quote = src[i];
+                i += 1;
+                const valStart = i;
+                while (i < len && src[i] !== quote) {
+                    i += 1;
+                }
+                value = src.slice(valStart, i);
+                if (i < len && src[i] === quote) {
+                    i += 1;
+                }
+                // Tras comilla de cierre, el bucle continúa directamente (maneja src="x"onerror="...")
+            } else {
+                const valStart = i;
+                while (i < len && !/[\s><]/.test(src[i])) {
+                    i += 1;
+                }
+                value = src.slice(valStart, i);
+            }
+        }
+
+        attrs.push({ name: rawName.toLowerCase(), value, hasValue });
+    }
+
+    return { attrs, nextIndex: i, selfClosing, abortedAtLt };
+};
+
+const runOutgoingHtmlSanitizerPass = (rawHtml) => {
+    const src = String(rawHtml ?? '');
+    const len = src.length;
+    const out = [];
+    const dropStack = [];
+    let i = 0;
+
+    while (i < len) {
+        const lt = src.indexOf('<', i);
+        if (lt === -1) {
+            if (dropStack.length === 0) out.push(src.slice(i));
+            break;
+        }
+        if (lt > i && dropStack.length === 0) {
+            out.push(src.slice(i, lt));
+        }
+
+        // Comentarios HTML <!-- ... -->
+        if (src.startsWith('<!--', lt)) {
+            const endComment = src.indexOf('-->', lt + 4);
+            i = endComment === -1 ? len : endComment + 3;
+            continue;
+        }
+
+        // Declaraciones <! ... > o instrucciones <? ... ?>
+        if (src[lt + 1] === '!' || src[lt + 1] === '?') {
+            const gt = src.indexOf('>', lt + 2);
+            i = gt === -1 ? len : gt + 1;
+            continue;
+        }
+
+        // Etiqueta de cierre </tag>
+        if (src[lt + 1] === '/') {
+            let p = lt + 2;
+            while (p < len && /\s/.test(src[p])) p += 1;
+            const nameStart = p;
+            while (p < len && /[a-zA-Z0-9:-]/.test(src[p])) p += 1;
+            const closeName = src.slice(nameStart, p).toLowerCase();
+            const gt = src.indexOf('>', p);
+            i = gt === -1 ? len : gt + 1;
+
+            if (dropStack.length > 0) {
+                const matchIdx = dropStack.lastIndexOf(closeName);
+                if (matchIdx >= 0) {
+                    dropStack.length = matchIdx;
+                }
+                continue;
+            }
+            if (closeName && OUTGOING_ALLOWED_TAGS.has(closeName) && !OUTGOING_VOID_TAGS.has(closeName)) {
+                out.push(`</${closeName}>`);
+            }
+            continue;
+        }
+
+        // Etiqueta de apertura <tag ...>
+        let p = lt + 1;
+        const nameStart = p;
+        while (p < len && /[a-zA-Z0-9:-]/.test(src[p])) p += 1;
+        const tagName = src.slice(nameStart, p).toLowerCase();
+
+        if (!tagName) {
+            if (dropStack.length === 0) out.push('&lt;');
+            i = lt + 1;
+            continue;
+        }
+
+        const parsed = parseTagAttributes(src, p);
+        if (parsed.abortedAtLt) {
+            // Bloquear reconstrucción de etiquetas anidadas como <scr<script></script>ipt>
+            if (dropStack.length === 0) out.push('&lt;');
+            i = lt + 1;
+            continue;
+        }
+        i = parsed.nextIndex;
+
+        if (dropStack.length > 0) {
+            if (OUTGOING_DROP_CONTENT_TAGS.has(tagName) && !parsed.selfClosing && !OUTGOING_VOID_TAGS.has(tagName)) {
+                dropStack.push(tagName);
+            }
+            continue;
+        }
+
+        if (OUTGOING_DROP_CONTENT_TAGS.has(tagName)) {
+            if (!parsed.selfClosing && !OUTGOING_VOID_TAGS.has(tagName)) {
+                dropStack.push(tagName);
+            }
+            continue;
+        }
+
+        if (!OUTGOING_ALLOWED_TAGS.has(tagName)) {
+            continue;
+        }
+
+        const tagAllowedAttrs = OUTGOING_TAG_ATTRS[tagName];
+        const emittedAttrs = [];
+        const seenAttrNames = new Set();
+        let hasHref = false;
+        let hasTargetBlank = false;
+        let hasRel = false;
+
+        for (const attr of parsed.attrs) {
+            const name = attr.name;
+            if (!name || seenAttrNames.has(name)) continue;
+            // Bloquear TODOS los manejadores de eventos on*
+            if (name.startsWith('on')) continue;
+
+            // Verificar atributos URI contra lista blanca estricta
+            if (OUTGOING_URI_ATTRS.has(name)) {
+                if (!tagAllowedAttrs?.has(name)) continue;
+                if (!isSafeOutgoingUri(attr.value, name)) continue;
+                seenAttrNames.add(name);
+                if (name === 'href') hasHref = true;
+                emittedAttrs.push(`${name}="${escapeHtmlAttr(attr.value.trim())}"`);
+                continue;
+            }
+
+            const allowed = OUTGOING_GLOBAL_ATTRS.has(name) || Boolean(tagAllowedAttrs?.has(name));
+            if (!allowed) continue;
+
+            if (name === 'style') {
+                const cleanStyle = sanitizeOutgoingInlineStyle(attr.value);
+                if (cleanStyle) {
+                    seenAttrNames.add('style');
+                    emittedAttrs.push(`style="${escapeHtmlAttr(cleanStyle)}"`);
+                }
+                continue;
+            }
+
+            if (name === 'target') {
+                const cleanTarget = String(attr.value || '').trim().toLowerCase();
+                if (cleanTarget === '_blank') {
+                    seenAttrNames.add('target');
+                    hasTargetBlank = true;
+                    emittedAttrs.push('target="_blank"');
+                }
+                continue;
+            }
+
+            if (name === 'rel') {
+                seenAttrNames.add('rel');
+                hasRel = true;
+                emittedAttrs.push('rel="noopener noreferrer"');
+                continue;
+            }
+
+            seenAttrNames.add(name);
+            emittedAttrs.push(`${name}="${escapeHtmlAttr(attr.value)}"`);
+        }
+
+        if (tagName === 'a' && hasHref && (hasTargetBlank || !hasRel) && !hasRel) {
+            emittedAttrs.push('rel="noopener noreferrer"');
+        }
+
+        const attrStr = emittedAttrs.length > 0 ? ` ${emittedAttrs.join(' ')}` : '';
+        out.push(`<${tagName}${attrStr}>`);
+    }
+
+    return out.join('').trim();
+};
 
 /**
- * Sanitiza HTML saliente preservando tablas, formato y estilos inline seguros.
+ * Sanitiza HTML saliente mediante tokenizador y lista blanca estricta de etiquetas,
+ * atributos, esquemas URI y propiedades CSS inline seguras.
  */
 export function sanitizeOutgoingEmailHtml(rawHtml) {
     if (!rawHtml) return '';
     let clean = String(rawHtml);
-
-    // Iterar hasta estabilizar para bloquear reconstrucción de etiquetas anidadas (<scr<script></script>ipt>)
     let prev;
     let guard = 0;
     do {
         prev = clean;
         guard += 1;
-        clean = clean.replace(/<!--[\s\S]*?-->/g, '');
-        clean = clean.replace(/<(script|style|iframe|object|embed|form|xml|noembed|noscript|svg|math|applet|frame|frameset)\b[\s\S]*?<\/\1\s*>/gi, '');
-        clean = clean.replace(/<\/?(script|style|iframe|object|embed|form|input|button|textarea|select|meta|link|base|xml|svg|math|applet|frame|frameset|marquee)\b[^>]*>/gi, '');
-        // Eliminar controladores de eventos inline precedidos por espacio o barra (ej. <img/onerror=...>)
-        clean = clean.replace(/([\s/]+)on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, ' ');
-    } while (clean !== prev && guard < 6);
-
-    // Neutralizar esquemas peligrosos en href, src y xlink:href (incluyendo entidades HTML y SVG/HTML data URLs)
-    clean = clean.replace(/([\s/]+)(href|src|xlink:href|formaction)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi, (match, _sep, _attr, _raw, dVal, sVal, uVal) => {
-        const val = decodeHtmlEntitiesForCheck(String(dVal ?? sVal ?? uVal ?? '')).trim();
-        const lower = Array.from(val)
-            .filter((ch) => ch.charCodeAt(0) > 31 && ch !== ' ' && ch !== '\t')
-            .join('')
-            .toLowerCase();
-        if (
-            lower.startsWith('javascript:') ||
-            lower.startsWith('vbscript:') ||
-            lower.startsWith('data:text/') ||
-            lower.startsWith('data:image/svg') ||
-            lower.startsWith('data:application/')
-        ) {
-            return '';
-        }
-        return match;
-    });
-
-    // Neutralizar expresiones CSS peligrosas en style (con o sin comillas)
-    clean = clean.replace(/([\s/]+)style\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi, (match, _sep, _raw, dVal, sVal, uVal) => {
-        const val = decodeHtmlEntitiesForCheck(String(dVal ?? sVal ?? uVal ?? ''));
-        if (/expression\s*\(|javascript:|vbscript:|@import|behavior\s*:|-moz-binding|data:text\/|data:image\/svg|url\s*\(\s*['"]?\s*(?:javascript|data:text|data:image\/svg)/i.test(val)) {
-            return '';
-        }
-        return match;
-    });
-
-    return clean.trim();
+        clean = runOutgoingHtmlSanitizerPass(clean);
+    } while (clean !== prev && guard < 4);
+    return clean;
 }
 
 /**
@@ -2159,17 +2712,19 @@ export async function sendEmail(config, payload = {}, deps = {}) {
     let inlineAttachments = [];
     if (payload.html) {
         const rawHtmlStr = String(payload.html);
-        if (!policy.allowInlineImages && /src\s*=\s*["']?data:image\//i.test(rawHtmlStr)) {
+        // Sanitizar ANTES de extraer imágenes inline para evitar adjuntos huérfanos de etiquetas eliminadas
+        const sanitizedBeforeInline = sanitizeOutgoingEmailHtml(rawHtmlStr);
+        if (!policy.allowInlineImages && /src\s*=\s*["']?data:image\//i.test(sanitizedBeforeInline)) {
             const err = new Error('Las imágenes incrustadas en el cuerpo están deshabilitadas por la política global de correo.');
             err.statusCode = 400;
             throw err;
         }
-        const extracted = extractInlineDataImages(rawHtmlStr, {
+        const extracted = extractInlineDataImages(sanitizedBeforeInline, {
             existingBytes: attCheck.totalBytes,
             maxTotalBytes
         });
         inlineAttachments = extracted.inlineAttachments;
-        cleanHtml = sanitizeOutgoingEmailHtml(extracted.html);
+        cleanHtml = extracted.html;
         if (Buffer.byteLength(cleanHtml, 'utf8') > MAX_HTML_BODY_BYTES) {
             const err = new Error('El contenido HTML del correo excede el límite máximo de 2 MB.');
             err.statusCode = 400;
@@ -2177,12 +2732,12 @@ export async function sendEmail(config, payload = {}, deps = {}) {
         }
     }
 
-    await resolveAndAssertSafeMailHost(config.smtp_host, deps);
+    const { host: safeSmtpHost, pinnedIp } = await resolveSafeMailHostTarget(config.smtp_host, deps);
 
     const cleanDisplayName = sanitizeHeaderValue(config.display_name || '', 120);
     const cleanFromEmail = sanitizeHeaderValue(config.email || '', 254);
     const fromHeader = cleanDisplayName
-        ? `"${cleanDisplayName.replace(/"/g, '')}" <${cleanFromEmail}>`
+        ? { name: cleanDisplayName, address: cleanFromEmail }
         : cleanFromEmail;
 
     const textBody = String(payload.text || '') || stripHtmlToText(cleanHtml || '');
@@ -2199,7 +2754,7 @@ export async function sendEmail(config, payload = {}, deps = {}) {
         attachments: [...attCheck.attachments, ...inlineAttachments]
     };
 
-    const transporter = createSmtpTransport(config, deps);
+    const transporter = createSmtpTransport({ ...config, smtp_host: safeSmtpHost }, { ...deps, pinnedIp });
     let info;
     try {
         info = await transporter.sendMail(mailOptions);

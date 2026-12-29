@@ -29,11 +29,16 @@ const Settings = () => {
     deleteVersion,
     theme,
     setTheme,
+    isAdmin,
+    canCreate,
     canEdit,
-    currentUser
+    canDelete
   } = useInventory();
   const allowEdit = canEdit('settings');
-  const isSystemAdmin = String(currentUser?.role || '').toLowerCase() === 'admin';
+  const allowCreateVersion = canCreate('security-changelog');
+  const allowDeleteVersion = canDelete('security-changelog');
+  const allowEmailConfig = isAdmin || canCreate('email') || canEdit('email');
+  const isSystemAdmin = isAdmin;
   const [newCat, setNewCat] = useState('');
   const [newDocType, setNewDocType] = useState('');
   const [systemName, setSystemName] = useState(settings?.name || '');
@@ -62,8 +67,9 @@ const Settings = () => {
   }, []);
 
   useEffect(() => {
+    if (!allowEmailConfig) return;
     loadEmailConfig();
-  }, [loadEmailConfig]);
+  }, [allowEmailConfig, loadEmailConfig]);
 
   useEffect(() => {
     setSystemName(settings?.name || '');
@@ -177,7 +183,7 @@ const Settings = () => {
 
   const handleAddVersion = async (e) => {
     e.preventDefault();
-    if (!allowEdit || !versionDescription.trim()) return;
+    if (!allowCreateVersion || !versionDescription.trim()) return;
     const result = await addVersion(versionDescription.trim());
     if (result?.success) {
       setVersionDescription('');
@@ -188,7 +194,7 @@ const Settings = () => {
   };
 
   const handleDeleteVersion = async (id) => {
-    if (!allowEdit) return;
+    if (!allowDeleteVersion) return;
     const confirmed = await confirmAction({
       title: 'Eliminar versión',
       message: '¿Seguro que deseas eliminar esta versión del log?',
@@ -205,6 +211,16 @@ const Settings = () => {
       }
     } catch {
       toast.error('Error al eliminar la versión');
+    }
+  };
+
+  const handleUpdateCategoryUnit = async (categoryName, nextUnit) => {
+    if (!allowEdit) return;
+    const res = await updateCategoryUnit(categoryName, nextUnit);
+    if (res?.success) {
+      toast.success(res.message || 'Unidad de categoría actualizada');
+    } else if (res && !res.success) {
+      toast.error(res.message || 'No se pudo actualizar la unidad de categoría');
     }
   };
 
@@ -434,8 +450,8 @@ const Settings = () => {
             </form>
           )}
           <ul style={{ listStyle: 'none', padding: 0 }}>
-            {categories.map((c, idx) => (
-              <li key={idx} style={{ padding: '0.75rem 0', borderBottom: '1px solid var(--color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+            {categories.map((c) => (
+              <li key={c} style={{ padding: '0.75rem 0', borderBottom: '1px solid var(--color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
                 <span style={{ flex: '1 1 120px', minWidth: 0 }}>{c}</span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                   <label style={{ fontSize: '0.75rem', color: 'var(--color-text-light)' }}>Métrica:</label>
@@ -444,7 +460,7 @@ const Settings = () => {
                     style={{ padding: '0.25rem 0.5rem', fontSize: '0.875rem', width: 'auto' }}
                     value={categoryUnits[c] || 'units'}
                     disabled={!allowEdit}
-                    onChange={(e) => updateCategoryUnit(c, e.target.value)}
+                    onChange={(e) => handleUpdateCategoryUnit(c, e.target.value)}
                   >
                     <option value="units">Unidades</option>
                     <option value="pounds">Libras</option>
@@ -469,8 +485,8 @@ const Settings = () => {
             </form>
           )}
           <ul style={{ listStyle: 'none', padding: 0 }}>
-            {documentTypes.map((d, idx) => (
-              <li key={idx} style={{ padding: '0.5rem 0', borderBottom: '1px solid var(--color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            {documentTypes.map((d) => (
+              <li key={d} style={{ padding: '0.5rem 0', borderBottom: '1px solid var(--color-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <span style={{ minWidth: 0 }}>{d}</span>
                 {allowEdit && (
                   <button type="button" onClick={() => handleDeleteDocType(d)} className="btn btn-danger" style={{ padding: '0.25rem' }} aria-label={`Eliminar tipo de documento ${d}`} title="Eliminar tipo de documento"><Trash2 size={14} /></button>
@@ -491,7 +507,7 @@ const Settings = () => {
             Registra cada versión del sistema. La numeración (V1, V2...) se asigna automáticamente y de forma única, y la versión más reciente se muestra en el menú lateral y en la pantalla de inicio.
           </p>
 
-          {allowEdit && (
+          {allowCreateVersion && (
             <form onSubmit={handleAddVersion} style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem', alignItems: 'flex-end', flexWrap: 'wrap' }}>
               <div className="form-group" style={{ flex: '1 1 220px', minWidth: 0, marginBottom: 0 }}>
                 <label className="form-label">Descripción de la versión</label>
@@ -535,7 +551,7 @@ const Settings = () => {
                       </td>
                       <td style={{ fontWeight: '400' }}>{v.description}</td>
                       <td>
-                        {allowEdit && !v.isOfficial && !v.isGitCommit && (
+                        {allowDeleteVersion && !v.isOfficial && !v.isGitCommit && (
                           <button type="button" onClick={() => handleDeleteVersion(v.id)} className="btn btn-danger" style={{ padding: '0.25rem' }} title="Eliminar versión" aria-label={`Eliminar versión ${v.version}`}>
                             <Trash2 size={14} />
                           </button>
@@ -551,7 +567,7 @@ const Settings = () => {
       </div>
 
       {/* Correo Corporativo (IMAP / SMTP) */}
-      {!emailConfigForbidden && (
+      {allowEmailConfig && !emailConfigForbidden && (
         <div className="grid grid-cols-1" style={{ marginBottom: '2rem', marginTop: '1.5rem' }}>
           <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
             <div style={{ padding: '1.15rem 1.25rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem' }}>
@@ -616,15 +632,17 @@ const Settings = () => {
       {/* Backup and Restore System (solo administradores) */}
       {isSystemAdmin && <BackupRestore />}
 
-      <EmailConfigModal
-        isOpen={emailModalOpen}
-        onClose={() => setEmailModalOpen(false)}
-        onSaved={(cfg) => {
-          setEmailConfig(cfg);
-          setEmailConfigForbidden(false);
-          loadEmailConfig();
-        }}
-      />
+      {allowEmailConfig && (
+        <EmailConfigModal
+          isOpen={emailModalOpen}
+          onClose={() => setEmailModalOpen(false)}
+          onSaved={(cfg) => {
+            setEmailConfig(cfg);
+            setEmailConfigForbidden(false);
+            loadEmailConfig();
+          }}
+        />
+      )}
     </div>
   );
 };

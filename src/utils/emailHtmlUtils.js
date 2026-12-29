@@ -1,11 +1,123 @@
+import DOMPurify from 'dompurify';
+
 export const MAX_EMAIL_ATTACHMENTS = 10;
 export const MAX_EMAIL_TOTAL_BYTES = 10 * 1024 * 1024; // 10 MB
 export const MAX_INLINE_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
 
 export const BLOCKED_ATTACHMENT_EXTENSIONS = new Set([
   '.exe', '.bat', '.cmd', '.sh', '.ps1', '.js', '.mjs', '.cjs',
-  '.msi', '.vbs', '.scr', '.com', '.pif', '.jar', '.hta'
+  '.msi', '.vbs', '.scr', '.com', '.pif', '.jar', '.hta',
+  '.html', '.htm', '.svg', '.xhtml', '.lnk', '.iso', '.chm',
+  '.dll', '.docm', '.xlsm', '.pptm', '.reg', '.wsf', '.wsh'
 ]);
+
+const ALLOWED_EMAIL_CSS_PROPERTIES = new Set([
+  'color', 'background-color', 'background',
+  'font', 'font-family', 'font-size', 'font-weight', 'font-style', 'font-variant',
+  'line-height', 'letter-spacing', 'word-spacing',
+  'text-align', 'text-decoration', 'text-decoration-line', 'text-decoration-color',
+  'text-indent', 'text-transform', 'white-space', 'word-break', 'overflow-wrap', 'vertical-align',
+  'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+  'padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+  'border', 'border-top', 'border-right', 'border-bottom', 'border-left',
+  'border-color', 'border-width', 'border-style', 'border-radius', 'border-collapse', 'border-spacing',
+  'width', 'min-width', 'max-width', 'height', 'min-height', 'max-height',
+  'display', 'list-style', 'list-style-type', 'opacity', 'box-sizing', 'table-layout',
+  'overflow', 'overflow-x', 'overflow-y'
+]);
+
+const SAFE_EMAIL_DISPLAY_VALUES = new Set([
+  'block', 'inline', 'inline-block', 'table', 'table-row', 'table-cell',
+  'table-header-group', 'table-row-group', 'table-footer-group',
+  'flex', 'inline-flex', 'list-item', 'none'
+]);
+
+const SAFE_EMAIL_BG_COLOR_RE = /^(?:#[0-9a-f]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)|hsla?\([^()]{1,40}\)|[a-z]{3,24}|transparent)$/i;
+
+/**
+ * Filtra declaraciones CSS inline contra una lista blanca estricta segura para correo,
+ * bloqueando position, z-index, top/left/right/bottom/inset, background-image/url(), expression, behavior y escapes CSS.
+ */
+export const sanitizeEmailInlineStyle = (rawStyle = '') => {
+  const src = String(rawStyle || '').trim();
+  if (!src) return '';
+  const safeDecls = [];
+  for (const part of src.split(';')) {
+    const colonIdx = part.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const prop = part.slice(0, colonIdx).trim().toLowerCase();
+    const val = part.slice(colonIdx + 1).trim();
+    if (!prop || !val) continue;
+    if (!ALLOWED_EMAIL_CSS_PROPERTIES.has(prop)) continue;
+    if (/\\|\/\*|\*\/|@import|expression\s*\(|behavior\s*:|-moz-binding|javascript\s*:|vbscript\s*:|url\s*\(|data\s*:|var\s*\(|[<>{}]/i.test(val)) {
+      continue;
+    }
+    if (prop === 'background' && !SAFE_EMAIL_BG_COLOR_RE.test(val)) {
+      continue;
+    }
+    if (prop === 'display' && !SAFE_EMAIL_DISPLAY_VALUES.has(val.toLowerCase())) {
+      continue;
+    }
+    safeDecls.push(`${prop}: ${val}`);
+  }
+  return safeDecls.join('; ');
+};
+
+/**
+ * Sanitiza HTML de correo usando DOMPurify junto con hooks seguros de lista blanca CSS inline
+ * y protección rel="noopener noreferrer" en enlaces.
+ */
+export const sanitizeEmailHtmlWithDomPurify = (rawHtml, purifyConfig = {}, domPurify = DOMPurify) => {
+  const source = String(rawHtml || '');
+  if (!source) return '';
+  if (!domPurify || typeof domPurify.sanitize !== 'function') {
+    return source;
+  }
+
+  const hasHooks = typeof domPurify.addHook === 'function' && typeof domPurify.removeHook === 'function';
+  if (hasHooks) {
+    domPurify.addHook('uponSanitizeAttribute', (_node, data) => {
+      if (data && String(data.attrName || '').toLowerCase() === 'style') {
+        const cleaned = sanitizeEmailInlineStyle(data.attrValue || '');
+        if (!cleaned) {
+          data.keepAttr = false;
+        } else {
+          data.attrValue = cleaned;
+        }
+      }
+    });
+    domPurify.addHook('afterSanitizeAttributes', (node) => {
+      if (node && String(node.tagName || '').toUpperCase() === 'A' && node.hasAttribute?.('href')) {
+        node.setAttribute('rel', 'noopener noreferrer');
+        node.setAttribute('target', '_blank');
+      }
+    });
+  }
+
+  try {
+    return domPurify.sanitize(source, purifyConfig);
+  } finally {
+    if (hasHooks) {
+      try { domPurify.removeHook('uponSanitizeAttribute'); } catch { /* noop */ }
+      try { domPurify.removeHook('afterSanitizeAttributes'); } catch { /* noop */ }
+    }
+  }
+};
+
+const CLIPBOARD_PURIFY_CONFIG = {
+  ALLOWED_TAGS: [
+    'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'colgroup', 'col', 'caption',
+    'p', 'div', 'span', 'br', 'strong', 'b', 'em', 'i', 'u', 's',
+    'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'blockquote', 'pre', 'code', 'hr',
+    'a', 'img'
+  ],
+  ALLOWED_ATTR: [
+    'style', 'colspan', 'rowspan', 'align', 'valign', 'width', 'height',
+    'border', 'cellpadding', 'cellspacing', 'href', 'target', 'rel', 'src', 'alt'
+  ],
+  ALLOW_DATA_ATTR: false,
+  ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|data:image\/(?:png|jpeg|jpg|gif|webp);base64,)/i
+};
 
 const DEFAULT_TABLE_STYLE = 'border-collapse: collapse; width: auto; max-width: 100%; font-size: 13px; color: #1e293b; margin: 8px 0; border: 1px solid #cbd5e1;';
 const DEFAULT_TH_STYLE = 'border: 1px solid #cbd5e1; padding: 6px 9px; background-color: #f1f5f9; color: #0f172a; font-weight: 700; text-align: left; vertical-align: top;';
@@ -55,11 +167,11 @@ export const convertLegacyFontTagsToSpans = (rawHtml, { overrideSizeSeven = null
   if (!html || !/<font\b/i.test(html)) return html;
 
   for (let pass = 0; pass < 6 && /<font\b/i.test(html); pass += 1) {
-    html = html.replace(/<font\b([^>]*)>([\s\S]*?)<\/font>/gi, (_full, attrs, inner) => {
+    html = html.replace(/<font\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/font>/gi, (_full, attrs, inner) => {
       const styles = [];
       const existingStyleMatch = attrs.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
       if (existingStyleMatch) {
-        const rawStyle = (existingStyleMatch[1] ?? existingStyleMatch[2] ?? '').trim().replace(/;+\s*$/, '');
+        const rawStyle = sanitizeEmailInlineStyle(existingStyleMatch[1] ?? existingStyleMatch[2] ?? '').replace(/;+\s*$/, '');
         if (rawStyle) styles.push(rawStyle);
       }
 
@@ -76,7 +188,10 @@ export const convertLegacyFontTagsToSpans = (rawHtml, { overrideSizeSeven = null
 
       const faceMatch = attrs.match(/\bface\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
       if (faceMatch) {
-        const faceVal = String(faceMatch[1] ?? faceMatch[2] ?? faceMatch[3] ?? '').trim().replace(/"/g, "'");
+        const faceVal = String(faceMatch[1] ?? faceMatch[2] ?? faceMatch[3] ?? '')
+          .split(';')[0]
+          .replace(/["';<>:]/g, '')
+          .trim();
         if (faceVal) {
           styles.push(`font-family: ${faceVal}`);
         }
@@ -84,8 +199,11 @@ export const convertLegacyFontTagsToSpans = (rawHtml, { overrideSizeSeven = null
 
       const colorMatch = attrs.match(/\bcolor\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
       if (colorMatch) {
-        const colorVal = String(colorMatch[1] ?? colorMatch[2] ?? colorMatch[3] ?? '').trim();
-        if (colorVal) {
+        const colorVal = String(colorMatch[1] ?? colorMatch[2] ?? colorMatch[3] ?? '')
+          .split(';')[0]
+          .replace(/["';<>:]/g, '')
+          .trim();
+        if (colorVal && SAFE_EMAIL_BG_COLOR_RE.test(colorVal)) {
           styles.push(`color: ${colorVal}`);
         }
       }
@@ -279,8 +397,11 @@ export const wrapEmailHtmlDocument = (innerHtml) => {
  * (para pegar celdas exactas en Excel / Google Sheets) en el portapapeles del navegador.
  */
 export const copyRichTableToClipboard = async ({ html = '', plainText = '' } = {}) => {
-  const cleanHtml = String(html || '').trim();
-  const cleanText = String(plainText || '').trim() || htmlToPlainText(cleanHtml);
+  const rawCleanHtml = String(html || '').trim();
+  const cleanHtml = rawCleanHtml
+    ? sanitizeEmailHtmlWithDomPurify(rawCleanHtml, CLIPBOARD_PURIFY_CONFIG)
+    : '';
+  const cleanText = String(plainText || '').trim() || htmlToPlainText(cleanHtml || rawCleanHtml);
   if (!cleanHtml && !cleanText) {
     return { ok: false, error: 'No hay datos disponibles para copiar.' };
   }

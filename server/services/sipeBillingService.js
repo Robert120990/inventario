@@ -6,7 +6,10 @@ import jwt from 'jsonwebtoken';
 import mysql from 'mysql2/promise';
 import dotenv from 'dotenv';
 import { pool as mainPool } from '../db.js';
-import { safeJsonParse as sharedSafeJsonParse } from '../utils/helpers.js';
+import {
+    safeJsonParse as sharedSafeJsonParse,
+    resolveBackendDailyCutDates
+} from '../utils/helpers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -379,8 +382,8 @@ export async function ensureCutBillingColumns() {
         { name: 'dte_codigo_generacion', def: 'dte_codigo_generacion VARCHAR(60) NULL' },
         { name: 'dte_numero_control', def: 'dte_numero_control VARCHAR(60) NULL' },
         { name: 'dte_sello_recepcion', def: 'dte_sello_recepcion VARCHAR(100) NULL' },
-        { name: 'dte_status', def: 'dte_status VARCHAR(40) DEFAULT NULL' },
-        { name: 'dte_emitted_at', def: 'dte_emitted_at TIMESTAMP NULL DEFAULT NULL' },
+        { name: 'dte_status', def: "dte_status VARCHAR(30) DEFAULT 'UNBILLED'" },
+        { name: 'dte_emitted_at', def: 'dte_emitted_at DATETIME NULL DEFAULT NULL' },
         { name: 'dte_payload', def: 'dte_payload LONGTEXT NULL' }
     ];
 
@@ -541,7 +544,7 @@ export async function checkSipeContractStatus() {
                 distrito: cust.distrito || '14',
                 condicionFiscal: cust.condicion_fiscal || 'gran contribuyente',
                 esCredito: Boolean(cust.es_credito ?? 1),
-                diasCredito: Number(cust.dias_credito || 15)
+                diasCredito: Number(cust.dias_credito ?? 15)
             };
 
             if (cust.nit !== EXPECTED_SIPE_CONTRACT.expectedReceptor.nit) {
@@ -673,23 +676,60 @@ export async function checkSipeContractStatus() {
     };
 }
 
+function getElSalvadorTodayStr() {
+    return new Date().toLocaleDateString('en-CA', { timeZone: 'America/El_Salvador' });
+}
+
 function toDateStr(val) {
-    const formatLocal = (d) => {
-        const y = d.getFullYear();
-        const m = String(d.getMonth() + 1).padStart(2, '0');
-        const day = String(d.getDate()).padStart(2, '0');
-        return `${y}-${m}-${day}`;
-    };
-    if (!val) return formatLocal(new Date());
+    if (!val) return getElSalvadorTodayStr();
     if (val instanceof Date) {
-        return Number.isNaN(val.getTime()) ? formatLocal(new Date()) : formatLocal(val);
+        if (Number.isNaN(val.getTime())) return getElSalvadorTodayStr();
+        // Si proviene de un DATE en UTC medianoche (00:00:00.000Z), preservar la fecha calendario UTC sin desfase -6h
+        if (
+            val.getUTCHours() === 0 &&
+            val.getUTCMinutes() === 0 &&
+            val.getUTCSeconds() === 0 &&
+            val.getUTCMilliseconds() === 0
+        ) {
+            const y = val.getUTCFullYear();
+            const m = String(val.getUTCMonth() + 1).padStart(2, '0');
+            const day = String(val.getUTCDate()).padStart(2, '0');
+            return `${y}-${m}-${day}`;
+        }
+        return val.toLocaleDateString('en-CA', { timeZone: 'America/El_Salvador' });
     }
     const str = String(val).trim();
+    if (!str) return getElSalvadorTodayStr();
     const match = str.match(/^(\d{4}-\d{2}-\d{2})/);
     if (match) return match[1];
     if (str.includes('T')) return str.split('T')[0];
     return str.substring(0, 10);
 }
+
+const stripNonDigits = (val) => String(val || '').replace(/\D+/g, '');
+
+const isValidSvNit = (val) => {
+    const str = String(val || '').trim();
+    if (!str || !/^[\d-]+$/.test(str)) return false;
+    const digits = str.replace(/-/g, '');
+    return digits.length === 9 || digits.length === 14;
+};
+
+const isValidSvNrc = (val) => {
+    const str = String(val || '').trim();
+    if (!str || !/^[\d-]+$/.test(str)) return false;
+    const digits = str.replace(/-/g, '');
+    return digits.length >= 2 && digits.length <= 8;
+};
+
+const resolveAmbienteCode = (rawAmbiente) => {
+    const str = String(rawAmbiente || '').trim().toLowerCase();
+    if (!str) return '01';
+    if (str === '00' || str === '0' || str.includes('pruebas') || str.includes('(00)') || str.includes('test') || str.includes('sandbox')) {
+        return '00';
+    }
+    return '01';
+};
 
 function safeJsonParse(raw, fallback) {
     if (raw === null || raw === undefined) return fallback;
@@ -721,6 +761,7 @@ export function validateCutDtePayload(payload) {
         errors.push(`Tipo de DTE no soportado por el contrato: "${payload.tipoDte}"`);
     }
 
+    let sumVentaGravada = 0;
     if (!Array.isArray(payload.items) || payload.items.length === 0) {
         errors.push('El documento DTE debe incluir al menos un ítem en "items".');
     } else {
@@ -738,6 +779,7 @@ export function validateCutDtePayload(payload) {
             }
             const calcLine = round2(Number(item.cantidad) * Number(item.precioUnitario));
             const declaredLine = round2(item.ventaGravada ?? calcLine);
+            sumVentaGravada = round2(sumVentaGravada + declaredLine);
             if (Math.abs(calcLine - declaredLine) > 0.01) {
                 errors.push(
                     `Ítem #${idx + 1}: descuadre entre cantidad * precioUnitario ($${calcLine}) y ventaGravada ($${declaredLine}).`
@@ -746,8 +788,31 @@ export function validateCutDtePayload(payload) {
         });
     }
 
+    if (payload.subtotalGravado !== undefined && payload.subtotalGravado !== null) {
+        const declaredSub = round2(payload.subtotalGravado);
+        if (Math.abs(sumVentaGravada - declaredSub) >= 0.02) {
+            errors.push(
+                `Descuadre fiscal: suma de ventaGravada ($${sumVentaGravada.toFixed(2)}) no coincide con subtotalGravado ($${declaredSub.toFixed(2)}).`
+            );
+        }
+    }
+
+    if (payload.totalPagar !== undefined && payload.totalPagar !== null) {
+        const totalNum = Number(payload.totalPagar);
+        if (!Number.isFinite(totalNum) || totalNum <= 0) {
+            errors.push('El monto totalPagar del DTE debe ser mayor a $0.00.');
+        }
+    }
+
     if (!payload.customer?.nit || !payload.customer?.nrc) {
         errors.push('El receptor de un Crédito Fiscal (DTE 03) debe poseer NIT y NRC válidos.');
+    } else {
+        if (!isValidSvNit(payload.customer.nit)) {
+            errors.push(`Formato de NIT del receptor inválido: "${payload.customer.nit}".`);
+        }
+        if (!isValidSvNrc(payload.customer.nrc)) {
+            errors.push(`Formato de NRC del receptor inválido: "${payload.customer.nrc}".`);
+        }
     }
 
     return {
@@ -760,41 +825,50 @@ export function validateCutDtePayload(payload) {
  * Construye el payload exacto de Comprobante de Crédito Fiscal (DTE 03) para un Corte Diario (Summary2)
  * o un Corte de Seguro de Mercadería (InsuranceReport).
  */
-export function buildCutDtePayload({ cutType = 'daily_cut', cutData = {}, options = {} }) {
+export function buildCutDtePayload({ cutType = 'daily_cut', cutData = {}, options = {}, contractStatus = null }) {
     const normalizedType = (cutType === 'insurance' || cutType === 'insurance_cut')
         ? 'insurance_cut'
         : 'daily_cut';
 
     const detailMode = options.detailMode || 'consolidated'; // 'consolidated' | 'unitary'
     const servicesMode = options.servicesMode || 'grouped'; // 'grouped' | 'itemized' | 'single'
-    const condicionOperacion = Number(options.condicionOperacion || 2); // 2 = Crédito (15 días por defecto), 1 = Contado
+    const condicionOperacion = Number(options.condicionOperacion ?? 2); // 2 = Crédito (15 días por defecto), 1 = Contado
     const rawDiasCredito = options.diasCredito !== undefined && options.diasCredito !== null && options.diasCredito !== ''
         ? Number(options.diasCredito)
         : 15;
     const diasCredito = Number.isFinite(rawDiasCredito) && rawDiasCredito >= 0 ? Math.trunc(rawDiasCredito) : 15;
-    const branchId = Number(options.branchId || 1);
+
+    const effectiveContractStatus = contractStatus || options.contractStatus || null;
+    const liveIssuer = effectiveContractStatus?.issuer || null;
+    const liveReceptor = effectiveContractStatus?.receptor || effectiveContractStatus?.defaultCustomer || null;
+
+    const branchId = Number(options.branchId ?? liveIssuer?.branchId ?? 1);
 
     const rawIvaRate = Number(options.ivaRate ?? EXPECTED_SIPE_CONTRACT.schema.serviceDefaults.ivaRate ?? 0.13);
     const ivaRate = (Number.isFinite(rawIvaRate) && rawIvaRate >= 0 && rawIvaRate <= 1) ? rawIvaRate : 0.13;
     const ivaPercentLabel = Math.round(ivaRate * 100);
 
-    // Receptor fiscal fijo desde contrato verificado (nunca aceptar override de customer desde cliente)
+    // Receptor fiscal hidratado desde contrato vivo SIPE (con respaldo en contrato verificado; nunca del cliente HTTP)
+    const receptorDirObj = (liveReceptor?.direccion && typeof liveReceptor.direccion === 'object')
+        ? liveReceptor.direccion
+        : {
+            departamento: liveReceptor?.departamento || '06',
+            municipio: liveReceptor?.municipio || '23',
+            distrito: liveReceptor?.distrito || '14',
+            complemento: liveReceptor?.direccion || EXPECTED_SIPE_CONTRACT.expectedReceptor.direccion
+        };
+
     const customer = {
-        id: EXPECTED_SIPE_CONTRACT.expectedReceptor.id,
-        nombre: EXPECTED_SIPE_CONTRACT.expectedReceptor.nombre,
-        nombreComercial: 'AVICOLA SALVADOREÑA',
-        nit: EXPECTED_SIPE_CONTRACT.expectedReceptor.nit,
-        nrc: EXPECTED_SIPE_CONTRACT.expectedReceptor.nrc,
-        codActividad: '10103',
-        descActividad: 'Procesamiento y conservación de carne de aves',
-        correo: EXPECTED_SIPE_CONTRACT.expectedReceptor.correo,
-        telefono: '6988-3158',
-        direccion: {
-            departamento: '06',
-            municipio: '23',
-            distrito: '14',
-            complemento: EXPECTED_SIPE_CONTRACT.expectedReceptor.direccion
-        }
+        id: Number(liveReceptor?.id ?? EXPECTED_SIPE_CONTRACT.expectedReceptor.id),
+        nombre: liveReceptor?.nombre || EXPECTED_SIPE_CONTRACT.expectedReceptor.nombre,
+        nombreComercial: liveReceptor?.nombreComercial || 'AVICOLA SALVADOREÑA',
+        nit: liveReceptor?.nit || EXPECTED_SIPE_CONTRACT.expectedReceptor.nit,
+        nrc: liveReceptor?.nrc || EXPECTED_SIPE_CONTRACT.expectedReceptor.nrc,
+        codActividad: liveReceptor?.codActividad || '10103',
+        descActividad: liveReceptor?.descActividad || 'Procesamiento y conservación de carne de aves',
+        correo: liveReceptor?.correo || EXPECTED_SIPE_CONTRACT.expectedReceptor.correo,
+        telefono: liveReceptor?.telefono || '6988-3158',
+        direccion: receptorDirObj
     };
 
     const items = [];
@@ -802,18 +876,28 @@ export function buildCutDtePayload({ cutType = 'daily_cut', cutData = {}, option
     let periodEnd = '';
 
     if (normalizedType === 'daily_cut') {
-        periodStart = toDateStr(cutData.startDate);
-        periodEnd = toDateStr(cutData.endDate);
-
         const congeladosRows = safeJsonParse(cutData.congeladosData, []);
         const preparadosRows = safeJsonParse(cutData.preparadosData, []);
         const servicesRows = safeJsonParse(cutData.servicesData, []);
         const totalsData = safeJsonParse(cutData.totalsData, {});
 
+        const { cleanStart, cleanEnd } = resolveBackendDailyCutDates(
+            cutData.startDate,
+            cutData.endDate,
+            cutData.title,
+            congeladosRows,
+            preparadosRows
+        );
+        periodStart = cleanStart || toDateStr(cutData.startDate);
+        periodEnd = cleanEnd || toDateStr(cutData.endDate);
+
         const totalPounds = round4(
             congeladosRows.reduce((acc, r) => acc + (Number(r.stockFinal) || 0), 0)
         );
-        const ratePounds = Number(congeladosRows[0]?.precio || 0.001);
+        const rawRatePounds = congeladosRows[0]?.precio;
+        const ratePounds = (rawRatePounds !== null && rawRatePounds !== undefined && rawRatePounds !== '' && Number.isFinite(Number(rawRatePounds)))
+            ? Number(rawRatePounds)
+            : 0.001;
         const rawCongMonto = Number(
             totalsData.congeladosMonto ??
             congeladosRows.reduce((acc, r) => acc + (Number(r.totalMonto) || 0), 0)
@@ -823,7 +907,10 @@ export function buildCutDtePayload({ cutType = 'daily_cut', cutData = {}, option
         const totalBaskets = round4(
             preparadosRows.reduce((acc, r) => acc + (Number(r.stockFinal) || 0), 0)
         );
-        const rateBaskets = Number(preparadosRows[0]?.precio || 0.038);
+        const rawRateBaskets = preparadosRows[0]?.precio;
+        const rateBaskets = (rawRateBaskets !== null && rawRateBaskets !== undefined && rawRateBaskets !== '' && Number.isFinite(Number(rawRateBaskets)))
+            ? Number(rawRateBaskets)
+            : 0.038;
         const rawPrepMonto = Number(
             totalsData.preparadosMonto ??
             preparadosRows.reduce((acc, r) => acc + (Number(r.totalMonto) || 0), 0)
@@ -1064,11 +1151,17 @@ export function buildCutDtePayload({ cutType = 'daily_cut', cutData = {}, option
     const fecEmi = now.toLocaleDateString('en-CA', { timeZone: 'America/El_Salvador' });
     const horEmi = now.toLocaleTimeString('en-GB', { timeZone: 'America/El_Salvador' }).substring(0, 8);
     const previewUuid = (options.codigoGeneracion || crypto.randomUUID()).toUpperCase();
+    const ambienteCode = resolveAmbienteCode(liveIssuer?.ambiente || EXPECTED_SIPE_CONTRACT.expectedIssuer.ambiente);
+
+    const issuerNitClean = stripNonDigits(liveIssuer?.nit || EXPECTED_SIPE_CONTRACT.expectedIssuer.nit) || '06142701141033';
+    const issuerNrcClean = stripNonDigits(liveIssuer?.nrc || EXPECTED_SIPE_CONTRACT.expectedIssuer.nrc) || '2303606';
+    const receptorNitClean = stripNonDigits(customer.nit) || '06141305710012';
+    const receptorNrcClean = stripNonDigits(customer.nrc) || '2330';
 
     const dtePreview = {
         identificacion: {
             version: EXPECTED_SIPE_CONTRACT.mhSchemaVersions['03'],
-            ambiente: '01',
+            ambiente: ambienteCode,
             tipoDte: '03',
             numeroControl: options.numeroControl || 'DTE-03-S001P001-000000000000001',
             codigoGeneracion: previewUuid,
@@ -1082,33 +1175,33 @@ export function buildCutDtePayload({ cutType = 'daily_cut', cutData = {}, option
         },
         documentoRelacionado: null,
         emisor: {
-            nit: '06142701141033',
-            nrc: '2303606',
-            nombre: 'INVERSIONES LIL, S.A. DE C.V.',
-            codActividad: '47300',
-            descActividad: 'VENTA AL POR MENOR DE COMBUSTIBLES Y SERVICIOS DE ALMACENAMIENTO',
-            nombreComercial: 'INV LIL',
-            tipoEstablecimiento: '01',
+            nit: issuerNitClean,
+            nrc: issuerNrcClean,
+            nombre: String(liveIssuer?.razonSocial || EXPECTED_SIPE_CONTRACT.expectedIssuer.razonSocial).toUpperCase(),
+            codActividad: liveIssuer?.codActividad || '47300',
+            descActividad: liveIssuer?.descActividad || 'VENTA AL POR MENOR DE COMBUSTIBLES Y SERVICIOS DE ALMACENAMIENTO',
+            nombreComercial: liveIssuer?.nombreComercial || 'INV LIL',
+            tipoEstablecimiento: liveIssuer?.tipoEstablecimiento || '01',
             direccion: {
-                departamento: '06',
-                municipio: '22',
-                distrito: '13',
-                complemento: 'CARR. PANAMERICANA CA01 KM 19, SAN MARTIN'
+                departamento: liveIssuer?.departamento || '06',
+                municipio: liveIssuer?.municipio || '22',
+                distrito: liveIssuer?.distrito || '13',
+                complemento: liveIssuer?.direccion || 'CARR. PANAMERICANA CA01 KM 19, SAN MARTIN'
             },
-            telefono: '22222222',
-            correo: 'pumasanmartin@sipesv.com',
-            codEstable: 'S001',
+            telefono: stripNonDigits(liveIssuer?.telefono) || '22222222',
+            correo: liveIssuer?.correo || 'pumasanmartin@sipesv.com',
+            codEstable: liveIssuer?.codigoMh || EXPECTED_SIPE_CONTRACT.expectedIssuer.codigoMh || 'S001',
             codPuntoVenta: 'P001'
         },
         receptor: {
-            nit: '06141305710012',
-            nrc: '2330',
+            nit: receptorNitClean,
+            nrc: receptorNrcClean,
             nombre: customer.nombre,
             codActividad: customer.codActividad,
             descActividad: customer.descActividad,
             nombreComercial: customer.nombreComercial,
             direccion: customer.direccion,
-            telefono: '69883158',
+            telefono: stripNonDigits(customer.telefono) || '69883158',
             correo: customer.correo
         },
         otrosDocumentos: null,
@@ -1224,83 +1317,82 @@ export async function emitCutToSipe({ cutId, cutType = 'daily_cut', options = {}
         throw err;
     }
 
-    // 1. Cargar el corte SIEMPRE desde la base de datos por cutId (nunca confiar en cutData del cliente)
-    const [rows] = await mainPool.query(`SELECT * FROM ${tableName} WHERE id = ? LIMIT 1`, [effectiveCutId]);
-    if (rows.length === 0) {
-        const err = new Error(`El corte (${normalizedType}) con ID "${effectiveCutId}" no existe en la base de datos.`);
+    // 1. Pre-validación de existencia, bloqueo (isLocked = 1) y estado DTE actual
+    const [preRows] = await mainPool.query(
+        `SELECT id, isLocked, sipe_sale_id, dte_codigo_generacion, dte_numero_control, dte_sello_recepcion, dte_status, dte_emitted_at
+         FROM ${tableName} WHERE id = ? LIMIT 1`,
+        [effectiveCutId]
+    );
+    if (preRows.length === 0) {
+        const err = new Error(`El corte (${normalizedType}) con ID "${effectiveCutId}" no encontrado en la base de datos.`);
         err.statusCode = 404;
         throw err;
     }
-    const targetCut = rows[0];
+    const preCut = preRows[0];
+
+    if (Number(preCut.isLocked) !== 1) {
+        const err = new Error('Debes bloquear el corte antes de emitir el DTE en SIPE.');
+        err.code = 'CUT_NOT_LOCKED';
+        err.statusCode = 409;
+        throw err;
+    }
 
     const isAdmin = user?.role === 'admin';
     const allowForceReemit = Boolean(options.forceReemit) && isAdmin;
     const allowIgnoreDrift = Boolean(options.ignoreDrift) && isAdmin;
-    const currentStatus = String(targetCut.dte_status || 'UNBILLED').toUpperCase();
+    const currentStatus = String(preCut.dte_status || 'UNBILLED').toUpperCase();
+    const hasOfficialHaciendaReceipt = Boolean(String(preCut.dte_sello_recepcion || '').trim())
+        || currentStatus === 'ACCEPTED'
+        || currentStatus === 'EMITTED';
 
-    if (ALREADY_BILLED_STATUSES.has(currentStatus) && !allowForceReemit) {
+    // Bloquear SIEMPRE re-emisión cuando ya existe sello de Hacienda o estado ACCEPTED/EMITTED (incluso con forceReemit)
+    if (hasOfficialHaciendaReceipt) {
         const err = new Error(
-            currentStatus === 'EMITTING'
-                ? 'Este corte ya se encuentra en proceso de emisión en SIPE. Espere a que finalice la operación en curso.'
-                : `Este corte ya fue facturado en SIPE (Estado: ${currentStatus}, Control: ${targetCut.dte_numero_control || 'N/A'}, Generación: ${targetCut.dte_codigo_generacion || 'N/A'}). No se permite doble facturación.`
+            `Este corte ya posee un DTE oficial aceptado/emitido en Hacienda (Estado: ${currentStatus}, Control: ${preCut.dte_numero_control || 'N/A'}, Sello: ${preCut.dte_sello_recepcion || 'N/A'}). No se permite re-emitir.`
         );
         err.code = 'ALREADY_EMITTED';
         err.statusCode = 409;
         err.existingDte = {
-            sipeSaleId: targetCut.sipe_sale_id,
-            codigoGeneracion: targetCut.dte_codigo_generacion,
-            numeroControl: targetCut.dte_numero_control,
-            selloRecepcion: targetCut.dte_sello_recepcion,
-            dteStatus: targetCut.dte_status,
-            emittedAt: targetCut.dte_emitted_at
+            sipeSaleId: preCut.sipe_sale_id,
+            codigoGeneracion: preCut.dte_codigo_generacion,
+            numeroControl: preCut.dte_numero_control,
+            selloRecepcion: preCut.dte_sello_recepcion,
+            dteStatus: preCut.dte_status,
+            emittedAt: preCut.dte_emitted_at
         };
         throw err;
     }
 
-    // 2. Verificación Pre-Flight del Contrato SIPE (Anti-Drift, sin aceptar URLs del cliente)
-    const contractStatus = await checkSipeContractStatus();
-    if (!contractStatus.connected) {
-        const err = new Error('No hay conexión disponible con el servidor SIPE (db_sistema_saas / API).');
-        err.statusCode = 503;
-        throw err;
-    }
-    if (contractStatus.driftDetected && !allowIgnoreDrift) {
+    if (ALREADY_BILLED_STATUSES.has(currentStatus) && !allowForceReemit) {
         const err = new Error(
-            `Emisión bloqueada por cambio de contrato en SIPE (Schema Drift): ${contractStatus.driftDetails.join(' | ')}`
+            currentStatus === 'EMITTING'
+                ? 'Este corte ya se encuentra en proceso de emisión en SIPE. Espere a que finalice la operación en curso o solicite conciliación a un administrador.'
+                : `Este corte ya fue facturado en SIPE (Estado: ${currentStatus}, Control: ${preCut.dte_numero_control || 'N/A'}, Generación: ${preCut.dte_codigo_generacion || 'N/A'}). No se permite doble facturación.`
         );
-        err.code = 'CONTRACT_DRIFT_DETECTED';
+        err.code = 'ALREADY_EMITTED';
         err.statusCode = 409;
-        err.driftDetails = contractStatus.driftDetails;
+        err.existingDte = {
+            sipeSaleId: preCut.sipe_sale_id,
+            codigoGeneracion: preCut.dte_codigo_generacion,
+            numeroControl: preCut.dte_numero_control,
+            selloRecepcion: preCut.dte_sello_recepcion,
+            dteStatus: preCut.dte_status,
+            emittedAt: preCut.dte_emitted_at
+        };
         throw err;
     }
-
-    // 3. Construir y validar el payload DTE 03 usando tasa IVA interna y opciones sanitizadas
-    const ivaRate = await resolveInternalIvaRate();
-    const safeBuildOptions = {
-        condicionOperacion: options.condicionOperacion,
-        diasCredito: options.diasCredito,
-        detailMode: options.detailMode,
-        servicesMode: options.servicesMode,
-        observaciones: options.observaciones,
-        ivaRate
-    };
-    const builtPayload = buildCutDtePayload({
-        cutType: normalizedType,
-        cutData: targetCut,
-        options: safeBuildOptions
-    });
 
     const emissionMode = options.emissionMode || 'sipe_draft'; // 'sipe_api' | 'sipe_draft' | 'staging'
     const isLiveTransmitRequested = emissionMode === 'sipe_api' || emissionMode === 'live_mh' || emissionMode === 'emit';
 
-    // 4. Transición atómica a 'EMITTING' sobre la tabla de cortes para evitar doble facturación concurrente
+    // 2. Transición atómica a 'EMITTING' ANTES de leer el snapshot final y consultar contrato SIPE (elimina TOCTOU)
     const lockSql = allowForceReemit
-        ? `UPDATE ${tableName} SET dte_status = 'EMITTING' WHERE id = ? AND (dte_status IS NULL OR dte_status != 'EMITTING')`
-        : `UPDATE ${tableName} SET dte_status = 'EMITTING' WHERE id = ? AND (dte_status IS NULL OR dte_status = '' OR dte_status = 'UNBILLED')`;
+        ? `UPDATE ${tableName} SET dte_status = 'EMITTING' WHERE id = ? AND isLocked = 1 AND (dte_sello_recepcion IS NULL OR dte_sello_recepcion = '') AND (dte_status IS NULL OR UPPER(dte_status) NOT IN ('EMITTING', 'EMITTED', 'ACCEPTED'))`
+        : `UPDATE ${tableName} SET dte_status = 'EMITTING' WHERE id = ? AND isLocked = 1 AND (dte_status IS NULL OR dte_status = '' OR dte_status = 'UNBILLED')`;
     const [lockRes] = await mainPool.query(lockSql, [effectiveCutId]);
     if (!lockRes || Number(lockRes.affectedRows) !== 1) {
         const err = new Error(
-            `El corte ya está en emisión o ya fue facturado en SIPE (estado: ${currentStatus}). No se permite doble facturación.`
+            `El corte no está bloqueado, ya está en emisión o ya fue facturado en SIPE (estado: ${currentStatus}). No se permite doble facturación.`
         );
         err.code = 'ALREADY_EMITTED';
         err.statusCode = 409;
@@ -1309,15 +1401,67 @@ export async function emitCutToSipe({ cutId, cutType = 'daily_cut', options = {}
 
     let sipeWriteConfirmed = false;
     let sipeSaleId = null;
-    let codigoGeneracion = builtPayload.dtePreview.identificacion.codigoGeneracion;
+    let codigoGeneracion = null;
     let numeroControl = null;
     let selloRecepcion = null;
     let fhProcesamiento = null;
     let httpEstadoHacienda = '';
     let executionChannel = 'shared_db';
+    let contractStatus = null;
+    let builtPayload = null;
 
     try {
-        // 5. Intentar vía HTTP SIPE_API_URL (/api/integration/coldroom-billing) si está configurado
+        // 3. Leer el snapshot definitivo del corte ya protegido bajo lock 'EMITTING'
+        const [freshRows] = await mainPool.query(`SELECT * FROM ${tableName} WHERE id = ? LIMIT 1`, [effectiveCutId]);
+        if (freshRows.length === 0) {
+            const err = new Error(`El corte (${normalizedType}) con ID "${effectiveCutId}" no existe en la base de datos.`);
+            err.statusCode = 404;
+            throw err;
+        }
+        const targetCut = freshRows[0];
+        if (Number(targetCut.isLocked) !== 1) {
+            const err = new Error('Debes bloquear el corte antes de emitir el DTE en SIPE.');
+            err.code = 'CUT_NOT_LOCKED';
+            err.statusCode = 409;
+            throw err;
+        }
+
+        // 4. Verificación Pre-Flight del Contrato SIPE (Anti-Drift, sin aceptar URLs del cliente)
+        contractStatus = await checkSipeContractStatus();
+        if (!contractStatus.connected) {
+            const err = new Error('No hay conexión disponible con el servidor SIPE (db_sistema_saas / API).');
+            err.statusCode = 503;
+            throw err;
+        }
+        if (contractStatus.driftDetected && !allowIgnoreDrift) {
+            const err = new Error(
+                `Emisión bloqueada por cambio de contrato en SIPE (Schema Drift): ${contractStatus.driftDetails.join(' | ')}`
+            );
+            err.code = 'CONTRACT_DRIFT_DETECTED';
+            err.statusCode = 409;
+            err.driftDetails = contractStatus.driftDetails;
+            throw err;
+        }
+
+        // 5. Construir y validar el payload DTE 03 usando snapshot bloqueado, tasa IVA interna y contrato vivo
+        const ivaRate = await resolveInternalIvaRate();
+        const safeBuildOptions = {
+            condicionOperacion: options.condicionOperacion,
+            diasCredito: options.diasCredito,
+            detailMode: options.detailMode,
+            servicesMode: options.servicesMode,
+            observaciones: options.observaciones,
+            ivaRate
+        };
+        builtPayload = buildCutDtePayload({
+            cutType: normalizedType,
+            cutData: targetCut,
+            options: safeBuildOptions,
+            contractStatus
+        });
+        codigoGeneracion = builtPayload.dtePreview.identificacion.codigoGeneracion;
+
+        // 6. Intentar vía HTTP SIPE_API_URL (/api/integration/coldroom-billing) si está configurado
         const cleanBaseUrl = resolveTrustedSipeApiUrl();
         const serviceToken = buildSipeServiceToken(user, builtPayload.branchId);
         let handledViaHttp = false;
@@ -1517,7 +1661,7 @@ export async function emitCutToSipe({ cutId, cutType = 'daily_cut', options = {}
                         builtPayload.branchId || 1,
                         1,
                         dteRowStatus,
-                        '01',
+                        builtPayload.dtePreview?.identificacion?.ambiente || '01',
                         JSON.stringify(builtPayload.dtePreview),
                         JSON.stringify({
                             origen: 'CUARTO_FRIO_INVENTARIO',
@@ -1544,7 +1688,7 @@ export async function emitCutToSipe({ cutId, cutType = 'daily_cut', options = {}
         }
     } catch (emitErr) {
         if (!sipeWriteConfirmed) {
-            const revertStatus = allowForceReemit ? (targetCut.dte_status || 'UNBILLED') : 'UNBILLED';
+            const revertStatus = allowForceReemit ? (preCut.dte_status || 'UNBILLED') : 'UNBILLED';
             await mainPool.query(
                 `UPDATE ${tableName} SET dte_status = ? WHERE id = ? AND dte_status = 'EMITTING'`,
                 [revertStatus, effectiveCutId]
@@ -1609,25 +1753,6 @@ export async function emitCutToSipe({ cutId, cutType = 'daily_cut', options = {}
             effectiveCutId
         ]
     );
-
-    // 7. Registrar evento en bitácora system_logs de Inventario
-    try {
-        await mainPool.query(
-            `INSERT INTO system_logs (id, userId, username, action, module, details, ip_address)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [
-                crypto.randomUUID(),
-                user?.id || null,
-                user?.username || 'Sistema',
-                persistedStatus === 'EMITTED' ? 'DTE_EMIT' : 'DTE_PREFACTURA',
-                normalizedType === 'insurance_cut' ? 'Seguro' : 'Cortes Diarios',
-                `Facturación SIPE DTE-03 (${persistedStatus}) para corte ${effectiveCutId || 'N/A'} | Venta SIPE #${sipeSaleId} | Control: ${numeroControl} | Total: $${builtPayload.totalPagar.toFixed(2)}`,
-                user?.ip || '127.0.0.1'
-            ]
-        );
-    } catch (_) {
-        // Non-blocking audit log
-    }
 
     return {
         success: true,
@@ -1694,6 +1819,193 @@ export async function getCutSipeBillingStatus({ cutId, cutType = 'daily_cut' }) 
     };
 }
 
+/**
+ * Concilia un corte atascado en dte_status = 'EMITTING' contra db_sistema_saas (sales_payments / dtes).
+ * - Si existe una venta/DTE en SIPE para el corte, rellena los metadatos reales en Inventario.
+ * - Si no existe registro en SIPE, restablece de forma segura dte_status = 'UNBILLED'.
+ */
+export async function reconcileCutEmission(cutIdOrOpts, cutTypeArg = 'daily_cut', actorArg = 'Sistema') {
+    await ensureCutBillingColumns();
+
+    const opts = (cutIdOrOpts && typeof cutIdOrOpts === 'object')
+        ? cutIdOrOpts
+        : { cutId: cutIdOrOpts, cutType: cutTypeArg, actor: actorArg };
+
+    const effectiveCutId = String(opts.cutId || '').trim();
+    if (!effectiveCutId) {
+        const err = new Error('El identificador del corte (cutId) es obligatorio para conciliar.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const normalizedType = String(opts.cutType || 'daily_cut').toLowerCase().includes('ins')
+        ? 'insurance_cut'
+        : 'daily_cut';
+    const tableName = normalizedType === 'insurance_cut' ? 'insurance_cuts' : 'daily_cuts';
+
+    const [rows] = await mainPool.query(`SELECT * FROM ${tableName} WHERE id = ? LIMIT 1`, [effectiveCutId]);
+    if (rows.length === 0) {
+        const err = new Error(`El corte (${normalizedType}) con ID "${effectiveCutId}" no existe en la base de datos.`);
+        err.statusCode = 404;
+        throw err;
+    }
+
+    const cut = rows[0];
+    const currentStatus = String(cut.dte_status || 'UNBILLED').toUpperCase();
+    if (currentStatus !== 'EMITTING') {
+        const err = new Error(
+            `El corte no se encuentra en estado EMITTING (estado actual: ${currentStatus}). No requiere conciliación.`
+        );
+        err.code = 'NOT_STUCK_EMITTING';
+        err.statusCode = 409;
+        throw err;
+    }
+
+    let matchedRecord = null;
+    try {
+        const sipePool = getSipeDbPool();
+        const paymentRef = `CUT:${effectiveCutId}`;
+        const [paymentMatches] = await sipePool.query(
+            `SELECT sp.sale_id,
+                    sh.codigo_generacion AS sh_codigo, sh.numero_control AS sh_control,
+                    sh.sello_recepcion AS sh_sello, sh.fh_procesamiento AS sh_fh,
+                    sh.estado AS sh_estado, sh.created_at AS sh_created,
+                    d.codigo_generacion AS dte_codigo, d.numero_control AS dte_control,
+                    d.sello_recepcion AS dte_sello, d.fh_procesamiento AS dte_fh,
+                    d.status AS dte_status, d.json_original AS dte_json
+             FROM sales_payments sp
+             LEFT JOIN sales_headers sh ON sh.id = sp.sale_id
+             LEFT JOIN dtes d ON d.venta_id = sp.sale_id
+             WHERE sp.referencia = ?
+             ORDER BY sp.sale_id DESC
+             LIMIT 1`,
+            [paymentRef]
+        );
+
+        if (Array.isArray(paymentMatches) && paymentMatches.length > 0) {
+            matchedRecord = paymentMatches[0];
+        } else {
+            const [dteMatches] = await sipePool.query(
+                `SELECT d.venta_id AS sale_id,
+                        d.codigo_generacion AS dte_codigo, d.numero_control AS dte_control,
+                        d.sello_recepcion AS dte_sello, d.fh_procesamiento AS dte_fh,
+                        d.status AS dte_status, d.json_original AS dte_json,
+                        sh.codigo_generacion AS sh_codigo, sh.numero_control AS sh_control,
+                        sh.sello_recepcion AS sh_sello, sh.fh_procesamiento AS sh_fh,
+                        sh.estado AS sh_estado, sh.created_at AS sh_created
+                 FROM dtes d
+                 LEFT JOIN sales_headers sh ON sh.id = d.venta_id
+                 WHERE d.respuesta_hacienda LIKE ?
+                    OR (? != '' AND d.codigo_generacion = ?)
+                 ORDER BY d.id DESC
+                 LIMIT 1`,
+                [`%"cutId":"${effectiveCutId}"%`, String(cut.dte_codigo_generacion || ''), String(cut.dte_codigo_generacion || '')]
+            );
+            if (Array.isArray(dteMatches) && dteMatches.length > 0) {
+                matchedRecord = dteMatches[0];
+            }
+        }
+    } catch (sipeErr) {
+        const err = new Error(
+            'No fue posible consultar SIPE para verificar la emisión en curso. El corte permanece protegido en estado EMITTING.'
+        );
+        err.statusCode = 503;
+        err.cause = sipeErr;
+        throw err;
+    }
+
+    if (matchedRecord) {
+        const sipeSaleId = matchedRecord.sale_id ?? null;
+        const codigoGeneracion = matchedRecord.dte_codigo || matchedRecord.sh_codigo || null;
+        const numeroControl = matchedRecord.dte_control || matchedRecord.sh_control || null;
+        const selloRecepcion = matchedRecord.dte_sello || matchedRecord.sh_sello || null;
+        const rawStatus = String(matchedRecord.dte_status || matchedRecord.sh_estado || '').toUpperCase();
+        const emittedAt = matchedRecord.sh_created ? new Date(matchedRecord.sh_created) : new Date();
+
+        let resolvedStatus = 'PRE_FACTURA';
+        if (selloRecepcion || rawStatus === 'PROCESADO' || rawStatus === 'ACCEPTED' || rawStatus === 'EMITTED') {
+            resolvedStatus = 'EMITTED';
+        } else if (rawStatus.includes('CONTINGEN')) {
+            resolvedStatus = 'CONTINGENCY';
+        }
+
+        const existingPayload = safeJsonParse(cut.dte_payload, {}) || {};
+        const parsedJsonOriginal = safeJsonParse(matchedRecord.dte_json, null);
+        const reconciledPayload = {
+            ...existingPayload,
+            reconciledAt: new Date().toISOString(),
+            reconciledBy: opts.actor || 'Sistema',
+            sipeSaleId,
+            codigoGeneracion,
+            numeroControl,
+            selloRecepcion,
+            estadoHacienda: resolvedStatus,
+            ...(parsedJsonOriginal ? { dtePreview: parsedJsonOriginal } : {})
+        };
+
+        await mainPool.query(
+            `UPDATE ${tableName}
+             SET sipe_sale_id = ?,
+                 dte_codigo_generacion = ?,
+                 dte_numero_control = ?,
+                 dte_sello_recepcion = ?,
+                 dte_status = ?,
+                 dte_emitted_at = ?,
+                 dte_payload = ?,
+                 isLocked = 1
+             WHERE id = ? AND dte_status = 'EMITTING'`,
+            [
+                sipeSaleId,
+                codigoGeneracion,
+                numeroControl,
+                selloRecepcion,
+                resolvedStatus,
+                emittedAt,
+                JSON.stringify(reconciledPayload),
+                effectiveCutId
+            ]
+        );
+
+        return {
+            success: true,
+            reconciled: true,
+            outcome: 'BACKFILLED',
+            cutId: effectiveCutId,
+            cutType: normalizedType,
+            sipeSaleId,
+            dteCodigoGeneracion: codigoGeneracion,
+            dteNumeroControl: numeroControl,
+            dteSelloRecepcion: selloRecepcion,
+            dteStatus: resolvedStatus,
+            dteEmittedAt: emittedAt.toISOString(),
+            dtePayload: parsedJsonOriginal || reconciledPayload,
+            message: `Conciliación completada: se recuperó el DTE ${numeroControl || codigoGeneracion || ''} desde SIPE (${resolvedStatus}).`
+        };
+    }
+
+    await mainPool.query(
+        `UPDATE ${tableName}
+         SET dte_status = 'UNBILLED'
+         WHERE id = ? AND dte_status = 'EMITTING'`,
+        [effectiveCutId]
+    );
+
+    return {
+        success: true,
+        reconciled: true,
+        outcome: 'RESET_TO_UNBILLED',
+        cutId: effectiveCutId,
+        cutType: normalizedType,
+        sipeSaleId: null,
+        dteCodigoGeneracion: null,
+        dteNumeroControl: null,
+        dteSelloRecepcion: null,
+        dteStatus: 'UNBILLED',
+        dteEmittedAt: null,
+        message: 'No se encontró ninguna venta ni DTE emitido en SIPE para este corte. El estado fue restablecido a UNBILLED para reintentar.'
+    };
+}
+
 export default {
     EXPECTED_SIPE_CONTRACT,
     computeSipeContractHash,
@@ -1701,6 +2013,7 @@ export default {
     buildCutDtePayload,
     validateCutDtePayload,
     emitCutToSipe,
+    reconcileCutEmission,
     getCutSipeBillingStatus,
     ensureCutBillingColumns,
     getAmountInWords,

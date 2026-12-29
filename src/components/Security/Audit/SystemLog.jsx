@@ -8,6 +8,8 @@ const ACTION_COLORS = {
   LOGIN: 'badge-success',
   LOGOUT: 'badge-gray',
   LOGIN_FAILED: 'badge-danger',
+  CHANGE_OWN_PASSWORD: 'badge-warning',
+  REVOKE_SESSION: 'badge-danger',
   CREATE_USER: 'badge-primary',
   UPDATE_USER: 'badge-warning',
   DELETE_USER: 'badge-danger',
@@ -18,19 +20,36 @@ const ACTION_COLORS = {
   CREATE_PRODUCT: 'badge-primary',
   UPDATE_PRODUCT: 'badge-warning',
   DELETE_PRODUCT: 'badge-danger',
+  BULK_SYNC_PRODUCTS: 'badge-primary',
   INVENTORY_ADJUSTMENT: 'badge-danger',
   MOVEMENT_IN: 'badge-success',
   MOVEMENT_OUT: 'badge-danger',
   UPDATE_MOVEMENT: 'badge-warning',
   DELETE_MOVEMENT: 'badge-danger',
-  REGISTER_VERSION: 'badge-primary',
-  UPDATE_SETTINGS: 'badge-primary'
+  FREEZE_DAILY_CUT: 'badge-primary',
+  UPDATE_DAILY_CUT: 'badge-warning',
+  DELETE_DAILY_CUT: 'badge-danger',
+  FREEZE_INSURANCE_CUT: 'badge-primary',
+  UPDATE_INSURANCE_CUT: 'badge-warning',
+  DELETE_INSURANCE_CUT: 'badge-danger',
+  EMIT_SIPE_DTE: 'badge-success',
+  SEND_EMAIL: 'badge-primary',
+  CONFIGURE_EMAIL: 'badge-warning',
+  DELETE_EMAIL_CONFIG: 'badge-danger',
+  CREATE_VERSION: 'badge-primary',
+  DELETE_VERSION: 'badge-danger',
+  UPDATE_SETTINGS: 'badge-primary',
+  UPDATE_CONTRACT_RATES: 'badge-warning',
+  EXPORT_BACKUP: 'badge-primary',
+  RESTORE_BACKUP: 'badge-danger'
 };
 
 const ACTION_LABELS = {
   LOGIN: 'Inicios de Sesión',
   LOGOUT: 'Cierres de Sesión',
   LOGIN_FAILED: 'Fallos de Acceso',
+  CHANGE_OWN_PASSWORD: 'Cambio de Contraseña',
+  REVOKE_SESSION: 'Cierre de Sesión Remota',
   CREATE_USER: 'Creación Usuarios',
   UPDATE_USER: 'Edición Usuarios',
   DELETE_USER: 'Eliminación Usuarios',
@@ -41,13 +60,28 @@ const ACTION_LABELS = {
   CREATE_PRODUCT: 'Creación Productos',
   UPDATE_PRODUCT: 'Edición Productos',
   DELETE_PRODUCT: 'Eliminación Productos',
+  BULK_SYNC_PRODUCTS: 'Sincronización Masiva Productos',
   INVENTORY_ADJUSTMENT: 'Ajustes de Inventario',
   MOVEMENT_IN: 'Movimientos de Entrada',
   MOVEMENT_OUT: 'Movimientos de Salida',
   UPDATE_MOVEMENT: 'Edición Movimientos',
   DELETE_MOVEMENT: 'Eliminación Movimientos',
-  REGISTER_VERSION: 'Registro de Versiones',
-  UPDATE_SETTINGS: 'Actualización Configuración'
+  FREEZE_DAILY_CUT: 'Congelar Corte Diario',
+  UPDATE_DAILY_CUT: 'Edición Corte Diario',
+  DELETE_DAILY_CUT: 'Eliminación Corte Diario',
+  FREEZE_INSURANCE_CUT: 'Congelar Corte de Seguro',
+  UPDATE_INSURANCE_CUT: 'Edición Corte de Seguro',
+  DELETE_INSURANCE_CUT: 'Eliminación Corte de Seguro',
+  EMIT_SIPE_DTE: 'Emisión DTE SIPE',
+  SEND_EMAIL: 'Envío de Correo',
+  CONFIGURE_EMAIL: 'Configuración de Correo',
+  DELETE_EMAIL_CONFIG: 'Eliminación Config. Correo',
+  CREATE_VERSION: 'Registro de Versiones',
+  DELETE_VERSION: 'Eliminación de Versiones',
+  UPDATE_SETTINGS: 'Actualización Configuración',
+  UPDATE_CONTRACT_RATES: 'Actualización Tarifas Contrato',
+  EXPORT_BACKUP: 'Exportación de Respaldo',
+  RESTORE_BACKUP: 'Restauración de Respaldo'
 };
 
 const SystemLog = () => {
@@ -184,8 +218,14 @@ const SystemLog = () => {
               <option value="products">Productos</option>
               <option value="inventory-count">Toma de Inventario</option>
               <option value="movements">Movimientos</option>
-              <option value="users">Usuarios</option>
-              <option value="security">Seguridad y Roles</option>
+              <option value="summary2">Resumen Diario (Cortes)</option>
+              <option value="insurance">Corte de Seguro</option>
+              <option value="email">Correo Corporativo</option>
+              <option value="security-users">Usuarios</option>
+              <option value="security-roles">Roles</option>
+              <option value="security-access">Accesos y Permisos</option>
+              <option value="security-sessions">Sesiones Activas</option>
+              <option value="security-changelog">Historial de Cambios</option>
               <option value="settings">Configuración</option>
             </select>
           </div>

@@ -12,6 +12,34 @@ import {
     sendApiError
 } from '../utils/helpers.js';
 
+const getElSalvadorCutoffDate = (days) => {
+    const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'America/El_Salvador' });
+    const [y, m, d] = todayStr.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    dt.setUTCDate(dt.getUTCDate() - days);
+    return dt.toISOString().slice(0, 10);
+};
+
+const formatNotificationIsoDate = (rawVal) => {
+    if (!rawVal) return null;
+    if (rawVal instanceof Date) {
+        return Number.isNaN(rawVal.getTime()) ? null : rawVal.toISOString();
+    }
+    const str = String(rawVal).trim();
+    if (!str) return null;
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(str)) {
+        const d = new Date(str);
+        return Number.isNaN(d.getTime()) ? str : d.toISOString();
+    }
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(str)) {
+        const normalized = str.length === 16 ? `${str}:00` : str;
+        const d = new Date(`${normalized.replace(' ', 'T')}Z`);
+        return Number.isNaN(d.getTime()) ? str : d.toISOString();
+    }
+    const d = new Date(str);
+    return Number.isNaN(d.getTime()) ? str : d.toISOString();
+};
+
 const getDbClockSnapshot = async () => {
     try {
         const [rows] = await pool.query(
@@ -93,6 +121,13 @@ export const registerBootstrapRoutes = (router) => {
                 req.user?.role === 'admin' ||
                 hasModulePermission(req.user?.permissions, mod, 'view');
 
+            const canViewContractRates =
+                canView('movements') ||
+                canView('summary') ||
+                canView('summary2') ||
+                canView('insurance') ||
+                canView('settings');
+
             const safeSelfUser = req.user
                 ? [{
                     id: req.user.id,
@@ -118,17 +153,19 @@ export const registerBootstrapRoutes = (router) => {
                 dailyCuts,
                 insuranceCuts,
                 users,
-                roles
+                roles,
+                recentFailedLogins
             ] = await Promise.all([
                 (canView('products') || canView('movements') || canView('summary') || canView('summary2') || canView('insurance') || canView('inventory-count') || canView('dashboard'))
                     ? pool.query('SELECT * FROM products ORDER BY created_at DESC').then(([rows]) => rows)
                     : Promise.resolve([]),
                 (canView('movements') || canView('summary') || canView('summary2') || canView('insurance') || canView('dashboard'))
                     ? (async () => {
-                        const movQuery = movementDays
-                            ? "SELECT id, type, equipment, carrier, seal, refType, refNumber, DATE_FORMAT(date, '%Y-%m-%d') as date, timeStart, timeEnd, auditUser, created_at, updated_at FROM movements WHERE date >= DATE_SUB(CURDATE(), INTERVAL ? DAY) ORDER BY date DESC, created_at DESC"
+                        const cutoffDate = movementDays ? getElSalvadorCutoffDate(movementDays) : null;
+                        const movQuery = cutoffDate
+                            ? "SELECT id, type, equipment, carrier, seal, refType, refNumber, DATE_FORMAT(date, '%Y-%m-%d') as date, timeStart, timeEnd, auditUser, created_at, updated_at FROM movements WHERE date >= ? ORDER BY date DESC, created_at DESC"
                             : "SELECT id, type, equipment, carrier, seal, refType, refNumber, DATE_FORMAT(date, '%Y-%m-%d') as date, timeStart, timeEnd, auditUser, created_at, updated_at FROM movements WHERE 1=1 ORDER BY date DESC, created_at DESC";
-                        const movParams = movementDays ? [movementDays] : [];
+                        const movParams = cutoffDate ? [cutoffDate] : [];
                         const [rows] = await pool.query(movQuery, movParams);
                         if (rows.length === 0) return [];
                         const movIds = rows.map(m => m.id);
@@ -168,40 +205,64 @@ export const registerBootstrapRoutes = (router) => {
                 pool.query('SELECT * FROM categories').then(([rows]) => rows),
                 pool.query('SELECT * FROM document_types').then(([rows]) => rows),
                 pool.query('SELECT * FROM settings WHERE id = 1').then(([rows]) => rows[0] || null),
-                (async () => {
-                    const [rows] = await pool.query(
-                        "SELECT config_value, updated_by, DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s') as updated_at FROM system_config WHERE config_key = 'contract_rates' LIMIT 1"
-                    );
-                    const stored = (rows.length > 0 && rows[0].config_value)
-                        ? (safeJsonParse(rows[0].config_value, {}) || {})
-                        : {};
-                    return {
-                        ...DEFAULT_CONTRACT_RATES,
-                        ...stored,
-                        temperatureRates: {
-                            ...DEFAULT_CONTRACT_RATES.temperatureRates,
-                            ...(stored.temperatureRates || {})
-                        },
-                        extraServicePresets: Array.isArray(stored.extraServicePresets) && stored.extraServicePresets.length > 0
-                            ? stored.extraServicePresets
-                            : DEFAULT_CONTRACT_RATES.extraServicePresets,
-                        updatedBy: rows[0]?.updated_by || 'Sistema',
-                        updatedAt: rows[0]?.updated_at || null
-                    };
-                })(),
+                canViewContractRates
+                    ? (async () => {
+                        const [rows] = await pool.query(
+                            "SELECT config_value, updated_by, DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s') as updated_at FROM system_config WHERE config_key = 'contract_rates' LIMIT 1"
+                        );
+                        const stored = (rows.length > 0 && rows[0].config_value)
+                            ? (safeJsonParse(rows[0].config_value, {}) || {})
+                            : {};
+                        return {
+                            ...DEFAULT_CONTRACT_RATES,
+                            ...stored,
+                            temperatureRates: {
+                                ...DEFAULT_CONTRACT_RATES.temperatureRates,
+                                ...(stored.temperatureRates || {})
+                            },
+                            extraServicePresets: Array.isArray(stored.extraServicePresets) && stored.extraServicePresets.length > 0
+                                ? stored.extraServicePresets
+                                : DEFAULT_CONTRACT_RATES.extraServicePresets,
+                            updatedBy: rows[0]?.updated_by || 'Sistema',
+                            updatedAt: rows[0]?.updated_at || null
+                        };
+                    })()
+                    : Promise.resolve({}),
                 pool.query(
                     "SELECT id, version, description, changes, author, DATE_FORMAT(created_at, '%Y-%m-%d') as date, DATE_FORMAT(created_at, '%H:%i') as time FROM versions ORDER BY created_at DESC, id DESC"
                 ).then(([rows]) => rows.map(v => {
                     const parsedChanges = v.changes ? safeJsonParse(v.changes, [v.changes]) : [];
                     return { ...v, changes: Array.isArray(parsedChanges) ? parsedChanges : [parsedChanges] };
                 })),
-                pool.query(
-                    'SELECT * FROM notifications WHERE (userId IS NULL OR userId = ?) ORDER BY created_at DESC LIMIT 50',
-                    [currentUserId]
-                ).then(([rows]) => rows.map(n => ({
-                    ...n,
-                    date: n.date || (n.created_at instanceof Date ? n.created_at.toISOString().slice(0, 16).replace('T', ' ') : (n.created_at ? String(n.created_at).slice(0, 16) : null))
-                }))),
+                (async () => {
+                    let rows;
+                    try {
+                        [rows] = await pool.query(
+                            `SELECT n.id, n.userId, n.title, n.message, n.type,
+                                    CASE
+                                        WHEN n.userId IS NULL THEN IF(nr.notification_id IS NOT NULL, 1, 0)
+                                        ELSE IF(n.isRead = 1 OR nr.notification_id IS NOT NULL, 1, 0)
+                                    END as isRead,
+                                    n.created_at
+                             FROM notifications n
+                             LEFT JOIN notification_reads nr
+                                    ON nr.notification_id = n.id AND nr.user_id = ?
+                             WHERE (n.userId IS NULL OR n.userId = ?)
+                             ORDER BY n.created_at DESC LIMIT 50`,
+                            [currentUserId, currentUserId]
+                        );
+                    } catch {
+                        [rows] = await pool.query(
+                            'SELECT * FROM notifications WHERE (userId IS NULL OR userId = ?) ORDER BY created_at DESC LIMIT 50',
+                            [currentUserId]
+                        );
+                    }
+                    return (rows || []).map(n => ({
+                        ...n,
+                        isRead: Number(n.isRead) ? 1 : 0,
+                        date: formatNotificationIsoDate(n.created_at || n.date)
+                    }));
+                })(),
                 canView('summary2')
                     ? pool.query('SELECT * FROM daily_cuts ORDER BY endDate DESC, startDate DESC, created_at DESC').then(([rows]) =>
                         rows.map((r, idx) => formatDailyCutRow(r, idx, idx >= 3))
@@ -265,7 +326,12 @@ export const registerBootstrapRoutes = (router) => {
                         ...r,
                         permissions: safeJsonParse(r.permissions, {}) || {}
                     })))
-                    : Promise.resolve([])
+                    : Promise.resolve([]),
+                canView('security-logs')
+                    ? pool.query(
+                        "SELECT COUNT(*) as total FROM system_logs WHERE action = 'LOGIN_FAILED' AND created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)"
+                    ).then(([rows]) => Number(rows?.[0]?.total || 0)).catch(() => 0)
+                    : Promise.resolve(0)
             ]);
 
             res.json({
@@ -282,7 +348,8 @@ export const registerBootstrapRoutes = (router) => {
                 dailyCuts,
                 insuranceCuts,
                 users,
-                roles
+                roles,
+                recentFailedLogins
             });
         } catch (error) {
             sendApiError(res, error, 'Error al cargar datos iniciales (bootstrap)');
@@ -343,6 +410,29 @@ export const registerBootstrapRoutes = (router) => {
                 req.user?.role === 'admin' ||
                 hasModulePermission(req.user?.permissions, mod, 'view');
 
+            const canViewProducts =
+                canView('products') ||
+                canView('movements') ||
+                canView('summary') ||
+                canView('summary2') ||
+                canView('insurance') ||
+                canView('inventory-count') ||
+                canView('dashboard');
+            const canViewMovements =
+                canView('movements') ||
+                canView('summary') ||
+                canView('summary2') ||
+                canView('insurance') ||
+                canView('dashboard');
+            const canViewDailyCuts = canView('summary2');
+            const canViewInsuranceCuts = canView('insurance');
+            const canViewContractRates =
+                canView('movements') ||
+                canView('summary') ||
+                canView('summary2') ||
+                canView('insurance') ||
+                canView('settings');
+
             const [
                 products,
                 movements,
@@ -352,13 +442,13 @@ export const registerBootstrapRoutes = (router) => {
                 contractRates,
                 tombstones
             ] = await Promise.all([
-                (canView('products') || canView('movements') || canView('summary') || canView('summary2') || canView('insurance') || canView('inventory-count') || canView('dashboard'))
+                canViewProducts
                     ? pool.query(
                         'SELECT * FROM products WHERE updated_at >= ? OR created_at >= ? ORDER BY updated_at DESC',
                         [safeSinceSql, safeSinceSql]
                     ).then(([rows]) => rows)
                     : Promise.resolve([]),
-                (canView('movements') || canView('summary') || canView('summary2') || canView('insurance') || canView('dashboard'))
+                canViewMovements
                     ? (async () => {
                         const [rows] = await pool.query(
                             "SELECT id, type, equipment, carrier, seal, refType, refNumber, DATE_FORMAT(date, '%Y-%m-%d') as date, timeStart, timeEnd, auditUser, created_at, updated_at FROM movements WHERE updated_at >= ? OR created_at >= ? ORDER BY date DESC, created_at DESC",
@@ -399,13 +489,17 @@ export const registerBootstrapRoutes = (router) => {
                         }));
                     })()
                     : Promise.resolve([]),
-                canView('summary2')
+                canViewDailyCuts
                     ? pool.query(
                         'SELECT * FROM daily_cuts WHERE updated_at >= ? OR created_at >= ? ORDER BY endDate DESC, startDate DESC, created_at DESC',
                         [safeSinceSql, safeSinceSql]
-                    ).then(([rows]) => rows.map((r, idx) => formatDailyCutRow(r, idx, false)))
+                    ).then(([rows]) => rows.map((r, idx) => {
+                        const formatted = formatDailyCutRow(r, idx, false);
+                        delete formatted.dte_payload;
+                        return formatted;
+                    }))
                     : Promise.resolve([]),
-                canView('insurance')
+                canViewInsuranceCuts
                     ? pool.query(
                         'SELECT * FROM insurance_cuts WHERE updated_at >= ? OR created_at >= ? ORDER BY cutoffDate DESC, created_at DESC',
                         [safeSinceSql, safeSinceSql]
@@ -414,8 +508,9 @@ export const registerBootstrapRoutes = (router) => {
                         const rowsData = safeJsonParse(r.rowsData, []) || [];
                         const cleanStart = formatSqlDateOnly(r.startDate);
                         const cleanCutoff = formatSqlDateOnly(r.cutoffDate) || '';
+                        const { dte_payload: _omitDtePayload, ...insBase } = r;
                         return {
-                            ...r,
+                            ...insBase,
                             startDate: cleanStart,
                             cutoffDate: cleanCutoff,
                             premiumRate: (r.premiumRate !== null && r.premiumRate !== undefined) ? Number(r.premiumRate) : 0.10,
@@ -432,44 +527,77 @@ export const registerBootstrapRoutes = (router) => {
                         };
                     }))
                     : Promise.resolve([]),
-                pool.query(
-                    'SELECT * FROM notifications WHERE created_at >= ? AND (userId IS NULL OR userId = ?) ORDER BY created_at DESC LIMIT 50',
-                    [safeSinceSql, currentUserId]
-                ).then(([rows]) => rows.map(n => ({
-                    ...n,
-                    date: n.date || (n.created_at instanceof Date ? n.created_at.toISOString().slice(0, 16).replace('T', ' ') : (n.created_at ? String(n.created_at).slice(0, 16) : null))
-                }))),
                 (async () => {
-                    const [rows] = await pool.query(
-                        "SELECT config_value, updated_by, DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s') as updated_at FROM system_config WHERE config_key = 'contract_rates' AND updated_at >= ? LIMIT 1",
-                        [safeSinceSql]
-                    );
-                    if (rows.length === 0) return null;
-                    const stored = rows[0].config_value ? (safeJsonParse(rows[0].config_value, {}) || {}) : {};
-                    return {
-                        ...DEFAULT_CONTRACT_RATES,
-                        ...stored,
-                        temperatureRates: {
-                            ...DEFAULT_CONTRACT_RATES.temperatureRates,
-                            ...(stored.temperatureRates || {})
-                        },
-                        extraServicePresets: Array.isArray(stored.extraServicePresets) && stored.extraServicePresets.length > 0
-                            ? stored.extraServicePresets
-                            : DEFAULT_CONTRACT_RATES.extraServicePresets,
-                        updatedBy: rows[0]?.updated_by || 'Sistema',
-                        updatedAt: rows[0]?.updated_at || null
-                    };
+                    let rows;
+                    try {
+                        [rows] = await pool.query(
+                            `SELECT n.id, n.userId, n.title, n.message, n.type,
+                                    CASE
+                                        WHEN n.userId IS NULL THEN IF(nr.notification_id IS NOT NULL, 1, 0)
+                                        ELSE IF(n.isRead = 1 OR nr.notification_id IS NOT NULL, 1, 0)
+                                    END as isRead,
+                                    n.created_at
+                             FROM notifications n
+                             LEFT JOIN notification_reads nr
+                                    ON nr.notification_id = n.id AND nr.user_id = ?
+                             WHERE (n.created_at >= ? OR nr.read_at >= ?)
+                               AND (n.userId IS NULL OR n.userId = ?)
+                             ORDER BY n.created_at DESC LIMIT 50`,
+                            [currentUserId, safeSinceSql, safeSinceSql, currentUserId]
+                        );
+                    } catch {
+                        [rows] = await pool.query(
+                            'SELECT * FROM notifications WHERE created_at >= ? AND (userId IS NULL OR userId = ?) ORDER BY created_at DESC LIMIT 50',
+                            [safeSinceSql, currentUserId]
+                        );
+                    }
+                    return (rows || []).map(n => ({
+                        ...n,
+                        isRead: Number(n.isRead) ? 1 : 0,
+                        date: formatNotificationIsoDate(n.created_at || n.date)
+                    }));
                 })(),
+                canViewContractRates
+                    ? (async () => {
+                        const [rows] = await pool.query(
+                            "SELECT config_value, updated_by, DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s') as updated_at FROM system_config WHERE config_key = 'contract_rates' AND updated_at >= ? LIMIT 1",
+                            [safeSinceSql]
+                        );
+                        if (rows.length === 0) return null;
+                        const stored = rows[0].config_value ? (safeJsonParse(rows[0].config_value, {}) || {}) : {};
+                        return {
+                            ...DEFAULT_CONTRACT_RATES,
+                            ...stored,
+                            temperatureRates: {
+                                ...DEFAULT_CONTRACT_RATES.temperatureRates,
+                                ...(stored.temperatureRates || {})
+                            },
+                            extraServicePresets: Array.isArray(stored.extraServicePresets) && stored.extraServicePresets.length > 0
+                                ? stored.extraServicePresets
+                                : DEFAULT_CONTRACT_RATES.extraServicePresets,
+                            updatedBy: rows[0]?.updated_by || 'Sistema',
+                            updatedAt: rows[0]?.updated_at || null
+                        };
+                    })()
+                    : Promise.resolve(null),
                 pool.query(
                     'SELECT entity_type, entity_id, deleted_at FROM sync_tombstones WHERE deleted_at >= ?',
                     [safeSinceSql]
                 ).then(([rows]) => rows).catch(() => [])
             ]);
 
+            const allowedTombstoneTypes = {
+                products: canViewProducts,
+                movements: canViewMovements,
+                dailyCuts: canViewDailyCuts,
+                insuranceCuts: canViewInsuranceCuts
+            };
             const deletions = { products: [], movements: [], dailyCuts: [], insuranceCuts: [] };
+            let visibleTombstoneCount = 0;
             for (const t of tombstones) {
-                if (t && t.entity_type && deletions[t.entity_type]) {
+                if (t && t.entity_type && allowedTombstoneTypes[t.entity_type] && deletions[t.entity_type]) {
                     deletions[t.entity_type].push(t.entity_id);
+                    visibleTombstoneCount++;
                 }
             }
 
@@ -480,7 +608,7 @@ export const registerBootstrapRoutes = (router) => {
                 insuranceCuts.length > 0 ||
                 notifications.length > 0 ||
                 Boolean(contractRates) ||
-                tombstones.length > 0;
+                visibleTombstoneCount > 0;
 
             res.json({
                 success: true,

@@ -25,7 +25,6 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
   const { currentUser, canView, fetchNotifications } = useInventory();
   const onOpenEmailRef = useRef(onOpenEmail);
   const fetchNotificationsRef = useRef(fetchNotifications);
-  const inFlightRef = useRef(false);
 
   useEffect(() => {
     onOpenEmailRef.current = onOpenEmail;
@@ -95,9 +94,11 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
     }
 
     let cancelled = false;
+    let inFlight = false;
     let scheduleSeq = 0;
     let timerId = null;
     let initTimerId = null;
+    const abortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
     let intervalMinutes = 1;
     let configuredEmail = '';
     let pushNotifyIncoming = true;
@@ -116,7 +117,7 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
     };
 
     const runCheck = async ({ force = false } = {}) => {
-      if (cancelled || inFlightRef.current) return;
+      if (cancelled || inFlight || abortController?.signal?.aborted) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       if (!configuredEmail) return;
       if (!force && intervalMinutes <= 0) return;
@@ -128,7 +129,7 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
         return;
       }
 
-      inFlightRef.current = true;
+      inFlight = true;
       saveEmailPushState(userId, configuredEmail, { lastPollAt: Date.now() });
 
       try {
@@ -136,8 +137,11 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
         if (prevState.lastSeenUid > 0) qs.set('sinceUid', String(prevState.lastSeenUid));
         if (prevState.lastFailedCheckAt) qs.set('sinceFailedAt', prevState.lastFailedCheckAt);
 
-        const res = await emailApiFetch(`${API_BASE_URL}/api/email/notifications/check?${qs.toString()}`);
-        if (!res.ok || cancelled) return;
+        const res = await emailApiFetch(
+          `${API_BASE_URL}/api/email/notifications/check?${qs.toString()}`,
+          { ...(abortController ? { signal: abortController.signal } : {}) }
+        );
+        if (!res.ok || cancelled || abortController?.signal?.aborted) return;
         const data = await safeReadJson(res);
         if (!data || data._nonJson || !data.configured || cancelled) return;
 
@@ -238,21 +242,24 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
           fetchNotificationsRef.current?.();
         }
       } catch {
-        // Silencioso en segundo plano para no molestar con errores transitorios de red
+        // Silencioso en segundo plano para no molestar con errores transitorios de red o abort
       } finally {
-        inFlightRef.current = false;
+        inFlight = false;
       }
     };
 
     const bootstrapAndSchedule = async ({ forceImmediate = false } = {}) => {
       const mySeq = ++scheduleSeq;
       clearTimer();
-      if (cancelled) return;
+      if (cancelled || abortController?.signal?.aborted) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
       try {
-        const res = await emailApiFetch(`${API_BASE_URL}/api/email/config`);
-        if (!res.ok || cancelled || mySeq !== scheduleSeq) return;
+        const res = await emailApiFetch(
+          `${API_BASE_URL}/api/email/config`,
+          { ...(abortController ? { signal: abortController.signal } : {}) }
+        );
+        if (!res.ok || cancelled || abortController?.signal?.aborted || mySeq !== scheduleSeq) return;
         const cfg = await safeReadJson(res);
         if (!cfg || cfg._nonJson || !cfg.isConfigured || !cfg.email || cancelled || mySeq !== scheduleSeq) {
           configuredEmail = '';
@@ -321,6 +328,7 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
     return () => {
       cancelled = true;
       scheduleSeq += 1;
+      abortController?.abort();
       clearTimer();
       updateUnreadDesktopBadge(0);
       window.removeEventListener('email:config-updated', handleConfigUpdated);

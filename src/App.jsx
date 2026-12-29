@@ -196,7 +196,11 @@ function AppContent() {
     ) {
       return;
     }
+    const isInitialUserMount = lastRefreshedViewRef.current.userId !== userId;
     lastRefreshedViewRef.current = { userId, view: currentView };
+    if (isInitialUserMount && currentView === 'dashboard') {
+      return;
+    }
     refreshModule(currentView);
   }, [currentView, currentUser?.id, refreshModule]);
 

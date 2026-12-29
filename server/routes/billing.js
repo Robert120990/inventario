@@ -1,6 +1,6 @@
 import pool from '../db.js';
 import { randomUUID } from 'node:crypto';
-import { hasModulePermission } from '../middleware/auth.js';
+import { hasModulePermission, requireAdmin } from '../middleware/auth.js';
 import {
     DEFAULT_CONTRACT_RATES,
     extractClientIp,
@@ -83,7 +83,9 @@ const loadCutForBilling = async (cutType, cutId) => {
             cutType: 'insurance',
             startDate: cleanStart,
             cutoffDate: cleanCutoff,
-            premiumRate: Number(cut.premiumRate || 0.10),
+            premiumRate: (cut.premiumRate !== null && cut.premiumRate !== undefined && cut.premiumRate !== '')
+                ? Number(cut.premiumRate)
+                : 0.10,
             isLocked: Boolean(cut.isLocked),
             rowsData,
             totalsData,
@@ -138,26 +140,40 @@ const requireBillingPermission = (action = 'view', { enforceCutType = false } = 
         if (!req.user) {
             return res.status(401).json({ error: 'No autenticado.' });
         }
+
+        const method = String(req.method || 'POST').toUpperCase();
+        const isPost = method === 'POST';
+
+        if (enforceCutType) {
+            // En solicitudes POST (preview, emit, reconcile) resolver cutType ESTRICTAMENTE desde req.body (nunca req.query)
+            const rawCutType = isPost
+                ? (req.body?.cutType ?? 'daily')
+                : (req.body?.cutType ?? req.query?.cutType ?? 'daily');
+            const isIns = String(rawCutType || 'daily').toLowerCase().includes('ins');
+            req.billingCutType = isIns ? 'insurance' : 'daily';
+
+            if (req.user.role === 'admin') {
+                return next();
+            }
+
+            const perms = req.user.permissions || {};
+            const canDaily = hasModulePermission(perms, 'summary2', action);
+            const canInsurance = hasModulePermission(perms, 'insurance', action);
+
+            if (isIns ? canInsurance : canDaily) {
+                return next();
+            }
+            return res.status(403).json({
+                error: `Acceso denegado. Se requiere permiso "${action}" en ${isIns ? 'Cortes de Seguro' : 'Cortes Diarios'} para facturación SIPE.`
+            });
+        }
+
         if (req.user.role === 'admin') {
             return next();
         }
         const perms = req.user.permissions || {};
-        const canDaily = hasModulePermission(perms, 'summary2', action) || hasModulePermission(perms, 'summary', action);
+        const canDaily = hasModulePermission(perms, 'summary2', action);
         const canInsurance = hasModulePermission(perms, 'insurance', action);
-
-        if (enforceCutType) {
-            const hasExplicitBodyOrQuery = (req.body && typeof req.body === 'object') || (req.query?.cutType !== undefined);
-            if (hasExplicitBodyOrQuery) {
-                const rawCutType = req.body?.cutType ?? req.query?.cutType ?? 'daily';
-                const isIns = String(rawCutType || 'daily').toLowerCase().includes('ins');
-                if (isIns ? canInsurance : canDaily) {
-                    return next();
-                }
-                return res.status(403).json({
-                    error: `Acceso denegado. Se requiere permiso "${action}" en ${isIns ? 'Cortes de Seguro' : 'Cortes Diarios'} para facturación SIPE.`
-                });
-            }
-        }
 
         if (canDaily || canInsurance) {
             return next();
@@ -182,8 +198,9 @@ export const registerBillingRoutes = (router) => {
 
     router.post('/billing/preview', requireBillingPermission('view', { enforceCutType: true }), async (req, res) => {
         try {
-            const { cutId, cutType = 'daily', options = {} } = req.body || {};
-            const normalizedType = String(cutType || 'daily').toLowerCase().includes('ins') ? 'insurance' : 'daily';
+            const { cutId, options = {} } = req.body || {};
+            const normalizedType = req.billingCutType
+                || (String(req.body?.cutType ?? 'daily').toLowerCase().includes('ins') ? 'insurance' : 'daily');
 
             let cutData = req.body?.cutData || null;
             if (cutId) {
@@ -199,16 +216,8 @@ export const registerBillingRoutes = (router) => {
             safeOptions.ivaRate = await getInternalIvaRate();
 
             const sipeBillingService = await getSipeBillingService();
-            const preview = await sipeBillingService.buildCutDtePayload({
-                cutId,
-                cutType: normalizedType,
-                cutData,
-                cut: cutData,
-                options: safeOptions
-            });
-
-            let contractStatus = preview?.contractStatus || null;
-            if (!contractStatus && typeof sipeBillingService.checkSipeContractStatus === 'function') {
+            let contractStatus = null;
+            if (typeof sipeBillingService.checkSipeContractStatus === 'function') {
                 try {
                     contractStatus = await sipeBillingService.checkSipeContractStatus();
                 } catch {
@@ -216,12 +225,21 @@ export const registerBillingRoutes = (router) => {
                 }
             }
 
+            const preview = await sipeBillingService.buildCutDtePayload({
+                cutId,
+                cutType: normalizedType,
+                cutData,
+                cut: cutData,
+                options: safeOptions,
+                contractStatus
+            });
+
             res.json({
                 success: true,
                 cutId: cutData.id || cutId,
                 cutType: normalizedType,
                 ...preview,
-                contractStatus
+                contractStatus: preview?.contractStatus || contractStatus
             });
         } catch (error) {
             console.error('Error building DTE preview:', error);
@@ -235,13 +253,14 @@ export const registerBillingRoutes = (router) => {
         const ip = extractClientIp(req);
 
         try {
-            const { cutId, cutType = 'daily', options = {} } = req.body || {};
+            const { cutId, options = {} } = req.body || {};
             const effectiveCutId = String(cutId || req.body?.cutData?.id || '').trim();
             if (!effectiveCutId) {
                 return res.status(400).json({ error: 'El identificador del corte (cutId) es obligatorio para emitir DTE.' });
             }
 
-            const normalizedType = String(cutType || 'daily').toLowerCase().includes('ins') ? 'insurance' : 'daily';
+            const normalizedType = req.billingCutType
+                || (String(req.body?.cutType ?? 'daily').toLowerCase().includes('ins') ? 'insurance' : 'daily');
 
             // Cargar siempre el corte desde BD (nunca aceptar cutData fabricado desde el cliente)
             const dbCut = await loadCutForBilling(normalizedType, effectiveCutId);
@@ -267,7 +286,7 @@ export const registerBillingRoutes = (router) => {
                 username: actor,
                 action: 'EMIT_SIPE_DTE',
                 module: normalizedType === 'insurance' ? 'insurance' : 'summary2',
-                details: `Emisión de DTE 03 en SIPE para corte ${normalizedType === 'insurance' ? 'de seguro' : 'diario'} ID '${effectiveCutId}' (Control: ${numeroControl || 'N/A'}, Gen: ${codigoGeneracion || 'N/A'}, Venta SIPE #${sipeSaleId || 'N/A'})`,
+                details: `Emisión de DTE 03 en SIPE para corte ${normalizedType === 'insurance' ? 'de seguro' : 'diario'} ID '${effectiveCutId}' (Estado: ${emitResult?.dteStatus || 'N/A'}, Control: ${numeroControl || 'N/A'}, Gen: ${codigoGeneracion || 'N/A'}, Venta SIPE #${sipeSaleId || 'N/A'})`,
                 ip
             });
 
@@ -312,7 +331,7 @@ export const registerBillingRoutes = (router) => {
         } catch (error) {
             console.error('Error emitting DTE to SIPE:', error);
             const inferredStatus = error?.statusCode
-                || (error?.code === 'ALREADY_EMITTED' || error?.code === 'CONTRACT_DRIFT_DETECTED' || error?.message?.includes('ya fue facturado') || error?.message?.includes('EMITTED') ? 409 : 500);
+                || (error?.code === 'ALREADY_EMITTED' || error?.code === 'CONTRACT_DRIFT_DETECTED' || error?.code === 'CUT_NOT_LOCKED' || error?.message?.includes('ya fue facturado') || error?.message?.includes('EMITTED') ? 409 : 500);
             if (inferredStatus >= 400 && inferredStatus < 500) {
                 return res.status(inferredStatus).json({
                     error: error.message,
@@ -322,6 +341,49 @@ export const registerBillingRoutes = (router) => {
                 });
             }
             sendApiError(res, error, 'Error al emitir DTE en SIPE', inferredStatus);
+        }
+    });
+
+    router.post('/billing/reconcile/:cutId', ensureAuthenticated, requireAdmin, async (req, res) => {
+        const actor = req.user?.username || 'admin';
+        const actorId = req.user?.id || null;
+        const ip = extractClientIp(req);
+
+        try {
+            const cutId = String(req.params.cutId || '').trim();
+            if (!cutId) {
+                return res.status(400).json({ error: 'El identificador del corte (cutId) es obligatorio.' });
+            }
+
+            // Resolver cutType estrictamente desde req.body (nunca req.query)
+            const normalizedType = String(req.body?.cutType ?? 'daily').toLowerCase().includes('ins')
+                ? 'insurance'
+                : 'daily';
+            req.billingCutType = normalizedType;
+
+            const sipeBillingService = await getSipeBillingService();
+            const result = await sipeBillingService.reconcileCutEmission(cutId, normalizedType, actor);
+
+            await logSystemEvent({
+                userId: actorId,
+                username: actor,
+                action: 'RECONCILE_SIPE_DTE',
+                module: normalizedType === 'insurance' ? 'insurance' : 'summary2',
+                details: `Conciliación SIPE para corte ${normalizedType === 'insurance' ? 'de seguro' : 'diario'} ID '${cutId}': ${result.outcome} (Estado resultante: ${result.dteStatus}${result.dteNumeroControl ? `, Control: ${result.dteNumeroControl}` : ''})`,
+                ip
+            });
+
+            return res.json(result);
+        } catch (error) {
+            console.error('Error reconciling SIPE DTE:', error);
+            const status = error?.statusCode || 500;
+            if (status >= 400 && status < 500) {
+                return res.status(status).json({
+                    error: error.message,
+                    ...(error.code ? { code: error.code } : {})
+                });
+            }
+            return sendApiError(res, error, 'Error al conciliar emisión DTE en SIPE', status);
         }
     });
 
@@ -399,7 +461,9 @@ export const registerBillingRoutes = (router) => {
                     startDate: cleanStart,
                     endDate: cleanCutoff,
                     cutoffDate: cleanCutoff,
-                    premiumRate: Number(r.premiumRate || 0.10),
+                    premiumRate: (r.premiumRate !== null && r.premiumRate !== undefined && r.premiumRate !== '')
+                        ? Number(r.premiumRate)
+                        : 0.10,
                     isLocked: Boolean(r.isLocked),
                     totals,
                     sipeSaleId: r.sipe_sale_id ?? null,

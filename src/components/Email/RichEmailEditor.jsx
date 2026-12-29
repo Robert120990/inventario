@@ -17,7 +17,8 @@ import {
   htmlToPlainText,
   buildEditableTableHtml,
   normalizeEmailTableHtml,
-  tsvTextToHtmlTable
+  tsvTextToHtmlTable,
+  sanitizeEmailHtmlWithDomPurify
 } from '../../utils/emailHtmlUtils';
 
 const SPECIAL_SYMBOLS = [
@@ -89,7 +90,7 @@ const PURIFY_CONFIG = {
 
 const sanitizeEditorHtml = (rawHtml) => {
   const normalizedFonts = convertLegacyFontTagsToSpans(String(rawHtml || ''));
-  const purified = DOMPurify.sanitize(normalizedFonts, PURIFY_CONFIG);
+  const purified = sanitizeEmailHtmlWithDomPurify(normalizedFonts, PURIFY_CONFIG, DOMPurify);
   if (typeof document === 'undefined') return purified;
 
   const wrapper = document.createElement('div');

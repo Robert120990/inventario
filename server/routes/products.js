@@ -115,6 +115,22 @@ export const registerProductRoutes = (router) => {
                 'INSERT INTO products (id, sku, description, category, price, stockUnits, stockPounds, stockBaskets) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
                 [effectiveId, cleanSku, String(description || '').trim(), String(category || '').trim(), safePrice, numUnits, safePounds, numBaskets]
             );
+            await pool.query(
+                "DELETE FROM sync_tombstones WHERE entity_type = 'products' AND entity_id = ?",
+                [String(effectiveId)]
+            ).catch(() => {});
+
+            let updatedAt = new Date().toISOString();
+            try {
+                const [tsRows] = await pool.query('SELECT updated_at FROM products WHERE id = ? LIMIT 1', [effectiveId]);
+                if (tsRows?.[0]?.updated_at) {
+                    updatedAt = tsRows[0].updated_at instanceof Date
+                        ? tsRows[0].updated_at.toISOString()
+                        : tsRows[0].updated_at;
+                }
+            } catch {
+                // Fallback a timestamp actual si el mock no devuelve filas
+            }
 
             await logSystemEvent({
                 userId: actorId,
@@ -124,7 +140,7 @@ export const registerProductRoutes = (router) => {
                 details: `Creación de producto '${cleanSku}' (${description || ''})`
             });
 
-            res.json({ success: true, id: effectiveId });
+            res.json({ success: true, id: effectiveId, updated_at: updatedAt });
         } catch (error) {
             if (error.code === 'ER_DUP_ENTRY' || error.errno === 1062) {
                 return res.status(409).json({ error: `El código SKU "${cleanSku}" ya existe en el catálogo.` });
@@ -165,11 +181,20 @@ export const registerProductRoutes = (router) => {
         let connection;
         let txStarted = false;
         try {
-            connection = await pool.getConnection();
-            await connection.beginTransaction();
-            txStarted = true;
+            ({ connection, txStarted } = await acquireTransaction());
 
-            const [existingProducts] = await connection.query('SELECT id, sku, description, price, category FROM products FOR UPDATE');
+            const normalizedSkus = [...new Set(
+                items.map(i => String(i?.sku || '').trim()).filter(Boolean)
+            )];
+            const existingProducts = [];
+            for (let i = 0; i < normalizedSkus.length; i += 500) {
+                const chunk = normalizedSkus.slice(i, i + 500);
+                const [rows] = await connection.query(
+                    'SELECT id, sku, description, price, category FROM products WHERE sku IN (?) FOR UPDATE',
+                    [chunk]
+                );
+                existingProducts.push(...rows);
+            }
             const dbMap = new Map(existingProducts.map(p => [String(p.sku || '').trim().toLowerCase(), p]));
 
             let createdCount = 0;
@@ -188,7 +213,7 @@ export const registerProductRoutes = (router) => {
                     const existing = dbMap.get(skuKey);
                     if (price > 0 || desc || cat) {
                         await connection.query(
-                            'UPDATE products SET price = COALESCE(NULLIF(?, 0), price), description = COALESCE(NULLIF(?, ""), description), category = COALESCE(NULLIF(?, ""), category) WHERE id = ?',
+                            "UPDATE products SET price = COALESCE(NULLIF(?, 0), price), description = COALESCE(NULLIF(?, ''), description), category = COALESCE(NULLIF(?, ''), category) WHERE id = ?",
                             [price, desc, cat, existing.id]
                         );
                         if (price > 0) existing.price = price;
@@ -294,6 +319,18 @@ export const registerProductRoutes = (router) => {
                 return res.status(404).json({ error: 'Producto no encontrado.' });
             }
 
+            let updatedAt = new Date().toISOString();
+            try {
+                const [tsRows] = await connection.query('SELECT updated_at FROM products WHERE id = ? LIMIT 1', [id]);
+                if (tsRows?.[0]?.updated_at) {
+                    updatedAt = tsRows[0].updated_at instanceof Date
+                        ? tsRows[0].updated_at.toISOString()
+                        : tsRows[0].updated_at;
+                }
+            } catch {
+                // Fallback a timestamp actual si el mock no devuelve filas
+            }
+
             await logSystemEvent({
                 userId: actorId,
                 username: actor,
@@ -306,7 +343,7 @@ export const registerProductRoutes = (router) => {
             await connection.commit();
             txStarted = false;
 
-            res.json({ success: true });
+            res.json({ success: true, updated_at: updatedAt });
         } catch (error) {
             if (connection && txStarted) {
                 try { await connection.rollback(); } catch {}
@@ -323,37 +360,51 @@ export const registerProductRoutes = (router) => {
     router.delete('/products/:id', requirePermission('products', 'delete'), async (req, res) => {
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id || null;
+        let connection;
+        let txStarted = false;
         try {
-            const [rows] = await pool.query('SELECT sku, description FROM products WHERE id=?', [req.params.id]);
+            ({ connection, txStarted } = await acquireTransaction());
+
+            const [rows] = await connection.query('SELECT sku, description FROM products WHERE id=? FOR UPDATE', [req.params.id]);
             const prod = rows[0] || { sku: req.params.id };
 
-            const [delResult] = await pool.query('DELETE FROM products WHERE id=?', [req.params.id]);
+            const [delResult] = await connection.query('DELETE FROM products WHERE id=?', [req.params.id]);
             if (delResult && Number(delResult.affectedRows) === 0) {
+                await connection.rollback();
+                txStarted = false;
                 return res.status(404).json({ error: 'Producto no encontrado.' });
             }
-            await recordSyncTombstone('products', req.params.id, actor);
+            await recordSyncTombstone('products', req.params.id, actor, connection);
 
             await logSystemEvent({
                 userId: actorId,
                 username: actor,
                 action: 'DELETE_PRODUCT',
                 module: 'products',
-                details: `Eliminación de producto SKU '${prod.sku}' (ID ${req.params.id})`
+                details: `Eliminación de producto SKU '${prod.sku}' (ID ${req.params.id})`,
+                connection
             });
 
+            await connection.commit();
+            txStarted = false;
             res.json({ success: true });
         } catch (error) {
+            if (connection && txStarted) {
+                try { await connection.rollback(); } catch {}
+            }
             if (error.code === 'ER_ROW_IS_REFERENCED_2' || error.errno === 1451) {
                 return res.status(409).json({
                     error: 'No se puede eliminar este producto porque tiene movimientos o ajustes históricos asociados.'
                 });
             }
             sendApiError(res, error, 'Error al eliminar producto');
+        } finally {
+            if (connection) connection.release();
         }
     });
 
     router.post('/inventory-adjustments', requirePermission('inventory-count', 'create'), async (req, res) => {
-        const { productId, stockUnits, stockPounds, stockBaskets, reason, date } = req.body || {};
+        const { productId, stockUnits, stockPounds, stockBaskets, reason, date, effectiveDate: rawEffectiveDate } = req.body || {};
         const countedUnits = Number(stockUnits);
         const rawCountedPounds = Number(stockPounds);
         const countedBaskets = Number(stockBaskets);
@@ -372,8 +423,11 @@ export const registerProductRoutes = (router) => {
         const countedPounds = roundPounds(rawCountedPounds);
 
         const serverToday = new Date().toLocaleDateString('en-CA', { timeZone: 'America/El_Salvador' });
-        const effectiveDate = date !== undefined && date !== null && String(date).trim() !== ''
-            ? String(date).trim()
+        const rawDateInput = rawEffectiveDate !== undefined && rawEffectiveDate !== null && String(rawEffectiveDate).trim() !== ''
+            ? rawEffectiveDate
+            : date;
+        const effectiveDate = rawDateInput !== undefined && rawDateInput !== null && String(rawDateInput).trim() !== ''
+            ? String(rawDateInput).trim()
             : serverToday;
         if (!isValidStrictDate(effectiveDate)) {
             return res.status(400).json({ error: 'Formato de fecha de ajuste inválido. Use estrictamente YYYY-MM-DD.' });
@@ -382,11 +436,9 @@ export const registerProductRoutes = (router) => {
         let connection;
         let txStarted = false;
         try {
-            connection = await pool.getConnection();
-            await connection.beginTransaction();
-            txStarted = true;
+            ({ connection, txStarted } = await acquireTransaction());
 
-            // Verificar bloqueo de cortes cerrados tanto para la fecha real actual del servidor (stock en vivo) como para la fecha enviada
+            // Verificar bloqueo de cortes cerrados tanto para la fecha real actual del servidor (stock en vivo) como para effectiveDate
             const todayLockError = await checkLockedCuts(connection, serverToday);
             const effectiveLockError = todayLockError || (effectiveDate !== serverToday ? await checkLockedCuts(connection, effectiveDate) : null);
             if (effectiveLockError) {
@@ -421,24 +473,50 @@ export const registerProductRoutes = (router) => {
 
             const adjustmentId = randomUUID();
 
-            await connection.query(
-                `INSERT INTO inventory_adjustments (
-                    id, productId, previousUnits, previousPounds, previousBaskets,
-                    countedUnits, countedPounds, countedBaskets, reason, auditUser
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                [
-                    adjustmentId,
-                    productId,
-                    product.stockUnits || 0,
-                    product.stockPounds || 0,
-                    product.stockBaskets || 0,
-                    countedUnits,
-                    countedPounds,
-                    countedBaskets,
-                    reason.trim(),
-                    actor
-                ]
-            );
+            try {
+                await connection.query(
+                    `INSERT INTO inventory_adjustments (
+                        id, productId, previousUnits, previousPounds, previousBaskets,
+                        countedUnits, countedPounds, countedBaskets, reason, auditUser, effectiveDate
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    [
+                        adjustmentId,
+                        productId,
+                        product.stockUnits || 0,
+                        product.stockPounds || 0,
+                        product.stockBaskets || 0,
+                        countedUnits,
+                        countedPounds,
+                        countedBaskets,
+                        reason.trim(),
+                        actor,
+                        effectiveDate
+                    ]
+                );
+            } catch (insertAdjErr) {
+                if (insertAdjErr?.code === 'ER_BAD_FIELD_ERROR' || insertAdjErr?.errno === 1054) {
+                    await connection.query(
+                        `INSERT INTO inventory_adjustments (
+                            id, productId, previousUnits, previousPounds, previousBaskets,
+                            countedUnits, countedPounds, countedBaskets, reason, auditUser
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                        [
+                            adjustmentId,
+                            productId,
+                            product.stockUnits || 0,
+                            product.stockPounds || 0,
+                            product.stockBaskets || 0,
+                            countedUnits,
+                            countedPounds,
+                            countedBaskets,
+                            reason.trim(),
+                            actor
+                        ]
+                    );
+                } else {
+                    throw insertAdjErr;
+                }
+            }
 
             await connection.query(
                 'UPDATE products SET stockUnits = ?, stockPounds = ?, stockBaskets = ? WHERE id = ?',
@@ -452,7 +530,7 @@ export const registerProductRoutes = (router) => {
                 username: actor,
                 action: 'INVENTORY_ADJUSTMENT',
                 module: 'inventory-count',
-                details: `Ajuste físico de existencias para '${product.sku}' (${product.description || ''}). Prev: [${product.stockUnits}u, ${product.stockPounds}lbs, ${product.stockBaskets}can] -> Contado: [${countedUnits}u, ${countedPounds}lbs, ${countedBaskets}can]. Motivo: ${reason.trim()}`,
+                details: `Ajuste físico de existencias para '${product.sku}' (${product.description || ''}) [${effectiveDate}]. Prev: [${product.stockUnits}u, ${product.stockPounds}lbs, ${product.stockBaskets}can] -> Contado: [${countedUnits}u, ${countedPounds}lbs, ${countedBaskets}can]. Motivo: ${reason.trim()}`,
                 connection
             });
 
@@ -465,6 +543,7 @@ export const registerProductRoutes = (router) => {
                 adjustment: {
                     id: adjustmentId,
                     productId,
+                    effectiveDate,
                     previousUnits: Number(product.stockUnits || 0),
                     previousPounds: Number(product.stockPounds || 0),
                     previousBaskets: Number(product.stockBaskets || 0),

@@ -12,6 +12,8 @@ import {
 } from './movementNotePrinter.js';
 import { exportSummary2PDF, exportSummary2Word } from './summary2Exporters.js';
 
+const round2 = (value) => Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
+
 const countInclusiveDays = (startDate, endDate) => {
   const s = String(startDate || '').slice(0, 10);
   const e = String(endDate || '').slice(0, 10);
@@ -150,33 +152,45 @@ export const buildDailyCutEmailTables = (cut = {}, { includeDetail = true, contr
   const endDate = String(cut?.endDate || '').slice(0, 10);
   const daysCount = countInclusiveDays(startDate, endDate) || (Array.isArray(cut?.congeladosData) ? cut.congeladosData.length : 0);
 
-  const congeladosRows = ensureCascadingIntegrity(Array.isArray(cut?.congeladosData) ? cut.congeladosData : [], ratePounds);
-  const preparadosRows = ensureCascadingIntegrity(Array.isArray(cut?.preparadosData) ? cut.preparadosData : [], rateBaskets);
+  const rawCongelados = Array.isArray(cut?.congeladosData) ? cut.congeladosData : [];
+  const rawPreparados = Array.isArray(cut?.preparadosData) ? cut.preparadosData : [];
+  const congeladosRows = cut?.isLocked
+    ? rawCongelados.map((r) => ({ ...r }))
+    : ensureCascadingIntegrity(rawCongelados, ratePounds);
+  const preparadosRows = cut?.isLocked
+    ? rawPreparados.map((r) => ({ ...r }))
+    : ensureCascadingIntegrity(rawPreparados, rateBaskets);
   const servicesData = (Array.isArray(cut?.servicesData) ? cut.servicesData : []).map(resolveServiceDetails);
 
   const congTotals = calculateStorageTotals(congeladosRows);
   const prepTotals = calculateStorageTotals(preparadosRows);
 
   const savedTotals = cut?.totals || cut?.totalsData || {};
-  const totalServicios = servicesData.length > 0
-    ? servicesData.reduce((acc, s) => acc + (Number(s?.value) || 0), 0)
-    : Number(savedTotals.totalServicios ?? savedTotals.serviciosMonto ?? savedTotals.servicesTotal ?? 0);
+  const totalServicios = round2(
+    servicesData.length > 0
+      ? servicesData.reduce((acc, s) => acc + (Number(s?.value) || 0), 0)
+      : Number(savedTotals.totalServicios ?? savedTotals.serviciosMonto ?? savedTotals.servicesTotal ?? 0)
+  );
   const totalServiciosQty = servicesData.reduce((acc, s) => acc + (Number(s?.quantity ?? 1) || 0), 0);
 
-  const computedAlmacenaje = congTotals.totalMonto + prepTotals.totalMonto;
-  const reportTotalAlmacenaje = (congeladosRows.length > 0 || preparadosRows.length > 0)
-    ? computedAlmacenaje
-    : Number(savedTotals.totalAlmacenaje ?? savedTotals.almacenajeMonto ?? savedTotals.storageTotal ?? 0);
-  const reportSubtotal = (congeladosRows.length > 0 || preparadosRows.length > 0 || servicesData.length > 0)
-    ? (reportTotalAlmacenaje + totalServicios)
-    : Number(savedTotals.subtotal ?? (reportTotalAlmacenaje + totalServicios));
+  const computedAlmacenaje = round2(congTotals.totalMonto + prepTotals.totalMonto);
+  const reportTotalAlmacenaje = round2(
+    (congeladosRows.length > 0 || preparadosRows.length > 0)
+      ? computedAlmacenaje
+      : Number(savedTotals.totalAlmacenaje ?? savedTotals.almacenajeMonto ?? savedTotals.storageTotal ?? 0)
+  );
+  const reportSubtotal = round2(
+    (congeladosRows.length > 0 || preparadosRows.length > 0 || servicesData.length > 0)
+      ? (reportTotalAlmacenaje + totalServicios)
+      : Number(savedTotals.subtotal ?? (reportTotalAlmacenaje + totalServicios))
+  );
   const savedGrandTotal = savedTotals.totalGeneral ?? savedTotals.grandTotal;
   const reportIva = savedTotals.iva !== undefined && congeladosRows.length === 0 && preparadosRows.length === 0
-    ? Number(savedTotals.iva)
-    : Number((reportSubtotal * ivaRate).toFixed(2));
+    ? round2(Number(savedTotals.iva))
+    : round2(reportSubtotal * ivaRate);
   const reportGrandTotal = savedGrandTotal !== undefined && congeladosRows.length === 0 && preparadosRows.length === 0
-    ? Number(savedGrandTotal)
-    : Number((reportSubtotal + reportIva).toFixed(2));
+    ? round2(Number(savedGrandTotal))
+    : round2(reportSubtotal + reportIva);
 
   const subject = formatCutEmailSubject({ ...cut, startDate, endDate });
   const titleLabel = cut?.title || subject;
@@ -301,7 +315,7 @@ export const buildDailyCutEmailTables = (cut = {}, { includeDetail = true, contr
           s.date ? formatDate(s.date) : '—',
           s.description || 'Servicio',
           Number(s.quantity ?? 1).toLocaleString('en-US', { maximumFractionDigits: 3 }),
-          `$${formatCurrency(s.unitPrice ?? s.value ?? 0)}`,
+          `$${formatPrice(s.unitPrice ?? s.value ?? 0)}`,
           `$${formatCurrency(s.value || 0)}`
         ]),
         footerRows: [[
@@ -405,18 +419,28 @@ export const buildInsuranceCutEmailTables = (cut = {}, { includeDetail = true, c
     ? reportRows.reduce((acc, r) => acc + (Number(r?.baskets) || 0), 0)
     : Number(savedTotals.totalBaskets || 0);
   const totalUnits = reportRows.reduce((acc, r) => acc + (Number(r?.units) || 0), 0);
-  const totalInsuredValue = reportRows.length > 0
-    ? reportRows.reduce((acc, r) => acc + (Number(r?.insuredValue) || 0), 0)
-    : Number(savedTotals.totalInsuredValue || 0);
+  const totalInsuredValue = round2(
+    reportRows.length > 0
+      ? reportRows.reduce((acc, r) => acc + (Number(r?.insuredValue) || 0), 0)
+      : Number(savedTotals.totalInsuredValue || 0)
+  );
+  const hasRowPremiums = reportRows.some(
+    (r) => r?.premium !== undefined && r?.premium !== null && r?.premium !== '' && Number.isFinite(Number(r.premium))
+  );
+  const summedRowPremiums = hasRowPremiums
+    ? round2(reportRows.reduce((acc, r) => acc + (Number(r?.premium) || 0), 0))
+    : null;
   const totalPremium = savedTotals.totalPremium !== undefined
-    ? Number(savedTotals.totalPremium)
-    : Number((totalInsuredValue * (premiumRate / 100)).toFixed(2));
+    ? round2(Number(savedTotals.totalPremium))
+    : (summedRowPremiums !== null
+      ? summedRowPremiums
+      : round2(totalInsuredValue * (premiumRate / 100)));
   const totalIva = savedTotals.totalIva !== undefined
-    ? Number(savedTotals.totalIva)
-    : Number((totalPremium * ivaRate).toFixed(2));
+    ? round2(Number(savedTotals.totalIva))
+    : round2(totalPremium * ivaRate);
   const totalWithIva = savedTotals.totalWithIva !== undefined
-    ? Number(savedTotals.totalWithIva)
-    : Number((totalPremium + totalIva).toFixed(2));
+    ? round2(Number(savedTotals.totalWithIva))
+    : round2(totalPremium + totalIva);
 
   const subject = formatInsuranceCutEmailSubject({ ...cut, cutoffDate });
   const titleLabel = cut?.title || `Corte de Seguro — ${periodLabel}`;

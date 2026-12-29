@@ -31,7 +31,7 @@ const describeUserAgent = (ua = '') => {
 };
 
 const MyProfileModal = ({ isOpen, onClose }) => {
-  const { currentUser } = useInventory();
+  const { currentUser, ensureOnlineForSensitiveAction } = useInventory();
   const [activeTab, setActiveTab] = useState('password'); // 'password' | 'sessions'
 
   const [currentPassword, setCurrentPassword] = useState('');
@@ -94,6 +94,11 @@ const MyProfileModal = ({ isOpen, onClose }) => {
 
   const handlePasswordSubmit = async (e) => {
     e.preventDefault();
+    const guard = ensureOnlineForSensitiveAction('cambiar contraseña');
+    if (!guard.allowed) {
+      toast.error(guard.message);
+      return;
+    }
     if (!currentPassword.trim() || !newPassword.trim()) {
       toast.error('Completa tu contraseña actual y la nueva contraseña.');
       return;
@@ -140,6 +145,11 @@ const MyProfileModal = ({ isOpen, onClose }) => {
   };
 
   const handleRevokeSession = async (sessionId) => {
+    const guard = ensureOnlineForSensitiveAction('cerrar sesión remota');
+    if (!guard.allowed) {
+      toast.error(guard.message);
+      return;
+    }
     const ok = await confirmAction({
       title: 'Cerrar sesión remota',
       message: '¿Deseas desconectar este dispositivo ahora?',
@@ -169,6 +179,11 @@ const MyProfileModal = ({ isOpen, onClose }) => {
   };
 
   const handleRevokeAllOthers = async () => {
+    const guard = ensureOnlineForSensitiveAction('cerrar todas las demás sesiones activas');
+    if (!guard.allowed) {
+      toast.error(guard.message);
+      return;
+    }
     const otherCount = sessions.filter((s) => !s.isCurrent).length;
     if (otherCount === 0) return;
 

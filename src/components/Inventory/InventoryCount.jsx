@@ -3,7 +3,7 @@ import { ClipboardCheck, Search, Save, RotateCcw, AlertTriangle, CheckCircle2, H
 import { toast } from 'react-hot-toast';
 import { useInventory } from '../../context/InventoryContext';
 import { confirmAction } from '../Common/ConfirmDialog';
-import { formatTimestampLocal } from '../../utils/formatUtils';
+import { formatTimestampLocal, toLocalDateISO } from '../../utils/formatUtils';
 
 const normalize = (value) => String(value ?? '')
   .normalize('NFD')
@@ -29,9 +29,14 @@ const toStock = (product) => ({
 const formatAdjustmentTimestamp = (rawTs) => {
   if (!rawTs) return '—';
   const datePart = formatTimestampLocal(rawTs);
-  const parsed = rawTs instanceof Date
+  const str = rawTs instanceof Date ? '' : String(rawTs).trim();
+  const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(str);
+  const isoCandidate = rawTs instanceof Date
     ? rawTs
-    : new Date(String(rawTs).includes('T') ? rawTs : String(rawTs).replace(' ', 'T'));
+    : (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(str) && !hasTz
+        ? `${str.replace(' ', 'T')}Z`
+        : (str.includes('T') ? str : str.replace(' ', 'T')));
+  const parsed = rawTs instanceof Date ? rawTs : new Date(isoCandidate);
   if (Number.isNaN(parsed.getTime())) {
     return datePart || '—';
   }
@@ -114,7 +119,9 @@ const InventoryCount = () => {
     if (!confirmed) return;
 
     setSaving(true);
+    const effectiveDate = toLocalDateISO();
     const result = await adjustProductStock(selectedProduct.id, {
+      date: effectiveDate,
       stockUnits: Number(counted.stockUnits || 0),
       stockPounds: Number(counted.stockPounds || 0),
       stockBaskets: Number(counted.stockBaskets || 0),

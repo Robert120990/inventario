@@ -5,16 +5,18 @@ import { toast } from 'react-hot-toast';
 import RoleForm from './RoleForm';
 import { confirmAction } from '../../Common/ConfirmDialog';
 import { SYSTEM_MODULES } from '../../../config/modules';
+import { resolveModulePermission } from '../../../utils/rbacUtils';
 
 const RoleList = () => {
-  const { roles, users, fetchRoles, deleteRole, canCreate, canEdit, canDelete } = useInventory();
+  const { roles, users, fetchRoles, deleteRole, isAdmin, canCreate, canEdit, canDelete } = useInventory();
   const [isAdding, setIsAdding] = useState(false);
   const [editingRole, setEditingRole] = useState(null);
 
-  const allowCreate = canCreate('security-roles');
-  const allowEdit = canEdit('security-roles');
-  const allowDelete = canDelete('security-roles');
-  const totalModulesCount = SYSTEM_MODULES.length;
+  const allowCreate = isAdmin && canCreate('security-roles');
+  const allowEdit = isAdmin && canEdit('security-roles');
+  const allowDelete = isAdmin && canDelete('security-roles');
+  const validModuleIds = SYSTEM_MODULES.map(m => m.id);
+  const totalModulesCount = validModuleIds.length;
 
   useEffect(() => {
     fetchRoles();
@@ -53,7 +55,7 @@ const RoleList = () => {
       if (res.success) {
         toast.success('Rol eliminado con éxito');
       } else {
-        toast.error('Error al eliminar el rol');
+        toast.error(res.message || 'Error al eliminar el rol');
       }
     }
   };
@@ -79,16 +81,16 @@ const RoleList = () => {
       <div className="grid grid-cols-2" style={{ gap: '1.5rem', alignItems: 'stretch' }}>
         {roles.map(role => {
           const assignedCount = users.filter(u => u.role_id === role.id || (u.role && u.role.toLowerCase() === role.name.toLowerCase())).length;
-          const isAdmin = role.name.toLowerCase() === 'administrador';
+          const isAdminRole = role.name.toLowerCase() === 'administrador' || role.name.toLowerCase() === 'admin';
           const perms = role.permissions || {};
-          const enabledModulesCount = Object.keys(perms).filter(k => perms[k]?.view).length;
+          const enabledModulesCount = validModuleIds.filter(id => resolveModulePermission(perms, id, 'view')).length;
 
           return (
-            <div key={role.id} className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', border: isAdmin ? '1px solid var(--color-primary)' : '1px solid var(--color-border)' }}>
+            <div key={role.id} className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', border: isAdminRole ? '1px solid var(--color-primary)' : '1px solid var(--color-border)' }}>
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.75rem' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    {isAdmin ? <ShieldCheck size={22} style={{ color: 'var(--color-primary)' }} /> : <Shield size={22} style={{ color: 'var(--color-text-light)' }} />}
+                    {isAdminRole ? <ShieldCheck size={22} style={{ color: 'var(--color-primary)' }} /> : <Shield size={22} style={{ color: 'var(--color-text-light)' }} />}
                     <h3 style={{ fontSize: '1.15rem', fontWeight: '600', margin: 0, color: 'var(--color-primary)' }}>
                       {role.name}
                     </h3>
@@ -105,12 +107,12 @@ const RoleList = () => {
                 <div style={{ padding: '0.75rem', backgroundColor: 'var(--color-bg)', borderRadius: 'var(--radius)', marginBottom: '1rem', fontSize: '0.8rem' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.25rem' }}>
                     <span style={{ color: 'var(--color-text-light)' }}>Módulos habilitados:</span>
-                    <strong>{isAdmin ? `Acceso Total (${totalModulesCount}/${totalModulesCount})` : `${enabledModulesCount} / ${totalModulesCount}`}</strong>
+                    <strong>{isAdminRole ? `Acceso Total (${totalModulesCount}/${totalModulesCount})` : `${enabledModulesCount} / ${totalModulesCount}`}</strong>
                   </div>
                 </div>
               </div>
 
-              {(allowEdit || (allowDelete && !isAdmin)) && (
+              {(allowEdit || (allowDelete && !isAdminRole)) && (
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', borderTop: '1px solid var(--color-border)', paddingTop: '1rem', marginTop: '0.5rem', flexWrap: 'wrap' }}>
                   {allowEdit && (
                     <button
@@ -122,7 +124,7 @@ const RoleList = () => {
                       <Edit2 size={14} /> Editar Permisos
                     </button>
                   )}
-                  {allowDelete && !isAdmin && (
+                  {allowDelete && !isAdminRole && (
                     <button
                       type="button"
                       className="btn btn-danger"

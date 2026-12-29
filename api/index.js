@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -59,6 +60,13 @@ app.use(cors({
         corsErr.status = 403;
         return callback(corsErr);
     },
+    exposedHeaders: [
+        'X-Attachment-Total-Bytes',
+        'X-Attachment-Offset',
+        'X-Attachment-Filename',
+        'X-Attachment-Content-Type',
+        'X-Total-Count'
+    ],
     credentials: true
 }));
 
@@ -101,31 +109,35 @@ const initializeApp = async () => {
         return;
     }
     if (!initPromise) {
+        // Mantener initPromise vivo hasta liquidarse para evitar DDL concurrente duplicado tras timeout de 6s
         initPromise = (async () => {
-            let timer;
             try {
-                const ok = await Promise.race([
-                    (async () => {
-                        await ensureSchema();
-                        const colsOk = await ensureTableColumns();
-                        return colsOk !== false;
-                    })(),
-                    new Promise((_, reject) => {
-                        timer = setTimeout(() => reject(new Error('Init timeout')), 6000);
-                    })
-                ]);
-                if (ok) {
+                await ensureSchema();
+                const colsOk = await ensureTableColumns();
+                if (colsOk !== false) {
                     isInitialized = true;
+                } else {
+                    initPromise = null;
                 }
             } catch (err) {
-                console.warn('[Backend] Schema initialization warning:', err.message);
-            } finally {
-                if (timer) clearTimeout(timer);
                 initPromise = null;
+                console.warn('[Backend] Schema initialization warning:', err.message);
             }
         })();
     }
-    await initPromise;
+    let timer;
+    try {
+        await Promise.race([
+            initPromise,
+            new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error('Init timeout')), 6000);
+            })
+        ]);
+    } catch (err) {
+        console.warn('[Backend] Schema initialization warning:', err.message);
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
 };
 
 app.use(async (req, res, next) => {
@@ -135,15 +147,15 @@ app.use(async (req, res, next) => {
     next();
 });
 
-const IDEMPOTENCY_IN_PROGRESS_TTL_MS = 2 * 60 * 1000;
-
-const isStalePendingIdempotencyRow = (row) => {
-    if (!row || Number(row.status_code) !== 0 || !row.created_at) return false;
-    const createdMs = new Date(row.created_at).getTime();
-    return Number.isFinite(createdMs) && (Date.now() - createdMs) > IDEMPOTENCY_IN_PROGRESS_TTL_MS;
+const computeRequestHash = (body) => {
+    try {
+        return crypto.createHash('sha256').update(JSON.stringify(body ?? null)).digest('hex');
+    } catch {
+        return null;
+    }
 };
 
-const respondExistingIdempotencyKey = (row, req, res, method, endpoint) => {
+const respondExistingIdempotencyKey = (row, req, res, method, endpoint, requestHash = null) => {
     if (String(row.user_id) !== String(req.user.id)) {
         return res.status(403).json({
             error: 'El identificador de operación pertenece a otro usuario.',
@@ -159,6 +171,12 @@ const respondExistingIdempotencyKey = (row, req, res, method, endpoint) => {
             code: 'IDEMPOTENCY_CONFLICT'
         });
     }
+    if (row.request_hash && requestHash && String(row.request_hash) !== String(requestHash)) {
+        return res.status(409).json({
+            error: 'La clave de idempotencia ya fue utilizada con datos diferentes.',
+            code: 'IDEMPOTENCY_PAYLOAD_MISMATCH'
+        });
+    }
     if (Number(row.status_code) === 0) {
         return res.status(409).json({
             error: 'Esta operación ya se encuentra en procesamiento. Intenta nuevamente en unos segundos.',
@@ -172,7 +190,7 @@ const respondExistingIdempotencyKey = (row, req, res, method, endpoint) => {
     });
 };
 
-// Middleware de Idempotencia Server-Side con reserva atómica y protección contra mezcla de cuentas Offline
+// Middleware de Idempotencia Server-Side con reserva atómica, reloj MySQL y validación de hash de payload
 export const idempotencyMiddleware = async (req, res, next) => {
     const method = String(req.method || '').toUpperCase();
     if (!['POST', 'PUT', 'DELETE'].includes(method)) {
@@ -198,38 +216,76 @@ export const idempotencyMiddleware = async (req, res, next) => {
     }
 
     const endpoint = String(req.originalUrl || req.url || req.path || '').slice(0, 255);
+    const requestHash = computeRequestHash(req.body);
     let reservedInDb = false;
 
+    const reserveKeyInDb = async () => {
+        try {
+            return await pool.query(
+                'INSERT INTO idempotency_keys (idempotency_key, user_id, method, endpoint, status_code, response_body, request_hash) VALUES (?, ?, ?, ?, 0, NULL, ?)',
+                [idempKey, req.user.id, method, endpoint, requestHash]
+            );
+        } catch (err) {
+            if (err?.code === 'ER_BAD_FIELD_ERROR' || err?.errno === 1054) {
+                return await pool.query(
+                    'INSERT INTO idempotency_keys (idempotency_key, user_id, method, endpoint, status_code, response_body) VALUES (?, ?, ?, ?, 0, NULL)',
+                    [idempKey, req.user.id, method, endpoint]
+                );
+            }
+            throw err;
+        }
+    };
+
+    const selectExistingKey = async () => {
+        try {
+            return await pool.query(
+                'SELECT user_id, method, endpoint, status_code, response_body, request_hash, created_at FROM idempotency_keys WHERE idempotency_key = ? LIMIT 1',
+                [idempKey]
+            );
+        } catch (err) {
+            if (err?.code === 'ER_BAD_FIELD_ERROR' || err?.errno === 1054) {
+                return await pool.query(
+                    'SELECT user_id, method, endpoint, status_code, response_body, created_at FROM idempotency_keys WHERE idempotency_key = ? LIMIT 1',
+                    [idempKey]
+                );
+            }
+            throw err;
+        }
+    };
+
     try {
-        const [insertRes] = await pool.query(
-            'INSERT INTO idempotency_keys (idempotency_key, user_id, method, endpoint, status_code, response_body) VALUES (?, ?, ?, ?, 0, NULL)',
-            [idempKey, req.user.id, method, endpoint]
-        );
+        const [insertRes] = await reserveKeyInDb();
         if (insertRes && Number(insertRes.affectedRows) === 1) {
             reservedInDb = true;
         }
     } catch (insertErr) {
         if (insertErr?.code === 'ER_DUP_ENTRY' || insertErr?.errno === 1062) {
             try {
-                const [rows] = await pool.query(
-                    'SELECT user_id, method, endpoint, status_code, response_body, created_at FROM idempotency_keys WHERE idempotency_key = ? LIMIT 1',
-                    [idempKey]
-                );
+                const [rows] = await selectExistingKey();
                 if (rows && rows.length > 0) {
-                    if (isStalePendingIdempotencyRow(rows[0]) && String(rows[0].user_id) === String(req.user.id)) {
-                        await pool.query(
-                            'DELETE FROM idempotency_keys WHERE idempotency_key = ? AND user_id = ? AND status_code = 0',
+                    const existingRow = rows[0];
+                    const isSameRequest =
+                        String(existingRow.user_id) === String(req.user.id) &&
+                        (!existingRow.method || String(existingRow.method).toUpperCase() === method) &&
+                        (!existingRow.endpoint || String(existingRow.endpoint) === endpoint) &&
+                        (!existingRow.request_hash || !requestHash || String(existingRow.request_hash) === String(requestHash));
+
+                    if (Number(existingRow.status_code) === 0 && isSameRequest) {
+                        // Liberación atómica usando reloj del servidor MySQL (sin desfase de reloj JS)
+                        const [delRes] = await pool.query(
+                            'DELETE FROM idempotency_keys WHERE idempotency_key = ? AND user_id = ? AND status_code = 0 AND created_at < DATE_SUB(NOW(), INTERVAL 2 MINUTE)',
                             [idempKey, req.user.id]
                         );
-                        const [reInsert] = await pool.query(
-                            'INSERT INTO idempotency_keys (idempotency_key, user_id, method, endpoint, status_code, response_body) VALUES (?, ?, ?, ?, 0, NULL)',
-                            [idempKey, req.user.id, method, endpoint]
-                        );
-                        if (reInsert && Number(reInsert.affectedRows) === 1) {
-                            reservedInDb = true;
+                        if (delRes && Number(delRes.affectedRows) === 1) {
+                            const [reInsert] = await reserveKeyInDb();
+                            if (reInsert && Number(reInsert.affectedRows) === 1) {
+                                reservedInDb = true;
+                            }
+                        } else {
+                            return respondExistingIdempotencyKey(existingRow, req, res, method, endpoint, requestHash);
                         }
                     } else {
-                        return respondExistingIdempotencyKey(rows[0], req, res, method, endpoint);
+                        return respondExistingIdempotencyKey(existingRow, req, res, method, endpoint, requestHash);
                     }
                 }
             } catch {
@@ -247,12 +303,9 @@ export const idempotencyMiddleware = async (req, res, next) => {
 
     if (!reservedInDb) {
         try {
-            const [rows] = await pool.query(
-                'SELECT user_id, method, endpoint, status_code, response_body, created_at FROM idempotency_keys WHERE idempotency_key = ? LIMIT 1',
-                [idempKey]
-            );
-            if (rows && rows.length > 0 && !isStalePendingIdempotencyRow(rows[0])) {
-                return respondExistingIdempotencyKey(rows[0], req, res, method, endpoint);
+            const [rows] = await selectExistingKey();
+            if (rows && rows.length > 0) {
+                return respondExistingIdempotencyKey(rows[0], req, res, method, endpoint, requestHash);
             }
         } catch {
             // Si la tabla aún no existe o el mock no la contempla, continuar normalmente
@@ -290,12 +343,23 @@ export const idempotencyMiddleware = async (req, res, next) => {
             const persistAndRespond = async () => {
                 try {
                     if (statusCode >= 200 && statusCode < 300) {
-                        await pool.query(
-                            `INSERT INTO idempotency_keys (idempotency_key, user_id, method, endpoint, status_code, response_body)
-                             VALUES (?, ?, ?, ?, ?, ?)
-                             ON DUPLICATE KEY UPDATE status_code = VALUES(status_code), response_body = VALUES(response_body)`,
-                            [idempKey, req.user.id, method, endpoint, statusCode, JSON.stringify(body ?? { success: true })]
-                        );
+                        try {
+                            await pool.query(
+                                `INSERT INTO idempotency_keys (idempotency_key, user_id, method, endpoint, status_code, response_body, request_hash)
+                                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                                 ON DUPLICATE KEY UPDATE status_code = VALUES(status_code), response_body = VALUES(response_body), request_hash = COALESCE(request_hash, VALUES(request_hash))`,
+                                [idempKey, req.user.id, method, endpoint, statusCode, JSON.stringify(body ?? { success: true }), requestHash]
+                            );
+                        } catch (upsertErr) {
+                            if (upsertErr?.code === 'ER_BAD_FIELD_ERROR' || upsertErr?.errno === 1054) {
+                                await pool.query(
+                                    `INSERT INTO idempotency_keys (idempotency_key, user_id, method, endpoint, status_code, response_body)
+                                     VALUES (?, ?, ?, ?, ?, ?)
+                                     ON DUPLICATE KEY UPDATE status_code = VALUES(status_code), response_body = VALUES(response_body)`,
+                                    [idempKey, req.user.id, method, endpoint, statusCode, JSON.stringify(body ?? { success: true })]
+                                );
+                            }
+                        }
                     } else {
                         await pool.query(
                             'DELETE FROM idempotency_keys WHERE idempotency_key = ? AND user_id = ? AND status_code = 0',
@@ -305,7 +369,12 @@ export const idempotencyMiddleware = async (req, res, next) => {
                 } catch {
                     // No bloquear respuesta si falla actualización de idempotencia
                 }
-                return origJson(body);
+                try {
+                    return origJson(body);
+                } catch (sendErr) {
+                    console.error('[Idempotency] Error al enviar respuesta JSON:', sendErr?.message || sendErr);
+                    return res;
+                }
             };
             return persistAndRespond();
         };
@@ -314,8 +383,8 @@ export const idempotencyMiddleware = async (req, res, next) => {
             const statusCode = res.statusCode || 200;
             if (statusCode >= 200 && statusCode < 300) {
                 pool.query(
-                    'INSERT IGNORE INTO idempotency_keys (idempotency_key, user_id, method, endpoint, status_code, response_body) VALUES (?, ?, ?, ?, ?, ?)',
-                    [idempKey, req.user.id, method, endpoint, statusCode, JSON.stringify(body ?? { success: true })]
+                    'INSERT IGNORE INTO idempotency_keys (idempotency_key, user_id, method, endpoint, status_code, response_body, request_hash) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                    [idempKey, req.user.id, method, endpoint, statusCode, JSON.stringify(body ?? { success: true }), requestHash]
                 ).catch(() => {});
             }
             return origJson(body);
@@ -398,7 +467,30 @@ const isDirectRun = import.meta.url.startsWith('file:') &&
 const isTestRun = process.env.NODE_ENV === 'test' || process.execArgv.includes('--test') || process.argv.some(a => a.includes('.test.js'));
 if (!process.env.VERCEL && isDirectRun && !isTestRun) {
     const PORT = process.env.PORT || 3001;
-    app.listen(PORT, () => {
+    const server = app.listen(PORT, () => {
         console.log(`Server running on http://localhost:${PORT}`);
     });
+    let shuttingDown = false;
+    const gracefulShutdown = (signal) => {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        console.log(`[Backend] ${signal} recibido. Cerrando servidor HTTP y pool MySQL...`);
+        const forceExitTimer = setTimeout(() => {
+            console.error('[Backend] Tiempo de cierre agotado, forzando salida.');
+            process.exit(1);
+        }, 10000);
+        forceExitTimer.unref?.();
+        server.close(async () => {
+            try {
+                await pool.end();
+            } catch (err) {
+                console.error('[Backend] Error cerrando pool MySQL:', err?.message || err);
+            } finally {
+                clearTimeout(forceExitTimer);
+                process.exit(0);
+            }
+        });
+    };
+    process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+    process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }

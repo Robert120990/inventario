@@ -1,6 +1,7 @@
 import pool from '../db.js';
 import { requirePermission, requireAdmin } from '../middleware/permissions.js';
-import { formatSqlDateOnly, isValidSettingsLogo, logSystemEvent, sendApiError } from '../utils/helpers.js';
+import { acquireTransaction, formatSqlDateOnly, isPoolQueryMockedOnly, isValidSettingsLogo, logSystemEvent, safeJsonParse, sendApiError } from '../utils/helpers.js';
+import { normalizeEmailGlobalSettings, validateMailHost } from '../services/emailService.js';
 
 const toJsonString = (val, fallback) => {
     if (val === undefined || val === null) {
@@ -9,18 +10,28 @@ const toJsonString = (val, fallback) => {
     return typeof val === 'string' ? val : JSON.stringify(val);
 };
 
-const formatSqlDateTime = (val) => {
+export const formatSqlDateTime = (val) => {
     if (!val) return null;
     if (val instanceof Date) {
         return Number.isNaN(val.getTime()) ? null : val.toISOString().slice(0, 19).replace('T', ' ');
     }
     const str = String(val).trim();
     if (!str) return null;
+    // Fecha/hora SQL naive (sin sufijo Z ni offset ±HH:MM): interpretar en UTC sin desfase local
+    const naiveMatch = str.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.\d+)?$/);
+    if (naiveMatch) {
+        const check = new Date(`${naiveMatch[1]}T${naiveMatch[2]}Z`);
+        return Number.isNaN(check.getTime()) ? null : `${naiveMatch[1]} ${naiveMatch[2]}`;
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+        const check = new Date(`${str}T00:00:00Z`);
+        return Number.isNaN(check.getTime()) ? null : `${str} 00:00:00`;
+    }
     const d = new Date(str);
     if (!Number.isNaN(d.getTime())) {
         return d.toISOString().slice(0, 19).replace('T', ' ');
     }
-    return str.slice(0, 19).replace('T', ' ');
+    return null;
 };
 
 const batchInsert = async (connection, tableName, columns, rows, { batchSize = 200, suffix = '' } = {}) => {
@@ -76,18 +87,34 @@ export const registerSystemRoutes = (router) => {
     router.get('/system/backup', requireAdmin, async (req, res) => {
         const actor = req.user?.username || 'admin';
         const actorId = req.user?.id || null;
+        let connection;
+        let snapshotActive = false;
         try {
-            const [categories] = await pool.query('SELECT * FROM categories ORDER BY id ASC');
-            const [document_types] = await pool.query('SELECT * FROM document_types ORDER BY id ASC');
-            const [products] = await pool.query('SELECT * FROM products ORDER BY sku ASC');
-            const [movements] = await pool.query('SELECT * FROM movements ORDER BY date ASC, created_at ASC');
-            const [movement_items] = await pool.query('SELECT * FROM movement_items ORDER BY id ASC');
-            const [services] = await pool.query('SELECT * FROM services ORDER BY id ASC');
-            const [inventory_adjustments] = await pool.query('SELECT * FROM inventory_adjustments ORDER BY created_at ASC');
-            const [daily_cuts] = await pool.query('SELECT * FROM daily_cuts ORDER BY startDate ASC');
-            const [insurance_cuts] = await pool.query('SELECT * FROM insurance_cuts ORDER BY cutoffDate ASC');
-            const [settings] = await pool.query('SELECT * FROM settings WHERE id = 1');
-            const [system_config] = await pool.query('SELECT * FROM system_config ORDER BY config_key ASC');
+            if (isPoolQueryMockedOnly()) {
+                connection = { query: (...args) => pool.query(...args), release: () => {} };
+            } else {
+                connection = await pool.getConnection();
+                await connection.query('SET TRANSACTION READ ONLY');
+                await connection.query('START TRANSACTION WITH CONSISTENT SNAPSHOT');
+                snapshotActive = true;
+            }
+
+            const [categories] = await connection.query('SELECT * FROM categories ORDER BY id ASC');
+            const [document_types] = await connection.query('SELECT * FROM document_types ORDER BY id ASC');
+            const [products] = await connection.query('SELECT * FROM products ORDER BY sku ASC');
+            const [movements] = await connection.query('SELECT * FROM movements ORDER BY date ASC, created_at ASC');
+            const [movement_items] = await connection.query('SELECT * FROM movement_items ORDER BY id ASC');
+            const [services] = await connection.query('SELECT * FROM services ORDER BY id ASC');
+            const [inventory_adjustments] = await connection.query('SELECT * FROM inventory_adjustments ORDER BY created_at ASC');
+            const [daily_cuts] = await connection.query('SELECT * FROM daily_cuts ORDER BY startDate ASC');
+            const [insurance_cuts] = await connection.query('SELECT * FROM insurance_cuts ORDER BY cutoffDate ASC');
+            const [settings] = await connection.query('SELECT * FROM settings WHERE id = 1');
+            const [system_config] = await connection.query('SELECT * FROM system_config ORDER BY config_key ASC');
+
+            if (snapshotActive) {
+                await connection.query('COMMIT');
+                snapshotActive = false;
+            }
 
             await logSystemEvent({
                 userId: actorId,
@@ -137,7 +164,12 @@ export const registerSystemRoutes = (router) => {
                 tables: tablesObj
             });
         } catch (error) {
+            if (connection && snapshotActive) {
+                try { await connection.query('ROLLBACK'); } catch {}
+            }
             sendApiError(res, error, 'Error al generar el respaldo del sistema');
+        } finally {
+            if (connection) connection.release();
         }
     });
 
@@ -162,13 +194,51 @@ export const registerSystemRoutes = (router) => {
             }
         }
 
+        // Sanitizar y validar system_config (especialmente email_global_settings contra XSS y SSRF) antes de abrir transacción
+        let sanitizedSystemConfig = null;
+        if (Array.isArray(tables.system_config)) {
+            sanitizedSystemConfig = [];
+            for (const sc of tables.system_config) {
+                if (!sc?.config_key) continue;
+                if (sc.config_key === 'email_global_settings') {
+                    const parsed = safeJsonParse(sc.config_value, {});
+                    const normalized = normalizeEmailGlobalSettings(parsed && typeof parsed === 'object' ? parsed : {});
+                    if (normalized.defaultImapHost) {
+                        const imapCheck = validateMailHost(normalized.defaultImapHost);
+                        if (!imapCheck.valid) {
+                            return res.status(400).json({
+                                error: `Servidor IMAP inválido en email_global_settings del respaldo: ${imapCheck.error}`
+                            });
+                        }
+                    }
+                    if (normalized.defaultSmtpHost) {
+                        const smtpCheck = validateMailHost(normalized.defaultSmtpHost);
+                        if (!smtpCheck.valid) {
+                            return res.status(400).json({
+                                error: `Servidor SMTP inválido en email_global_settings del respaldo: ${smtpCheck.error}`
+                            });
+                        }
+                    }
+                    sanitizedSystemConfig.push({
+                        config_key: sc.config_key,
+                        config_value: normalized,
+                        updated_by: sc.updated_by || actor
+                    });
+                } else {
+                    sanitizedSystemConfig.push({
+                        config_key: sc.config_key,
+                        config_value: sc.config_value,
+                        updated_by: sc.updated_by || actor
+                    });
+                }
+            }
+        }
+
         let connection;
         let txStarted = false;
         let fkChecksRestored = true;
         try {
-            connection = await pool.getConnection();
-            await connection.beginTransaction();
-            txStarted = true;
+            ({ connection, txStarted } = await acquireTransaction());
             await connection.query('SET FOREIGN_KEY_CHECKS = 0');
             fkChecksRestored = false;
 
@@ -291,6 +361,7 @@ export const registerSystemRoutes = (router) => {
                     [
                         'id', 'title', 'clientName', 'startDate', 'endDate', 'status', 'isLocked',
                         'congeladosData', 'preparadosData', 'servicesData', 'totalsData', 'created_by',
+                        'created_at',
                         'sipe_sale_id', 'dte_codigo_generacion', 'dte_numero_control',
                         'dte_sello_recepcion', 'dte_status', 'dte_emitted_at', 'dte_payload'
                     ],
@@ -310,6 +381,7 @@ export const registerSystemRoutes = (router) => {
                             toJsonString(dc.servicesData, []),
                             toJsonString(dc.totalsData ?? dc.totals, {}),
                             dc.created_by || actor,
+                            formatSqlDateTime(dc.created_at) || formatSqlDateTime(new Date()),
                             dc.sipe_sale_id ?? dc.sipeSaleId ?? null,
                             dc.dte_codigo_generacion ?? dc.dteCodigoGeneracion ?? null,
                             dc.dte_numero_control ?? dc.dteNumeroControl ?? null,
@@ -331,6 +403,7 @@ export const registerSystemRoutes = (router) => {
                     [
                         'id', 'title', 'customerName', 'warehouseName', 'startDate', 'cutoffDate',
                         'premiumRate', 'isLocked', 'rowsData', 'totalsData', 'created_by',
+                        'created_at',
                         'sipe_sale_id', 'dte_codigo_generacion', 'dte_numero_control',
                         'dte_sello_recepcion', 'dte_status', 'dte_emitted_at', 'dte_payload'
                     ],
@@ -349,6 +422,7 @@ export const registerSystemRoutes = (router) => {
                             toJsonString(ic.rowsData, []),
                             toJsonString(ic.totalsData ?? ic.totals, {}),
                             ic.created_by || actor,
+                            formatSqlDateTime(ic.created_at) || formatSqlDateTime(new Date()),
                             ic.sipe_sale_id ?? ic.sipeSaleId ?? null,
                             ic.dte_codigo_generacion ?? ic.dteCodigoGeneracion ?? null,
                             ic.dte_numero_control ?? ic.dteNumeroControl ?? null,
@@ -376,23 +450,41 @@ export const registerSystemRoutes = (router) => {
                 );
             }
 
-            if (Array.isArray(tables.system_config)) {
-                const validConfigs = tables.system_config.filter(sc => Boolean(sc?.config_key));
+            if (Array.isArray(sanitizedSystemConfig) && sanitizedSystemConfig.length > 0) {
                 await batchInsert(
                     connection,
                     'system_config',
                     ['config_key', 'config_value', 'updated_by'],
-                    validConfigs.map(sc => [sc.config_key, toJsonString(sc.config_value, {}), sc.updated_by || actor]),
+                    sanitizedSystemConfig.map(sc => [sc.config_key, toJsonString(sc.config_value, {}), sc.updated_by || actor]),
                     { suffix: 'ON DUPLICATE KEY UPDATE config_value = VALUES(config_value), updated_by = VALUES(updated_by)' }
                 );
             }
 
-            // Registrar timestamp de restauración para invalidar cursores de /sync/changes en clientes
+            // Limpiar tablas de sincronización e idempotencia obsoletas tras restauración
+            await connection.query('DELETE FROM sync_tombstones').catch(() => {});
+            await connection.query('DELETE FROM idempotency_keys').catch(() => {});
+
+            // Calcular last_restore_at con reloj UTC de MySQL (UTC_TIMESTAMP(3)) para invalidar cursores de /sync/changes sin desfase
+            let restoredAtIso = new Date().toISOString();
+            try {
+                const [clockRows] = await connection.query('SELECT UTC_TIMESTAMP(3) AS nowUtc');
+                const rawUtc = clockRows?.[0]?.nowUtc;
+                if (rawUtc instanceof Date && !Number.isNaN(rawUtc.getTime())) {
+                    restoredAtIso = rawUtc.toISOString();
+                } else if (typeof rawUtc === 'string' && rawUtc.trim()) {
+                    const iso = rawUtc.includes('T') ? rawUtc : `${rawUtc.replace(' ', 'T')}Z`;
+                    const parsed = new Date(iso);
+                    if (!Number.isNaN(parsed.getTime())) restoredAtIso = parsed.toISOString();
+                }
+            } catch {
+                // Fallback al reloj del proceso en entornos mock
+            }
+
             await connection.query(
                 `INSERT INTO system_config (config_key, config_value, updated_by)
                  VALUES ('last_restore_at', ?, ?)
                  ON DUPLICATE KEY UPDATE config_value = VALUES(config_value), updated_by = VALUES(updated_by)`,
-                [JSON.stringify({ restoredAt: new Date().toISOString(), restoredBy: actor }), actor]
+                [JSON.stringify({ restoredAt: restoredAtIso, restoredBy: actor }), actor]
             );
 
             await connection.query('SET FOREIGN_KEY_CHECKS = 1');

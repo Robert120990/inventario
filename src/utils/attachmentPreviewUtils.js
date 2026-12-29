@@ -4,6 +4,65 @@ import { escapeHtml } from './emailHtmlUtils.js';
 import { emailApiFetch, safeReadJson } from './emailSettingsUtils.js';
 
 export const ATTACHMENT_CHUNK_BYTES = 3584 * 1024; // 3.5 MB por fragmento HTTP
+export const MAX_ZIP_ENTRIES = 200;
+export const MAX_ZIP_ENTRY_BYTES = 15 * 1024 * 1024; // 15 MB por archivo descomprimido
+export const MAX_ZIP_TOTAL_BYTES = 30 * 1024 * 1024; // 30 MB acumulados descomprimidos
+
+const SAFE_DOCX_MEDIA_RE = /^word\/media\/.+\.(?:png|jpe?g|gif|webp|bmp)$/i;
+
+const createSafeZipFilter = ({ docxOnly = false } = {}) => {
+  let entryCount = 0;
+  let cumulativeBytes = 0;
+
+  return (file) => {
+    const name = String(file?.name || '');
+    const lower = name.toLowerCase();
+    if (!name || name.endsWith('/')) return false;
+
+    if (docxOnly) {
+      const isAllowedDocxPart =
+        lower === 'word/document.xml'
+        || lower === 'word/_rels/document.xml.rels'
+        || SAFE_DOCX_MEDIA_RE.test(lower);
+      if (!isAllowedDocxPart) return false;
+    }
+
+    entryCount += 1;
+    if (entryCount > MAX_ZIP_ENTRIES) {
+      throw new Error(`El archivo comprimido excede el límite de seguridad de ${MAX_ZIP_ENTRIES} entradas.`);
+    }
+
+    const declaredSize = Number(file?.originalSize || file?.size || 0);
+    if (declaredSize > MAX_ZIP_ENTRY_BYTES) {
+      throw new Error('Un archivo dentro del contenedor supera el límite de seguridad de 15 MB descomprimidos.');
+    }
+
+    cumulativeBytes += declaredSize;
+    if (cumulativeBytes > MAX_ZIP_TOTAL_BYTES) {
+      throw new Error('El contenido descomprimido supera el límite de seguridad de 30 MB.');
+    }
+
+    return true;
+  };
+};
+
+const assertDecompressedBudget = (archive) => {
+  const entries = Object.values(archive || {});
+  if (entries.length > MAX_ZIP_ENTRIES) {
+    throw new Error(`El archivo comprimido excede el límite de seguridad de ${MAX_ZIP_ENTRIES} entradas.`);
+  }
+  let totalBytes = 0;
+  for (const fileBytes of entries) {
+    const len = fileBytes?.byteLength || 0;
+    if (len > MAX_ZIP_ENTRY_BYTES) {
+      throw new Error('Un archivo dentro del contenedor supera el límite de seguridad de 15 MB descomprimidos.');
+    }
+    totalBytes += len;
+    if (totalBytes > MAX_ZIP_TOTAL_BYTES) {
+      throw new Error('El contenido descomprimido supera el límite de seguridad de 30 MB.');
+    }
+  }
+};
 
 const EXT_MIME_FALLBACK = {
   '.pdf': 'application/pdf',
@@ -228,8 +287,14 @@ const decodeXmlEntities = (str = '') => String(str)
   .replace(/&gt;/g, '>')
   .replace(/&quot;/g, '"')
   .replace(/&apos;/g, "'")
-  .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
-  .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number.parseInt(dec, 10)))
+  .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+    const cp = Number.parseInt(hex, 16);
+    return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+  })
+  .replace(/&#(\d+);/g, (_, dec) => {
+    const cp = Number.parseInt(dec, 10);
+    return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+  })
   .replace(/&amp;/g, '&');
 
 const parseXmlAttributes = (attrStr = '') => {
@@ -358,7 +423,8 @@ const uint8ToBase64 = (bytes) => {
  */
 export const parseDocxBytesToHtml = (bytes, { useBlobUrls = true } = {}) => {
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const archive = unzipSync(u8);
+  const archive = unzipSync(u8, { filter: createSafeZipFilter({ docxOnly: true }) });
+  assertDecompressedBudget(archive);
   const decoder = new TextDecoder('utf-8');
   const createdUrls = [];
 
@@ -392,10 +458,10 @@ export const parseDocxBytesToHtml = (bytes, { useBlobUrls = true } = {}) => {
         ? target.slice(1)
         : (target.startsWith('word/') ? target : `word/${target.replace(/^\.\.\//, '')}`);
       const fileEntryKey = Object.keys(archive).find((k) => k.toLowerCase() === normalizedPath.toLowerCase());
-      if (fileEntryKey && archive[fileEntryKey]) {
+      if (fileEntryKey && archive[fileEntryKey] && SAFE_DOCX_MEDIA_RE.test(fileEntryKey)) {
         const imgBytes = archive[fileEntryKey];
         const mime = inferMimeType(fileEntryKey, 'image/png');
-        if (mime.startsWith('image/')) {
+        if (mime.startsWith('image/') && mime !== 'image/svg+xml') {
           if (useBlobUrls && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
             const url = URL.createObjectURL(new Blob([imgBytes], { type: mime }));
             createdUrls.push(url);
@@ -626,7 +692,7 @@ export const parseLegacyDocBytes = (bytes) => {
 export const parseSpreadsheetPreview = async (bytes, { maxPreviewRows = 400 } = {}) => {
   const XLSX = await getXLSX();
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const workbook = XLSX.read(u8, { type: 'array', cellDates: true });
+  const workbook = XLSX.read(u8, { type: 'array', cellDates: true, sheetRows: maxPreviewRows + 50 });
   const sheetNames = workbook.SheetNames || [];
 
   const sheets = sheetNames.map((name) => {
@@ -660,7 +726,8 @@ export const parseSpreadsheetPreview = async (bytes, { maxPreviewRows = 400 } = 
  */
 export const parseZipDirectoryPreview = (bytes) => {
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const archive = unzipSync(u8);
+  const archive = unzipSync(u8, { filter: createSafeZipFilter({ docxOnly: false }) });
+  assertDecompressedBudget(archive);
   const entries = Object.entries(archive)
     .filter(([path]) => !path.endsWith('/'))
     .map(([path, fileBytes]) => ({

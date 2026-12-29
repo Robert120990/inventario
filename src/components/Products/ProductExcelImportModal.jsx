@@ -5,13 +5,14 @@ import { toast } from 'react-hot-toast';
 import { formatPrice } from '../../utils/formatUtils';
 
 const ProductExcelImportModal = ({ onClose }) => {
-  const { products, bulkSyncProducts } = useInventory();
+  const { products, bulkSyncProducts, canCreate } = useInventory();
+  const allowCreateProducts = canCreate('products');
   const [file, setFile] = useState(null);
   const [sheets, setSheets] = useState([]);
   const [selectedSheet, setSelectedSheet] = useState('ALL');
   const [workbookData, setWorkbookData] = useState(null);
   const [parsedItems, setParsedItems] = useState([]);
-  const [createIfNotExists, setCreateIfNotExists] = useState(true);
+  const [createIfNotExists, setCreateIfNotExists] = useState(() => allowCreateProducts);
   const [searchTerm, setSearchTerm] = useState('');
   const [_loading, setLoading] = useState(false);
   const [processing, setProcessing] = useState(false);
@@ -199,7 +200,7 @@ const ProductExcelImportModal = ({ onClose }) => {
 
     setProcessing(true);
     try {
-      const res = await bulkSyncProducts(parsedItems, createIfNotExists);
+      const res = await bulkSyncProducts(parsedItems, allowCreateProducts && createIfNotExists);
       if (res.success) {
         toast.success(
           `¡Éxito! Precios actualizados: ${res.updatedCount || 0}, Nuevos creados: ${res.createdCount || 0}`,
@@ -359,14 +360,20 @@ const ProductExcelImportModal = ({ onClose }) => {
 
             {/* Options & Search Bar */}
             <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem' }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.85rem' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: allowCreateProducts ? 'pointer' : 'not-allowed', fontSize: '0.85rem', opacity: allowCreateProducts ? 1 : 0.65 }}>
                 <input
                   type="checkbox"
-                  checked={createIfNotExists}
-                  onChange={(e) => setCreateIfNotExists(e.target.checked)}
+                  checked={allowCreateProducts && createIfNotExists}
+                  disabled={!allowCreateProducts}
+                  onChange={(e) => {
+                    if (allowCreateProducts) setCreateIfNotExists(e.target.checked);
+                  }}
                   style={{ width: '16px', height: '16px', accentColor: 'var(--color-primary)' }}
                 />
-                <span>Crear automáticamente productos nuevos no registrados (Stock = 0)</span>
+                <span>
+                  Crear automáticamente productos nuevos no registrados (Stock = 0)
+                  {!allowCreateProducts && ' (requiere permiso Crear en Productos)'}
+                </span>
               </label>
 
               <div style={{ position: 'relative', minWidth: 0, flex: '1 1 min(100%, 180px)' }}>

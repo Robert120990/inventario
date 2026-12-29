@@ -88,9 +88,23 @@ export const findProductForMovementItem = (item, products = [], productsMap = nu
 };
 
 /**
+ * Canonical 2-decimal currency rounding eliminating IEEE-754 half-cent drift.
+ * @param {number|string} value
+ * @returns {number}
+ */
+export const round2 = (value) => {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  const rounded = Math.round((n + Math.sign(n) * Number.EPSILON) * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+};
+
+/**
  * Formats a point-in-time timestamp (such as MySQL created_at / updated_at)
  * in the user's local timezone as DD/MM/YYYY so evening timestamps in UTC
  * do not roll over to the next calendar day.
+ * Naive SQL UTC strings ('YYYY-MM-DD HH:mm:ss') are treated as UTC before
+ * converting to the browser's local calendar date.
  * @param {string|Date} timestamp
  * @returns {string}
  */
@@ -104,7 +118,11 @@ export const formatTimestampLocal = (timestamp) => {
   if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
     return formatDate(str);
   }
-  const parsed = new Date(str.includes('T') ? str : str.replace(' ', 'T'));
+  const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(str);
+  const isoCandidate = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(str) && !hasTimezone
+    ? `${str.replace(' ', 'T')}Z`
+    : (str.includes('T') ? str : str.replace(' ', 'T'));
+  const parsed = new Date(isoCandidate);
   if (!Number.isNaN(parsed.getTime())) {
     const d = String(parsed.getDate()).padStart(2, '0');
     const m = String(parsed.getMonth() + 1).padStart(2, '0');
@@ -120,7 +138,7 @@ export const formatTimestampLocal = (timestamp) => {
  * @returns {string}
  */
 export const formatCurrency = (value) => {
-  return Number(value || 0).toFixed(2);
+  return round2(value).toFixed(2);
 };
 
 /**

@@ -5,7 +5,7 @@ import {
   FileJson, Receipt, Info, WifiOff
 } from 'lucide-react';
 import { apiFetch, useInventory } from '../../context/InventoryContext';
-import { formatDate, formatCurrency, formatPrice } from '../../utils/formatUtils';
+import { formatDate, formatCurrency, formatPrice, round2 } from '../../utils/formatUtils';
 import { CONTRACT_INFO, resolveServiceDetails } from '../../utils/contractRates';
 import { toast } from 'react-hot-toast';
 
@@ -43,21 +43,22 @@ function buildLocalPreview(cutType, cutData, options) {
   const items = [];
   let numItem = 1;
   const detailMode = options?.detailMode || 'consolidated';
+  const servicesMode = options?.servicesMode || (detailMode === 'unitary' ? 'itemized' : 'grouped');
 
   if (cutType === 'insurance_cut') {
     const totals = cutData.totals || cutData.totalsData || {};
     const rows = Array.isArray(cutData.rowsData) ? cutData.rowsData : [];
-    const totalInsured = Number(
+    const totalInsured = round2(
       totals.totalInsuredValue ??
       rows.reduce((acc, r) => acc + Number(r.insuredValue || 0), 0)
     );
-    const totalPremium = Number(
-      (
-        totals.totalPremium ??
-        rows.reduce((acc, r) => acc + Number(r.premium || 0), 0)
-      ).toFixed(2)
+    const totalPremium = round2(
+      totals.totalPremium ??
+      rows.reduce((acc, r) => acc + Number(r.premium || 0), 0)
     );
-    const rate = Number(cutData.premiumRate || CONTRACT_INFO.insuranceRate || 0.10);
+    const rate = (cutData.premiumRate !== null && cutData.premiumRate !== undefined && cutData.premiumRate !== '')
+      ? Number(cutData.premiumRate)
+      : Number(CONTRACT_INFO.insuranceRate ?? 0.10);
     const startStr = cutData.startDate ? formatDate(cutData.startDate) : 'Inicio de mes';
     const endStr = formatDate(cutData.cutoffDate);
 
@@ -82,33 +83,41 @@ function buildLocalPreview(cutType, cutData, options) {
     const totals = cutData.totalsData || cutData.totals || {};
 
     const totalPounds = congRows.reduce((acc, r) => acc + Number(r.stockFinal || 0), 0);
-    const ratePounds = Number(congRows[0]?.precio || CONTRACT_INFO.defaultStorageRatePounds || 0.001);
+    const rawRatePounds = congRows[0]?.precio;
+    const ratePounds = (rawRatePounds !== null && rawRatePounds !== undefined && rawRatePounds !== '' && Number.isFinite(Number(rawRatePounds)))
+      ? Number(rawRatePounds)
+      : Number(CONTRACT_INFO.defaultStorageRatePounds ?? 0.001);
     const rawCongMonto = totals.congeladosMonto !== undefined
       ? Number(totals.congeladosMonto)
       : congRows.reduce((acc, r) => acc + Number(r.totalMonto || 0), 0);
-    const congSubtotal = Number(rawCongMonto.toFixed(2));
+    const congSubtotal = round2(rawCongMonto);
 
     const totalBaskets = prepRows.reduce((acc, r) => acc + Number(r.stockFinal || 0), 0);
-    const rateBaskets = Number(prepRows[0]?.precio || CONTRACT_INFO.defaultStorageRateBaskets || 0.038);
+    const rawRateBaskets = prepRows[0]?.precio;
+    const rateBaskets = (rawRateBaskets !== null && rawRateBaskets !== undefined && rawRateBaskets !== '' && Number.isFinite(Number(rawRateBaskets)))
+      ? Number(rawRateBaskets)
+      : Number(CONTRACT_INFO.defaultStorageRateBaskets ?? 0.038);
     const rawPrepMonto = totals.preparadosMonto !== undefined
       ? Number(totals.preparadosMonto)
       : prepRows.reduce((acc, r) => acc + Number(r.totalMonto || 0), 0);
-    const prepSubtotal = Number(rawPrepMonto.toFixed(2));
+    const prepSubtotal = round2(rawPrepMonto);
 
     const periodText = `PERIODO ${formatDate(cutData.startDate)} AL ${formatDate(cutData.endDate)}`;
 
     if (congSubtotal > 0) {
-      if (detailMode === 'unitary' && totalPounds > 0) {
-        const unitaryGravada = Number((totalPounds * ratePounds).toFixed(2));
+      const canUseUnitary = detailMode === 'unitary'
+        && totalPounds > 0
+        && round2(totalPounds * ratePounds) === congSubtotal;
+      if (canUseUnitary) {
         items.push({
           numItem: numItem++,
           tipoItem: 2,
           uniMedida: 99,
           codigo: 'SRV-ALM-CONG',
           descripcion: `SERVICIO DE ALMACENAMIENTO Y FRIO PRODUCTO CONGELADO -18°C (${periodText})`,
-          cantidad: Number(totalPounds.toFixed(2)),
+          cantidad: Number(totalPounds.toFixed(4)),
           precioUni: ratePounds,
-          ventaGravada: unitaryGravada,
+          ventaGravada: congSubtotal,
           tributos: ['20']
         });
       } else {
@@ -127,17 +136,19 @@ function buildLocalPreview(cutType, cutData, options) {
     }
 
     if (prepSubtotal > 0) {
-      if (detailMode === 'unitary' && totalBaskets > 0) {
-        const unitaryGravada = Number((totalBaskets * rateBaskets).toFixed(2));
+      const canUseUnitary = detailMode === 'unitary'
+        && totalBaskets > 0
+        && round2(totalBaskets * rateBaskets) === prepSubtotal;
+      if (canUseUnitary) {
         items.push({
           numItem: numItem++,
           tipoItem: 2,
           uniMedida: 99,
           codigo: 'SRV-ALM-PREP',
           descripcion: `SERVICIO DE ALMACENAMIENTO Y FRIO PRODUCTOS PREPARADOS (${periodText})`,
-          cantidad: Number(totalBaskets.toFixed(2)),
+          cantidad: Number(totalBaskets.toFixed(4)),
           precioUni: rateBaskets,
-          ventaGravada: unitaryGravada,
+          ventaGravada: prepSubtotal,
           tributos: ['20']
         });
       } else {
@@ -155,56 +166,79 @@ function buildLocalPreview(cutType, cutData, options) {
       }
     }
 
-    // Servicios extraordinarios
-    if (servRows.length > 0) {
-      if (detailMode === 'consolidated') {
-        const servTotal = Number(
-          servRows.reduce((acc, s) => acc + Number(resolveServiceDetails(s).value || 0), 0).toFixed(2)
-        );
-        if (servTotal > 0) {
-          items.push({
-            numItem: numItem++,
-            tipoItem: 2,
-            uniMedida: 99,
-            codigo: 'SRV-EXT-CONS',
-            descripcion: `SERVICIOS EXTRAORDINARIOS DE CUARTO FRIO: MANIOBRAS, HORAS EXTRAS Y TEMPERATURA (${periodText} · ${servRows.length} EVENTOS)`,
-            cantidad: 1,
-            precioUni: servTotal,
-            ventaGravada: servTotal,
-            tributos: ['20']
-          });
-        }
-      } else {
-        servRows.forEach((rawS) => {
-          const s = resolveServiceDetails(rawS);
-          const val = Number(Number(s.value || 0).toFixed(2));
-          if (val <= 0) return;
+    // Servicios extraordinarios (alineado con buildCutDtePayload del servidor)
+    const validServices = servRows
+      .map((rawS) => resolveServiceDetails(rawS))
+      .filter((s) => round2(s.value) > 0);
+
+    if (validServices.length > 0) {
+      if (servicesMode === 'itemized') {
+        validServices.forEach((s) => {
+          const val = round2(s.value);
           const isTemp = /temperatura/i.test(s.description);
           const code = isTemp ? 'SRV-EXT-TEMP' : 'SRV-EXT-OPER';
           const dateTag = s.date ? ` [${formatDate(s.date)}]` : '';
+          const canUnitary = detailMode === 'unitary'
+            && Number(s.quantity) > 0
+            && Number(s.unitPrice) > 0
+            && round2(Number(s.quantity) * Number(s.unitPrice)) === val;
           items.push({
             numItem: numItem++,
             tipoItem: 2,
             uniMedida: 99,
             codigo: code,
             descripcion: `${s.description}${s.ref ? ` (${s.ref})` : ''}${dateTag}`,
-            cantidad: 1,
-            precioUni: val,
+            cantidad: canUnitary ? Number(Number(s.quantity).toFixed(4)) : 1,
+            precioUni: canUnitary ? Number(s.unitPrice) : val,
             ventaGravada: val,
             tributos: ['20']
           });
         });
+      } else {
+        // Modo 'grouped': separa maniobras operativas (SRV-EXT-OPER) y recargos de temperatura (SRV-EXT-TEMP)
+        const tempServices = validServices.filter((s) => /temperatura/i.test(s.description));
+        const operServices = validServices.filter((s) => !/temperatura/i.test(s.description));
+        const operTotal = round2(operServices.reduce((acc, s) => acc + round2(s.value), 0));
+        const tempTotal = round2(tempServices.reduce((acc, s) => acc + round2(s.value), 0));
+
+        if (operTotal > 0) {
+          items.push({
+            numItem: numItem++,
+            tipoItem: 2,
+            uniMedida: 99,
+            codigo: 'SRV-EXT-OPER',
+            descripcion: `SERVICIOS EXTRAORDINARIOS DE CARGA, DESCARGA Y MANIOBRAS EN CUARTO FRIO (${periodText} · ${operServices.length} SERVICIOS)`,
+            cantidad: 1,
+            precioUni: operTotal,
+            ventaGravada: operTotal,
+            tributos: ['20']
+          });
+        }
+        if (tempTotal > 0) {
+          items.push({
+            numItem: numItem++,
+            tipoItem: 2,
+            uniMedida: 99,
+            codigo: 'SRV-EXT-TEMP',
+            descripcion: `SERVICIO EXTRAORDINARIO DE ABATIMIENTO TERMICO POR TEMPERATURA DE RECEPCION (${periodText} · ${tempServices.length} EVENTOS)`,
+            cantidad: 1,
+            precioUni: tempTotal,
+            ventaGravada: tempTotal,
+            tributos: ['20']
+          });
+        }
       }
     }
   }
 
-  const ivaRate = Number(CONTRACT_INFO.ivaRate || 0.13);
+  const rawIvaRate = options?.ivaRate ?? CONTRACT_INFO.ivaRate ?? 0.13;
+  const ivaRate = Number.isFinite(Number(rawIvaRate)) ? Number(rawIvaRate) : 0.13;
   const ivaPercent = Math.round(ivaRate * 100);
-  const subtotalGravado = Number(
-    items.reduce((acc, it) => acc + Number(it.ventaGravada || 0), 0).toFixed(2)
+  const subtotalGravado = round2(
+    items.reduce((acc, it) => acc + round2(it.ventaGravada), 0)
   );
-  const iva13 = Number((subtotalGravado * ivaRate).toFixed(2));
-  const totalPagar = Number((subtotalGravado + iva13).toFixed(2));
+  const iva13 = round2(subtotalGravado * ivaRate);
+  const totalPagar = round2(subtotalGravado + iva13);
 
   return {
     items,
@@ -228,7 +262,7 @@ function buildLocalPreview(cutType, cutData, options) {
         subTotal: subtotalGravado,
         montoTotalOperacion: totalPagar,
         totalPagar,
-        condicionOperacion: Number(options?.condicionOperacion || 2)
+        condicionOperacion: Number(options?.condicionOperacion ?? 2)
       },
       extension: {
         observaciones: options?.observaciones || ''
@@ -246,6 +280,7 @@ export default function SipeBillingModal({
 }) {
   const inventoryCtx = useInventory();
   const onDemandStatus = inventoryCtx?.onDemandStatus;
+  const isAdmin = inventoryCtx?.currentUser?.role === 'admin';
   const ivaRate = Number(inventoryCtx?.contractRates?.ivaRate ?? CONTRACT_INFO.ivaRate ?? 0.13);
   const ivaPercent = Math.round(ivaRate * 100);
   const isOfflineForDte =
@@ -261,17 +296,31 @@ export default function SipeBillingModal({
   const [condicionOperacion, setCondicionOperacion] = useState(2); // 2 = Crédito, 1 = Contado
   const [diasCredito, setDiasCredito] = useState(30); // 15 | 30 | 45 | 60
   const [detailMode, setDetailMode] = useState('consolidated'); // 'consolidated' | 'unitary'
-  const [emissionMode, setEmissionMode] = useState('sipe_api'); // 'sipe_api' | 'sipe_draft_or_staging'
+  const [emissionMode, setEmissionMode] = useState('sipe_api'); // 'sipe_api' | 'sipe_draft'
   const [observaciones, setObservaciones] = useState('');
   const [debouncedObservaciones, setDebouncedObservaciones] = useState('');
 
-  // Vista previa del servidor y estado de emisión
+  // Vista previa del servidor y estado de emisión / conciliación
   const [serverPreview, setServerPreview] = useState(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [emitting, setEmitting] = useState(false);
+  const [reconciling, setReconciling] = useState(false);
   const [emittedResult, setEmittedResult] = useState(null);
   const emitIdempKeyRef = useRef(null);
   const previewSeqRef = useRef(0);
+  const contractAbortRef = useRef(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (contractAbortRef.current) {
+        contractAbortRef.current.abort();
+        contractAbortRef.current = null;
+      }
+    };
+  }, []);
 
   // Detectar si el corte ya tiene un DTE emitido o registrado
   const existingDteInfo = useMemo(() => {
@@ -343,13 +392,23 @@ export default function SipeBillingModal({
     return () => clearTimeout(timer);
   }, [observaciones]);
 
-  // Consultar estado del contrato API en sys.sipesv.com
+  // Consultar estado del contrato API en sys.sipesv.com (con protección AbortController / desmontaje)
   const handleVerifyContract = useCallback(async (showToastOnSuccess = false) => {
+    if (contractAbortRef.current) {
+      contractAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    contractAbortRef.current = controller;
+
     setCheckingContract(true);
     try {
-      const res = await apiFetch(`${API_BASE_URL}/api/billing/contract-status`);
+      const res = await apiFetch(`${API_BASE_URL}/api/billing/contract-status`, {
+        signal: controller.signal
+      });
+      if (!isMountedRef.current || controller.signal.aborted) return;
       if (res.ok) {
         const data = await res.json();
+        if (!isMountedRef.current || controller.signal.aborted) return;
         setContractStatus(data);
         if (showToastOnSuccess) {
           if (data.driftDetected) {
@@ -363,12 +422,18 @@ export default function SipeBillingModal({
           toast.error('No se pudo verificar el estado del contrato con el backend');
         }
       }
-    } catch {
+    } catch (err) {
+      if (err?.name === 'AbortError' || controller.signal.aborted || !isMountedRef.current) return;
       if (showToastOnSuccess) {
         toast.error('Error de red al verificar el contrato API');
       }
     } finally {
-      setCheckingContract(false);
+      if (contractAbortRef.current === controller) {
+        contractAbortRef.current = null;
+      }
+      if (isMountedRef.current && !controller.signal.aborted) {
+        setCheckingContract(false);
+      }
     }
   }, []);
 
@@ -378,7 +443,7 @@ export default function SipeBillingModal({
     const reqSeq = ++previewSeqRef.current;
     setLoadingPreview(true);
     try {
-      const servicesMode = detailMode === 'unitary' ? 'detailed' : 'grouped';
+      const servicesMode = detailMode === 'unitary' ? 'itemized' : 'grouped';
       const res = await apiFetch(`${API_BASE_URL}/api/billing/preview`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -389,8 +454,6 @@ export default function SipeBillingModal({
           options: {
             condicionOperacion: Number(condicionOperacion),
             diasCredito: Number(condicionOperacion) === 2 ? Number(diasCredito) : 0,
-            plazo: '01',
-            periodo: Number(condicionOperacion) === 2 ? Number(diasCredito) : null,
             detailMode,
             servicesMode,
             emissionMode,
@@ -398,10 +461,10 @@ export default function SipeBillingModal({
           }
         })
       });
-      if (reqSeq !== previewSeqRef.current) return;
+      if (!isMountedRef.current || reqSeq !== previewSeqRef.current) return;
       if (res.ok) {
         const data = await res.json().catch(() => null);
-        if (reqSeq !== previewSeqRef.current) return;
+        if (!isMountedRef.current || reqSeq !== previewSeqRef.current) return;
         setServerPreview(data);
         if (data?.contractStatus) {
           setContractStatus(prev => prev || data.contractStatus);
@@ -411,11 +474,11 @@ export default function SipeBillingModal({
       }
     } catch {
       // Limpiar vista previa obsoleta y usar la vista previa determinista local
-      if (reqSeq === previewSeqRef.current) {
+      if (isMountedRef.current && reqSeq === previewSeqRef.current) {
         setServerPreview(null);
       }
     } finally {
-      if (reqSeq === previewSeqRef.current) {
+      if (isMountedRef.current && reqSeq === previewSeqRef.current) {
         setLoadingPreview(false);
       }
     }
@@ -446,12 +509,15 @@ export default function SipeBillingModal({
 
   // Combinar vista previa del servidor o respaldo local
   const activePreview = useMemo(() => {
+    const servicesMode = detailMode === 'unitary' ? 'itemized' : 'grouped';
     const local = buildLocalPreview(cutType, cutData, {
       condicionOperacion,
       diasCredito,
       detailMode,
+      servicesMode,
       emissionMode,
-      observaciones
+      observaciones,
+      ivaRate
     });
 
     if (!serverPreview) return local;
@@ -496,32 +562,26 @@ export default function SipeBillingModal({
       serverPreview.dtePayload?.resumen ||
       {};
 
-    const subtotalGravado = Number(
-      (
-        serverPreview.subtotalGravado ??
-        summarySource.subtotalGravado ??
-        summarySource.totalGravada ??
-        summarySource.subTotal ??
-        normalizedItems.reduce((acc, i) => acc + i.ventaGravada, 0)
-      ).toFixed(2)
+    const subtotalGravado = round2(
+      serverPreview.subtotalGravado ??
+      summarySource.subtotalGravado ??
+      summarySource.totalGravada ??
+      summarySource.subTotal ??
+      normalizedItems.reduce((acc, i) => acc + i.ventaGravada, 0)
     );
-    const iva13 = Number(
-      (
-        serverPreview.iva13 ??
-        summarySource.iva13 ??
-        summarySource.iva ??
-        summarySource.totalIva ??
-        subtotalGravado * ivaRate
-      ).toFixed(2)
+    const iva13 = round2(
+      serverPreview.iva13 ??
+      summarySource.iva13 ??
+      summarySource.iva ??
+      summarySource.totalIva ??
+      (subtotalGravado * ivaRate)
     );
-    const totalPagar = Number(
-      (
-        serverPreview.totalPagar ??
-        summarySource.totalPagar ??
-        summarySource.montoTotalOperacion ??
-        summarySource.total ??
-        subtotalGravado + iva13
-      ).toFixed(2)
+    const totalPagar = round2(
+      serverPreview.totalPagar ??
+      summarySource.totalPagar ??
+      summarySource.montoTotalOperacion ??
+      summarySource.total ??
+      (subtotalGravado + iva13)
     );
 
     return {
@@ -612,7 +672,7 @@ export default function SipeBillingModal({
           : `dte-${cutType}-${cutData.id}-${Date.now()}`);
       emitIdempKeyRef.current = idempotencyKey;
 
-      const servicesMode = detailMode === 'unitary' ? 'detailed' : 'grouped';
+      const servicesMode = detailMode === 'unitary' ? 'itemized' : 'grouped';
       const res = await apiFetch(`${API_BASE_URL}/api/billing/emit`, {
         method: 'POST',
         headers: {
@@ -626,13 +686,9 @@ export default function SipeBillingModal({
           options: {
             condicionOperacion: Number(condicionOperacion),
             diasCredito: Number(condicionOperacion) === 2 ? Number(diasCredito) : 0,
-            plazo: '01',
-            periodo: Number(condicionOperacion) === 2 ? Number(diasCredito) : null,
             detailMode,
             servicesMode,
             emissionMode,
-            mode: emissionMode,
-            contingency: emissionMode === 'sipe_draft_or_staging',
             observaciones
           }
         })
@@ -655,7 +711,7 @@ export default function SipeBillingModal({
         dteStatus:
           resultObj.dteStatus ||
           resultObj.dte_status ||
-          (emissionMode === 'sipe_draft_or_staging' ? 'PRE_FACTURA' : 'EMITTED'),
+          (emissionMode === 'sipe_draft' ? 'PRE_FACTURA' : 'EMITTED'),
         dteNumeroControl:
           resultObj.dteNumeroControl ||
           resultObj.dte_numero_control ||
@@ -708,9 +764,65 @@ export default function SipeBillingModal({
     }
   };
 
+  const handleReconcileEmission = async () => {
+    if (!cutData?.id || !isAdmin || reconciling) return;
+    setReconciling(true);
+    try {
+      const res = await apiFetch(`${API_BASE_URL}/api/billing/reconcile/${encodeURIComponent(cutData.id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cutType })
+      });
+      const rawText = await res.text();
+      let data = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        throw new Error(`El servidor respondió con un formato inesperado (HTTP ${res.status}).`);
+      }
+      if (!res.ok || data.error) {
+        throw new Error(data.error || data.message || `No se pudo conciliar el corte (HTTP ${res.status})`);
+      }
+
+      if (data.outcome === 'RESET_TO_UNBILLED') {
+        const resetUpdate = {
+          dteStatus: 'UNBILLED',
+          dte_status: 'UNBILLED',
+          sipeSaleId: null,
+          dteCodigoGeneracion: null,
+          dteNumeroControl: null,
+          dteSelloRecepcion: null,
+          dteEmittedAt: null
+        };
+        setEmittedResult(null);
+        toast.success(data.message || 'Estado restablecido a UNBILLED tras verificar en SIPE.');
+        if (onBillingSuccess) onBillingSuccess(resetUpdate);
+      } else {
+        const recovered = {
+          dteStatus: data.dteStatus || 'PRE_FACTURA',
+          dte_status: data.dteStatus || 'PRE_FACTURA',
+          sipeSaleId: data.sipeSaleId ?? null,
+          dteCodigoGeneracion: data.dteCodigoGeneracion ?? null,
+          dteNumeroControl: data.dteNumeroControl ?? null,
+          dteSelloRecepcion: data.dteSelloRecepcion ?? null,
+          dteEmittedAt: data.dteEmittedAt ?? new Date().toISOString(),
+          dtePayload: data.dtePayload ?? null
+        };
+        setEmittedResult(recovered);
+        toast.success(data.message || 'Conciliación completada con SIPE.');
+        if (onBillingSuccess) onBillingSuccess(recovered);
+      }
+    } catch (err) {
+      toast.error(err.message || 'Error al conciliar emisión con SIPE');
+    } finally {
+      if (isMountedRef.current) setReconciling(false);
+    }
+  };
+
   if (!isOpen || !cutData) return null;
 
-  const isAlreadyBilled = Boolean(existingDteInfo);
+  const isStuckEmitting = String(existingDteInfo?.dteStatus || '').toUpperCase() === 'EMITTING';
+  const isAlreadyBilled = Boolean(existingDteInfo) && !isStuckEmitting;
 
   return (
     <div
@@ -754,9 +866,11 @@ export default function SipeBillingModal({
                 width: '42px',
                 height: '42px',
                 borderRadius: '12px',
-                background: isAlreadyBilled
-                  ? 'linear-gradient(135deg, #059669 0%, #047857 100%)'
-                  : 'linear-gradient(135deg, var(--color-primary) 0%, #1e40af 100%)',
+                background: isStuckEmitting
+                  ? 'linear-gradient(135deg, #d97706 0%, #b45309 100%)'
+                  : isAlreadyBilled
+                    ? 'linear-gradient(135deg, #059669 0%, #047857 100%)'
+                    : 'linear-gradient(135deg, var(--color-primary) 0%, #1e40af 100%)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -788,6 +902,20 @@ export default function SipeBillingModal({
                 >
                   {cutType === 'insurance_cut' ? 'Póliza de Seguro' : 'Almacenamiento Cuarto Frío'}
                 </span>
+                {isStuckEmitting && (
+                  <span
+                    className="badge badge-warning"
+                    style={{
+                      fontSize: '0.72rem',
+                      padding: '0.2rem 0.65rem',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.3rem'
+                    }}
+                  >
+                    <AlertTriangle size={12} /> Emisión en curso / Interrumpida
+                  </span>
+                )}
                 {isAlreadyBilled && (
                   <span
                     className="badge badge-success"
@@ -1007,6 +1135,58 @@ export default function SipeBillingModal({
           </div>
 
           {/* =========================================================================
+              ALERTA DE EMISIÓN INTERRUMPIDA / EN CURSO (dteStatus === 'EMITTING')
+              ========================================================================= */}
+          {isStuckEmitting && (
+            <div
+              style={{
+                padding: '1.1rem 1.25rem',
+                borderRadius: 'var(--radius-lg)',
+                backgroundColor: 'rgba(245, 158, 11, 0.12)',
+                border: '1px solid rgba(245, 158, 11, 0.45)'
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.65rem', flex: '1 1 280px' }}>
+                  <AlertTriangle size={22} style={{ color: '#d97706', flexShrink: 0, marginTop: '2px' }} />
+                  <div>
+                    <strong style={{ fontSize: '0.96rem', color: '#b45309', display: 'block' }}>
+                      Emisión en curso o interrumpida — requiere verificación/reconciliación
+                    </strong>
+                    <p style={{ margin: '0.3rem 0 0 0', fontSize: '0.82rem', color: 'var(--color-text)' }}>
+                      Este corte permanece bloqueado en estado <code>EMITTING</code> para prevenir doble facturación fiscal tras una caída de red o tiempo de espera agotado.{' '}
+                      {isAdmin
+                        ? 'Usa el botón de conciliación para verificar en SIPE si el DTE llegó a registrarse o restablecer el corte a UNBILLED.'
+                        : 'Solicita a un administrador verificar y reconciliar el estado directamente contra SIPE.'}
+                    </p>
+                  </div>
+                </div>
+
+                {isAdmin && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={handleReconcileEmission}
+                    disabled={reconciling || isOfflineForDte}
+                    style={{
+                      backgroundColor: '#d97706',
+                      borderColor: '#d97706',
+                      color: '#ffffff',
+                      fontWeight: 700,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.45rem'
+                    }}
+                  >
+                    <RefreshCw size={15} className={reconciling ? 'spin' : ''} />
+                    <span>{reconciling ? 'Verificando en SIPE...' : 'Verificar / Reconciliar con SIPE'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* =========================================================================
               TARJETA DE RECIBO OFICIAL DTE (SI YA FUE EMITIDO)
               ========================================================================= */}
           {isAlreadyBilled && (
@@ -1068,7 +1248,7 @@ export default function SipeBillingModal({
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem', marginTop: '0.2rem' }}>
                     <code style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--color-primary)', wordBreak: 'break-all' }}>
-                      {existingDteInfo.dteNumeroControl || 'DTE-03-S001P001-000000000000001'}
+                      {existingDteInfo.dteNumeroControl || 'Pendiente de asignación'}
                     </code>
                     {existingDteInfo.dteNumeroControl && (
                       <button
@@ -1149,7 +1329,7 @@ export default function SipeBillingModal({
           {/* =========================================================================
               2. OPCIONES DE FACTURACIÓN (DTE 03)
               ========================================================================= */}
-          {!isAlreadyBilled && (
+          {!isAlreadyBilled && !isStuckEmitting && (
             <div
               style={{
                 padding: '1rem 1.15rem',
@@ -1239,7 +1419,7 @@ export default function SipeBillingModal({
                     style={{ height: '38px', fontSize: '0.83rem' }}
                   >
                     <option value="sipe_api">Emitir DTE 03 en sys.sipesv.com (Producción)</option>
-                    <option value="sipe_draft_or_staging">Registrar Pre-Factura / Contingencia en SIPE</option>
+                    <option value="sipe_draft">Registrar Pre-Factura / Contingencia en SIPE</option>
                   </select>
                 </div>
               </div>
@@ -1460,7 +1640,7 @@ export default function SipeBillingModal({
               Cerrar
             </button>
 
-            {!isAlreadyBilled && (
+            {!isAlreadyBilled && !isStuckEmitting && (
               <button
                 type="button"
                 className="btn btn-primary"

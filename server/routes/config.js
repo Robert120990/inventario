@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { requirePermission } from '../middleware/permissions.js';
 import {
     DEFAULT_CONTRACT_RATES,
+    acquireTransaction,
     isValidSettingsLogo,
     logSystemEvent,
     safeJsonParse,
@@ -25,6 +26,8 @@ export const registerConfigRoutes = (router) => {
 
     router.post('/config/categories', requirePermission('settings', 'edit'), async (req, res) => {
         const { name, unit_type } = req.body || {};
+        const actor = req.user?.username || 'Sistema';
+        const actorId = req.user?.id || null;
         const cleanName = String(name || '').trim();
         if (!cleanName || cleanName.length > 100) {
             return res.status(400).json({ error: 'El nombre de la categoría es obligatorio (máx. 100 caracteres).' });
@@ -37,6 +40,13 @@ export const registerConfigRoutes = (router) => {
         }
         try {
             await pool.query('INSERT INTO categories (name, unit_type) VALUES (?, ?)', [cleanName, resolvedUnit]);
+            await logSystemEvent({
+                userId: actorId,
+                username: actor,
+                action: 'CREATE_CATEGORY',
+                module: 'settings',
+                details: `Creación de categoría '${cleanName}' (unidad: ${resolvedUnit})`
+            });
             res.json({ success: true });
         } catch (error) {
             if (error.code === 'ER_DUP_ENTRY' || error.errno === 1062) {
@@ -48,12 +58,24 @@ export const registerConfigRoutes = (router) => {
 
     router.put('/config/categories/:name', requirePermission('settings', 'edit'), async (req, res) => {
         const { unit_type } = req.body || {};
+        const actor = req.user?.username || 'Sistema';
+        const actorId = req.user?.id || null;
         const resolvedUnit = String(unit_type || '').trim();
         if (!ALLOWED_CATEGORY_UNITS.has(resolvedUnit)) {
             return res.status(400).json({ error: "Tipo de unidad inválido. Valores permitidos: 'units', 'pounds' o 'baskets'." });
         }
         try {
-            await pool.query('UPDATE categories SET unit_type=? WHERE name=?', [resolvedUnit, req.params.name]);
+            const [result] = await pool.query('UPDATE categories SET unit_type=? WHERE name=?', [resolvedUnit, req.params.name]);
+            if (!result || Number(result.affectedRows) === 0) {
+                return res.status(404).json({ error: `Categoría "${req.params.name}" no encontrada.` });
+            }
+            await logSystemEvent({
+                userId: actorId,
+                username: actor,
+                action: 'UPDATE_CATEGORY',
+                module: 'settings',
+                details: `Actualización de categoría '${req.params.name}' (unidad: ${resolvedUnit})`
+            });
             res.json({ success: true });
         } catch (error) {
             sendApiError(res, error);
@@ -61,8 +83,26 @@ export const registerConfigRoutes = (router) => {
     });
 
     router.delete('/config/categories/:name', requirePermission('settings', 'edit'), async (req, res) => {
+        const actor = req.user?.username || 'Sistema';
+        const actorId = req.user?.id || null;
         try {
-            await pool.query('DELETE FROM categories WHERE name = ?', [req.params.name]);
+            const [refRows] = await pool.query('SELECT COUNT(*) as cnt FROM products WHERE category = ?', [req.params.name]);
+            if (Number(refRows?.[0]?.cnt || 0) > 0) {
+                return res.status(409).json({
+                    error: `No se puede eliminar la categoría "${req.params.name}" porque está asignada a ${refRows[0].cnt} producto(s).`
+                });
+            }
+            const [result] = await pool.query('DELETE FROM categories WHERE name = ?', [req.params.name]);
+            if (!result || Number(result.affectedRows) === 0) {
+                return res.status(404).json({ error: `Categoría "${req.params.name}" no encontrada.` });
+            }
+            await logSystemEvent({
+                userId: actorId,
+                username: actor,
+                action: 'DELETE_CATEGORY',
+                module: 'settings',
+                details: `Eliminación de categoría '${req.params.name}'`
+            });
             res.json({ success: true });
         } catch (error) {
             sendApiError(res, error);
@@ -71,12 +111,21 @@ export const registerConfigRoutes = (router) => {
 
     router.post('/config/document-types', requirePermission('settings', 'edit'), async (req, res) => {
         const { name } = req.body || {};
+        const actor = req.user?.username || 'Sistema';
+        const actorId = req.user?.id || null;
         const cleanName = String(name || '').trim();
         if (!cleanName || cleanName.length > 100) {
             return res.status(400).json({ error: 'El nombre del tipo de documento es obligatorio (máx. 100 caracteres).' });
         }
         try {
             await pool.query('INSERT INTO document_types (name) VALUES (?)', [cleanName]);
+            await logSystemEvent({
+                userId: actorId,
+                username: actor,
+                action: 'CREATE_DOCUMENT_TYPE',
+                module: 'settings',
+                details: `Creación de tipo de documento '${cleanName}'`
+            });
             res.json({ success: true });
         } catch (error) {
             if (error.code === 'ER_DUP_ENTRY' || error.errno === 1062) {
@@ -87,17 +136,36 @@ export const registerConfigRoutes = (router) => {
     });
 
     router.delete('/config/document-types/:name', requirePermission('settings', 'edit'), async (req, res) => {
+        const actor = req.user?.username || 'Sistema';
+        const actorId = req.user?.id || null;
         try {
-            await pool.query('DELETE FROM document_types WHERE name = ?', [req.params.name]);
+            const [refRows] = await pool.query('SELECT COUNT(*) as cnt FROM movements WHERE refType = ?', [req.params.name]);
+            if (Number(refRows?.[0]?.cnt || 0) > 0) {
+                return res.status(409).json({
+                    error: `No se puede eliminar el tipo de documento "${req.params.name}" porque está referenciado en ${refRows[0].cnt} movimiento(s).`
+                });
+            }
+            const [result] = await pool.query('DELETE FROM document_types WHERE name = ?', [req.params.name]);
+            if (!result || Number(result.affectedRows) === 0) {
+                return res.status(404).json({ error: `Tipo de documento "${req.params.name}" no encontrado.` });
+            }
+            await logSystemEvent({
+                userId: actorId,
+                username: actor,
+                action: 'DELETE_DOCUMENT_TYPE',
+                module: 'settings',
+                details: `Eliminación de tipo de documento '${req.params.name}'`
+            });
             res.json({ success: true });
         } catch (error) {
             sendApiError(res, error);
         }
     });
 
-    router.get('/settings', requirePermission('settings', 'view'), async (req, res) => {
+    // Lectura de marca pública (name, logo) permitida a cualquier usuario autenticado (congruente con /api/bootstrap)
+    router.get('/settings', async (req, res) => {
         try {
-            const [rows] = await pool.query('SELECT * FROM settings WHERE id = 1');
+            const [rows] = await pool.query('SELECT id, name, logo FROM settings WHERE id = 1');
             res.json(rows[0] || { name: 'Inventario Pro', logo: null });
         } catch (error) {
             sendApiError(res, error);
@@ -166,9 +234,7 @@ export const registerConfigRoutes = (router) => {
         let txStarted = false;
 
         try {
-            connection = await pool.getConnection();
-            await connection.beginTransaction();
-            txStarted = true;
+            ({ connection, txStarted } = await acquireTransaction());
 
             const [colRows] = await connection.query("SHOW COLUMNS FROM versions WHERE Field IN ('id', 'date')");
             const idCol = colRows.find(c => c.Field === 'id');
@@ -182,7 +248,7 @@ export const registerConfigRoutes = (router) => {
 
             let nextVersion;
             if (isAutoIncId) {
-                const [maxRows] = await connection.query('SELECT COALESCE(MAX(id), 0) AS maxId FROM versions');
+                const [maxRows] = await connection.query('SELECT COALESCE(MAX(id), 0) AS maxId FROM versions FOR UPDATE');
                 nextVersion = `V${Number(maxRows[0]?.maxId || 0) + 1}`;
                 if (hasDateCol) {
                     await connection.query(
@@ -196,8 +262,10 @@ export const registerConfigRoutes = (router) => {
                     );
                 }
             } else {
-                const [cntRows] = await connection.query('SELECT COUNT(*) AS cnt FROM versions');
-                nextVersion = `V${Number(cntRows[0]?.cnt || 0) + 1}`;
+                const [maxVerRows] = await connection.query(
+                    "SELECT COALESCE(MAX(CAST(SUBSTRING(version, 2) AS UNSIGNED)), 0) AS maxNum FROM versions WHERE version REGEXP '^V[0-9]+$' FOR UPDATE"
+                );
+                nextVersion = `V${Number(maxVerRows[0]?.maxNum || 0) + 1}`;
                 const versionId = randomUUID();
                 if (hasDateCol) {
                     await connection.query(
@@ -239,7 +307,10 @@ export const registerConfigRoutes = (router) => {
         const actorId = req.user?.id || null;
 
         try {
-            await pool.query('DELETE FROM versions WHERE id=?', [req.params.id]);
+            const [result] = await pool.query('DELETE FROM versions WHERE id=?', [req.params.id]);
+            if (!result || Number(result.affectedRows) === 0) {
+                return res.status(404).json({ error: 'Versión no encontrada.' });
+            }
             await logSystemEvent({
                 userId: actorId,
                 username: actor,
@@ -298,9 +369,13 @@ export const registerConfigRoutes = (router) => {
     router.put('/contract-rates', requirePermission('settings', 'edit'), async (req, res) => {
         const actor = req.user?.username || 'Sistema';
         const actorId = req.user?.id || null;
+        let connection;
+        let txStarted = false;
         try {
-            const [existingRows] = await pool.query(
-                "SELECT config_value FROM system_config WHERE config_key = 'contract_rates' LIMIT 1"
+            ({ connection, txStarted } = await acquireTransaction());
+
+            const [existingRows] = await connection.query(
+                "SELECT config_value FROM system_config WHERE config_key = 'contract_rates' LIMIT 1 FOR UPDATE"
             );
             let current = { ...DEFAULT_CONTRACT_RATES };
             if (existingRows.length > 0 && existingRows[0].config_value) {
@@ -335,6 +410,8 @@ export const registerConfigRoutes = (router) => {
                 !isNonNegativeFinite(ivaRate) || ivaRate > 1 ||
                 !isNonNegativeFinite(insuranceRate)
             ) {
+                await connection.rollback();
+                txStarted = false;
                 return res.status(400).json({
                     error: 'Las tarifas deben ser valores finitos no negativos, la capacidad por tarima debe ser mayor a 0 y el IVA estar entre 0 y 1.'
                 });
@@ -343,10 +420,14 @@ export const registerConfigRoutes = (router) => {
             let cutoffs = current.cutoffs;
             if (incoming.cutoffs !== undefined) {
                 if (!Array.isArray(incoming.cutoffs) || incoming.cutoffs.length === 0) {
+                    await connection.rollback();
+                    txStarted = false;
                     return res.status(400).json({ error: 'Los días de corte (cutoffs) deben ser una lista válida.' });
                 }
                 cutoffs = incoming.cutoffs.map(Number);
                 if (!cutoffs.every(d => Number.isInteger(d) && d >= 1 && d <= 31)) {
+                    await connection.rollback();
+                    txStarted = false;
                     return res.status(400).json({ error: 'Cada día de corte debe ser un entero entre 1 y 31.' });
                 }
             }
@@ -354,6 +435,8 @@ export const registerConfigRoutes = (router) => {
             let temperatureRates = current.temperatureRates;
             if (incoming.temperatureRates !== undefined) {
                 if (!incoming.temperatureRates || typeof incoming.temperatureRates !== 'object' || Array.isArray(incoming.temperatureRates)) {
+                    await connection.rollback();
+                    txStarted = false;
                     return res.status(400).json({ error: 'temperatureRates debe ser un objeto válido.' });
                 }
                 const validatedTempRates = { ...current.temperatureRates };
@@ -362,6 +445,8 @@ export const registerConfigRoutes = (router) => {
                     if (FORBIDDEN_KEYS.has(k)) continue;
                     const numV = Number(v);
                     if (!isNonNegativeFinite(numV)) {
+                        await connection.rollback();
+                        txStarted = false;
                         return res.status(400).json({ error: `Tarifa de temperatura inválida para '${k}'. Debe ser numérica finita >= 0.` });
                     }
                     validatedTempRates[k] = numV;
@@ -372,11 +457,15 @@ export const registerConfigRoutes = (router) => {
             let extraServicePresets = current.extraServicePresets;
             if (incoming.extraServicePresets !== undefined) {
                 if (!Array.isArray(incoming.extraServicePresets)) {
+                    await connection.rollback();
+                    txStarted = false;
                     return res.status(400).json({ error: 'extraServicePresets debe ser una lista válida.' });
                 }
                 for (const preset of incoming.extraServicePresets) {
                     const price = Number(preset?.unitPrice);
                     if (!isNonNegativeFinite(price)) {
+                        await connection.rollback();
+                        txStarted = false;
                         return res.status(400).json({ error: `Precio inválido en servicio extraordinario '${preset?.label || preset?.id || ''}'.` });
                     }
                 }
@@ -398,7 +487,7 @@ export const registerConfigRoutes = (router) => {
                 temperatureRates
             };
 
-            await pool.query(
+            await connection.query(
                 `INSERT INTO system_config (config_key, config_value, updated_by)
                  VALUES ('contract_rates', ?, ?)
                  ON DUPLICATE KEY UPDATE config_value = VALUES(config_value), updated_by = VALUES(updated_by)`,
@@ -410,8 +499,12 @@ export const registerConfigRoutes = (router) => {
                 username: actor,
                 action: 'UPDATE_CONTRACT_RATES',
                 module: 'settings',
-                details: `Actualización de tarifas y parámetros de contrato (${merged.period})`
+                details: `Actualización de tarifas y parámetros de contrato (${merged.period})`,
+                connection
             });
+
+            await connection.commit();
+            txStarted = false;
 
             res.json({
                 success: true,
@@ -422,8 +515,13 @@ export const registerConfigRoutes = (router) => {
                 }
             });
         } catch (error) {
+            if (connection && txStarted) {
+                try { await connection.rollback(); } catch {}
+            }
             console.error('Error updating contract rates:', error);
             sendApiError(res, error);
+        } finally {
+            if (connection) connection.release();
         }
     });
 };

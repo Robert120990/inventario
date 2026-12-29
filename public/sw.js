@@ -112,18 +112,18 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Navegación HTML: Network-first con fallback a caché de index.html para soporte offline OnDemand
+  // Navegación HTML: Network-first con caché normalizado en /index.html para evitar contaminación por query params (ej. ?_reload=...)
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
         .then(response => {
           if (response.ok) {
             const clone = response.clone();
-            caches.open(CACHE_NAME).then(cache => cache.put(request, clone));
+            caches.open(CACHE_NAME).then(cache => cache.put('/index.html', clone)).catch(() => {});
           }
           return response;
         })
-        .catch(() => caches.match(request).then(cached => cached || caches.match('/index.html') || new Response('Sin conexión', { status: 503 })))
+        .catch(() => caches.match('/index.html').then(cached => cached || new Response('Sin conexión', { status: 503 })))
     );
     return;
   }
@@ -150,15 +150,20 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Imágenes, fuentes e iconos: Cache-first con actualización en caché
+  // Imágenes, fuentes e iconos: Stale-While-Revalidate con respaldo seguro sin conexión
   event.respondWith(
-    caches.match(request).then(cached => cached || fetch(request).then(response => {
-      if (response.ok) {
-        const clone = response.clone();
-        caches.open(CACHE_NAME).then(cache => cache.put(request, clone));
-      }
-      return response;
-    }))
+    caches.match(request).then(cached => {
+      const networkPromise = fetch(request)
+        .then(response => {
+          if (response && response.ok) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then(cache => cache.put(request, clone)).catch(() => {});
+          }
+          return response;
+        })
+        .catch(() => cached || new Response('', { status: 503 }));
+      return cached || networkPromise;
+    })
   );
 });
 

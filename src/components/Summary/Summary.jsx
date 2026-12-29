@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useCallback } from 'react';
 import { useInventory } from '../../context/InventoryContext';
 import { FileText, Download, FileSpreadsheet, FileOutput, Mail } from 'lucide-react';
-import { formatDate, formatCurrency, formatPrice } from '../../utils/formatUtils';
+import { formatDate, formatCurrency, formatPrice, round2 } from '../../utils/formatUtils';
 import { CONTRACT_INFO, resolveServiceDetails } from '../../utils/contractRates';
 import { calculateSummaryReport } from '../../utils/summaryReportUtils';
 import SendDocumentEmailModal from '../Email/SendDocumentEmailModal';
@@ -10,9 +10,12 @@ import { buildSummaryTableHtml } from '../../utils/emailHtmlUtils';
 import { toast } from 'react-hot-toast';
 import { DatePicker, DateQuickPresets, getLocalDateStr } from '../Common/DatePicker';
 
+const formatQty = (value) => Number(value || 0).toLocaleString('en-US', { maximumFractionDigits: 3 });
+
 const Summary = () => {
-  const { products, movements, categoryUnits, canExport, contractRates } = useInventory();
+  const { products, movements, categoryUnits, canExport, canView, canCreate, canEdit, contractRates } = useInventory();
   const allowExport = canExport('summary');
+  const canSendEmail = Boolean((canView && canView('email')) || (canCreate && canCreate('email')) || (canEdit && canEdit('email')));
   const ivaRate = Number(contractRates?.ivaRate ?? CONTRACT_INFO.ivaRate ?? 0.13);
   const ivaPercent = Math.round(ivaRate * 100);
   const [startDate, setStartDate] = useState(() => {
@@ -64,8 +67,8 @@ const Summary = () => {
         };
       }
       groups[item.categoria].items.push(item);
-      groups[item.categoria].totalStock += item.stockFinal;
-      groups[item.categoria].totalMonto += item.total;
+      groups[item.categoria].totalStock += Number(item.stockFinal || 0);
+      groups[item.categoria].totalMonto = round2(groups[item.categoria].totalMonto + round2(item.total));
     });
     return groups;
   }, [summaryData]);
@@ -94,12 +97,12 @@ const Summary = () => {
   }, [movements, startDate, endDate]);
 
 
-  const totalServicios = servicesData.reduce((acc, curr) => acc + curr.value, 0);
+  const totalServicios = round2(servicesData.reduce((acc, curr) => acc + round2(curr.value), 0));
   const totalServices = totalServicios;
-  const invTotal = summaryData.reduce((acc, curr) => acc + curr.total, 0);
-  const reportSubtotal = invTotal + totalServicios;
-  const reportIva = reportSubtotal * ivaRate;
-  const reportGrandTotal = reportSubtotal + reportIva;
+  const invTotal = round2(summaryData.reduce((acc, curr) => acc + round2(curr.total), 0));
+  const reportSubtotal = round2(invTotal + totalServicios);
+  const reportIva = round2(reportSubtotal * ivaRate);
+  const reportGrandTotal = round2(reportSubtotal + reportIva);
 
   const handleExportXLSX = async () => {
     try {
@@ -159,7 +162,12 @@ const Summary = () => {
       import('jspdf-autotable')
     ]);
     const doc = new jsPDF();
-    doc.text(`Resumen de Actividad (${startDate} al ${endDate})`, 14, 15);
+    doc.setFontSize(11);
+    doc.setFont(undefined, 'bold');
+    doc.text(`Resumen de Actividad (${formatDate(startDate)} al ${formatDate(endDate)})`, 14, 14);
+    doc.setFontSize(9);
+    doc.setFont(undefined, 'normal');
+    doc.text(`Cliente: ${clientName}`, 14, 20);
 
     const tableColumn = ["Producto", "UM", "S. Inicial", "Ent.", "Sal.", "S. Final", "Precio", "Total"];
     const tableRows = [];
@@ -171,10 +179,10 @@ const Summary = () => {
         tableRows.push([
           row.producto,
           row.unidad,
-          row.stockInicial.toString(),
-          row.entradas.toString(),
-          row.salidas.toString(),
-          row.stockFinal.toString(),
+          formatQty(row.stockInicial),
+          formatQty(row.entradas),
+          formatQty(row.salidas),
+          formatQty(row.stockFinal),
           `$${formatPrice(row.precio)}`,
           `$${formatCurrency(row.total)}`
         ]);
@@ -182,7 +190,7 @@ const Summary = () => {
 
       tableRows.push([
         { content: `Total ${cat}`, colSpan: 5, styles: { fontStyle: 'bold', halign: 'right' } },
-        { content: groupedData[cat].totalStock.toString(), styles: { fontStyle: 'bold', halign: 'center' } },
+        { content: formatQty(groupedData[cat].totalStock), styles: { fontStyle: 'bold', halign: 'center' } },
         '',
         { content: `$${formatCurrency(groupedData[cat].totalMonto)}`, styles: { fontStyle: 'bold', halign: 'right' } }
       ]);
@@ -191,7 +199,7 @@ const Summary = () => {
     autoTable(doc, {
       head: [tableColumn],
       body: tableRows,
-      startY: 20,
+      startY: 25,
       styles: { fontSize: 7 },
       headStyles: { fillColor: [41, 128, 185] },
       columnStyles: {
@@ -207,22 +215,36 @@ const Summary = () => {
     let currentY = doc.lastAutoTable.finalY + 10;
 
     if (servicesData.length > 0) {
-      if (currentY > 250) { doc.addPage(); currentY = 20; }
+      if (currentY > 240) { doc.addPage(); currentY = 20; }
 
       doc.setFont(undefined, 'bold');
       doc.text("Detalle de Servicios Extraordinarios", 14, currentY);
 
       autoTable(doc, {
-        head: [["Fecha", "Ref. Mov", "Descripción Servicio", "Valor"]],
-        body: servicesData.map(s => [formatDate(s.date), s.ref, s.description, `$${formatCurrency(s.value)}`]),
+        head: [["Fecha", "Ref. Mov", "Descripción Servicio", "Cant. / Lbs", "Tarifa", "Valor"]],
+        body: servicesData.map(s => [
+          formatDate(s.date),
+          s.ref || '—',
+          s.description,
+          formatQty(s.quantity ?? 1),
+          s.unitPrice !== undefined && s.unitPrice !== null && s.unitPrice !== ''
+            ? `$${formatPrice(s.unitPrice)}`
+            : `$${formatCurrency(s.value)}`,
+          `$${formatCurrency(s.value)}`
+        ]),
         startY: currentY + 5,
         styles: { fontSize: 7 },
-        headStyles: { fillColor: [52, 152, 219] }
+        headStyles: { fillColor: [52, 152, 219] },
+        columnStyles: {
+          3: { halign: 'right' },
+          4: { halign: 'right' },
+          5: { halign: 'right' }
+        }
       });
       currentY = doc.lastAutoTable.finalY + 10;
     }
 
-    if (currentY > 250) { doc.addPage(); currentY = 20; }
+    if (currentY > 240) { doc.addPage(); currentY = 20; }
 
     doc.setFontSize(10);
     doc.setFont(undefined, 'normal');
@@ -253,7 +275,7 @@ const Summary = () => {
 
     doc.save(filename);
     return undefined;
-  }, [startDate, endDate, groupedData, servicesData, totalServices, reportSubtotal, ivaPercent, reportIva, reportGrandTotal]);
+  }, [clientName, startDate, endDate, groupedData, servicesData, totalServices, reportSubtotal, ivaPercent, reportIva, reportGrandTotal]);
 
   const handleExportPDF = async () => {
     try {
@@ -324,7 +346,7 @@ const Summary = () => {
   const emailDocumentTableHtml = useMemo(() => {
     const catRows = Object.keys(groupedData).map((cat) => [
       cat,
-      String(groupedData[cat].totalStock),
+      formatQty(groupedData[cat].totalStock),
       `$${formatCurrency(groupedData[cat].totalMonto)}`
     ]);
     catRows.push(['Valoración Inventario', '—', `$${formatCurrency(invTotal)}`]);
@@ -350,23 +372,25 @@ const Summary = () => {
         <h1 className="page-title">Resumen de Actividad</h1>
         {allowExport && (
           <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
-            <button className="btn btn-primary" onClick={handleExportXLSX}>
+            <button type="button" className="btn btn-primary" onClick={handleExportXLSX}>
               <FileSpreadsheet size={18} /> Exportar Excel (.xlsx)
             </button>
-            <button className="btn btn-outline" onClick={handleExportCSV}>
+            <button type="button" className="btn btn-outline" onClick={handleExportCSV}>
               <Download size={18} /> Exportar CSV
             </button>
-            <button className="btn btn-outline" onClick={handleExportPDF}>
+            <button type="button" className="btn btn-outline" onClick={handleExportPDF}>
               <FileOutput size={18} /> Exportar PDF
             </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => setEmailModalOpen(true)}
-              title="Enviar resumen de actividad por correo electrónico (SMTP)"
-            >
-              <Mail size={18} /> Enviar Correo
-            </button>
+            {canSendEmail && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setEmailModalOpen(true)}
+                title="Enviar resumen de actividad por correo electrónico (SMTP)"
+              >
+                <Mail size={18} /> Enviar Correo
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -434,17 +458,17 @@ const Summary = () => {
                       <tr key={`${cat}-${idx}`}>
                         <td style={{ fontWeight: '400', minWidth: '200px', paddingLeft: '1.5rem' }}>{row.producto}</td>
                         <td style={{ textAlign: 'center' }}><span className="badge badge-gray">{row.unidad}</span></td>
-                        <td style={{ textAlign: 'center' }}>{row.stockInicial}</td>
-                        <td style={{ color: 'var(--color-success)', textAlign: 'center' }}>{row.entradas}</td>
-                        <td style={{ color: 'var(--color-danger)', textAlign: 'center' }}>{row.salidas}</td>
-                        <td style={{ fontWeight: '500', textAlign: 'center' }}>{row.stockFinal}</td>
+                        <td style={{ textAlign: 'center' }}>{formatQty(row.stockInicial)}</td>
+                        <td style={{ color: 'var(--color-success)', textAlign: 'center' }}>{formatQty(row.entradas)}</td>
+                        <td style={{ color: 'var(--color-danger)', textAlign: 'center' }}>{formatQty(row.salidas)}</td>
+                        <td style={{ fontWeight: '500', textAlign: 'center' }}>{formatQty(row.stockFinal)}</td>
                         <td style={{ textAlign: 'right' }}>${formatPrice(row.precio)}</td>
                         <td style={{ textAlign: 'right', fontWeight: '500' }}>${formatCurrency(row.total)}</td>
                       </tr>
                     ))}
                     <tr style={{ borderBottom: '2px solid var(--color-border)' }}>
                       <td colSpan="5" style={{ textAlign: 'right', fontWeight: 'bold', color: 'var(--color-text-light)', fontSize: '0.875rem' }}>Total {cat}:</td>
-                      <td style={{ textAlign: 'center', fontWeight: 'bold', color: 'var(--color-primary)' }}>{groupedData[cat].totalStock}</td>
+                      <td style={{ textAlign: 'center', fontWeight: 'bold', color: 'var(--color-primary)' }}>{formatQty(groupedData[cat].totalStock)}</td>
                       <td></td>
                       <td style={{ textAlign: 'right', fontWeight: 'bold', color: 'var(--color-primary)' }}>${formatCurrency(groupedData[cat].totalMonto)}</td>
                     </tr>

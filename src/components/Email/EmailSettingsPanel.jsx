@@ -429,6 +429,7 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
       if (preservedAssigned) {
         setEmail(preservedAssigned);
       }
+      notifyEmailConfigUpdated();
       onSaved?.({ isConfigured: false, email: preservedAssigned, assigned_email: preservedAssigned });
       if (!embedded) onClose?.();
     } catch {
@@ -510,6 +511,7 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
         toast.error(data.error || 'No se pudieron importar contactos del buzón.');
         return;
       }
+      const syncedContacts = Array.isArray(data.contacts) ? data.contacts : contacts;
       if (Array.isArray(data.contacts)) {
         setContacts(data.contacts);
       }
@@ -517,7 +519,7 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
       const pri = Number(data.stats?.priorityCount || 0);
       const total = Number(data.stats?.totalCount || (data.contacts?.length || 0));
       toast.success(`Contactos sincronizados: +${added} nuevos (${total} totales · ${pri} de somoscmi/sipesv).`);
-      onSaved?.();
+      onSaved?.({ contacts: syncedContacts });
     } catch (err) {
       toast.error(err?.message || 'Error de conexión al sincronizar contactos.');
     } finally {

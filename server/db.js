@@ -23,11 +23,15 @@ const pool = mysql.createPool({
     connectionLimit,
     maxIdle,
     idleTimeout: 60000,
-    queueLimit: 0,
+    queueLimit: 50,
     connectTimeout: 10000,
     enableKeepAlive: true,
     keepAliveInitialDelay: 10000,
     ssl: sslConfig
+});
+
+pool.on('error', (err) => {
+    console.error('[MySQL Pool Error]', err?.code || err?.message || err);
 });
 
 export { pool };
@@ -579,6 +583,133 @@ export const MIGRATIONS = [
                 }
             } catch {
                 // Ignorar en entornos sin tabla user_email_accounts
+            }
+        }
+    },
+    {
+        version: '011_enterprise_schema_integrity_and_reads',
+        description: 'Formalización de esquema operativo, idempotency request_hash, notification_reads, effectiveDate en ajustes y unicidad en user_email_accounts',
+        run: async (connection) => {
+            const addColIfMissing = async (table, colName, colDef) => {
+                const [cols] = await connection.query(`SHOW COLUMNS FROM ${table} LIKE ?`, [colName]);
+                if (cols.length === 0) {
+                    await connection.query(`ALTER TABLE ${table} ADD COLUMN ${colName} ${colDef}`);
+                }
+            };
+
+            const hasIndex = async (table, indexName) => {
+                const [rows] = await connection.query(
+                    `SELECT 1 FROM INFORMATION_SCHEMA.STATISTICS
+                     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?
+                     LIMIT 1`,
+                    [table, indexName]
+                );
+                return rows.length > 0;
+            };
+
+            await addColIfMissing('products', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
+            await addColIfMissing('movements', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
+            await addColIfMissing('inventory_adjustments', 'effectiveDate', 'DATE NULL');
+
+            await connection.query(`
+                CREATE TABLE IF NOT EXISTS system_config (
+                    config_key VARCHAR(100) PRIMARY KEY,
+                    config_value JSON NOT NULL,
+                    updated_by VARCHAR(100) DEFAULT 'Sistema',
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+                )
+            `);
+
+            const { DEFAULT_CONTRACT_RATES } = await import('./utils/helpers.js');
+            await connection.query(
+                `INSERT IGNORE INTO system_config (config_key, config_value, updated_by) VALUES ('contract_rates', ?, 'Sistema')`,
+                [JSON.stringify(DEFAULT_CONTRACT_RATES)]
+            );
+
+            await connection.query(`
+                CREATE TABLE IF NOT EXISTS audit_logs (
+                    id VARCHAR(50) PRIMARY KEY,
+                    user_id INT NULL,
+                    username VARCHAR(50) NOT NULL,
+                    action VARCHAR(100) NOT NULL,
+                    module VARCHAR(50) NOT NULL,
+                    details TEXT NOT NULL,
+                    metadata JSON DEFAULT NULL,
+                    ip_address VARCHAR(50) DEFAULT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    INDEX idx_audit_logs_module (module),
+                    INDEX idx_audit_logs_created (created_at)
+                )
+            `);
+
+            await connection.query(`
+                CREATE TABLE IF NOT EXISTS idempotency_keys (
+                    idempotency_key VARCHAR(100) PRIMARY KEY,
+                    user_id INT NOT NULL,
+                    method VARCHAR(10) NOT NULL,
+                    endpoint VARCHAR(255) NOT NULL,
+                    status_code INT NOT NULL,
+                    response_body JSON NULL,
+                    request_hash VARCHAR(64) NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    INDEX idx_idempotency_user_created (user_id, created_at)
+                )
+            `);
+            await addColIfMissing('idempotency_keys', 'request_hash', 'VARCHAR(64) NULL AFTER response_body');
+
+            await connection.query(`
+                CREATE TABLE IF NOT EXISTS sync_tombstones (
+                    entity_type VARCHAR(50) NOT NULL,
+                    entity_id VARCHAR(50) NOT NULL,
+                    deleted_by VARCHAR(50) DEFAULT 'Sistema',
+                    deleted_at TIMESTAMP(3) DEFAULT CURRENT_TIMESTAMP(3),
+                    PRIMARY KEY (entity_type, entity_id),
+                    INDEX idx_sync_tombstones_deleted (deleted_at)
+                )
+            `);
+
+            await connection.query(`
+                CREATE TABLE IF NOT EXISTS notification_reads (
+                    notification_id VARCHAR(50) NOT NULL,
+                    user_id INT NOT NULL,
+                    read_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (notification_id, user_id),
+                    INDEX idx_notification_reads_user (user_id, read_at)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+            `);
+
+            if (!(await hasIndex('movement_items', 'idx_movement_items_mov_prod'))) {
+                await connection.query('CREATE INDEX idx_movement_items_mov_prod ON movement_items (movementId, productId)');
+            }
+            if (!(await hasIndex('active_sessions', 'idx_active_sessions_activity'))) {
+                await connection.query('CREATE INDEX idx_active_sessions_activity ON active_sessions (last_activity)');
+            }
+
+            // Deduplicación segura de user_email_accounts (conservando el mayor id por userId y por LOWER(email))
+            try {
+                await connection.query(`
+                    DELETE u1 FROM user_email_accounts u1
+                    INNER JOIN user_email_accounts u2
+                        ON u1.userId = u2.userId
+                       AND u1.id < u2.id
+                `);
+                await connection.query(`
+                    DELETE u1 FROM user_email_accounts u1
+                    INNER JOIN user_email_accounts u2
+                        ON LOWER(u1.email) = LOWER(u2.email)
+                       AND u1.id < u2.id
+                `);
+
+                if (!(await hasIndex('user_email_accounts', 'uq_user_email_accounts_userId'))) {
+                    await connection.query('CREATE UNIQUE INDEX uq_user_email_accounts_userId ON user_email_accounts (userId)');
+                }
+                if (!(await hasIndex('user_email_accounts', 'uq_user_email_accounts_email'))) {
+                    await connection.query('CREATE UNIQUE INDEX uq_user_email_accounts_email ON user_email_accounts (email)');
+                }
+            } catch (emailDedupErr) {
+                if (emailDedupErr?.code !== 'ER_NO_SUCH_TABLE' && emailDedupErr?.errno !== 1146) {
+                    throw emailDedupErr;
+                }
             }
         }
     }

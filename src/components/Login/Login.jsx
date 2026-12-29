@@ -118,16 +118,18 @@ const Login = () => {
           </div>
 
           <div className="form-group" style={{ margin: 0 }}>
-            <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+            <label className="form-label" htmlFor="login-password" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
               <Lock size={14} style={{ color: 'var(--color-primary)' }} />
               <span>Contraseña</span>
             </label>
             <input 
+              id="login-password"
               type="password" 
               className="form-input" 
               value={password}
               onChange={(e) => { setPassword(e.target.value); setError(''); }}
               placeholder="••••••••"
+              autoComplete="current-password"
               required 
               style={{ fontSize: '0.9rem', padding: '0.75rem 0.9rem' }}
             />

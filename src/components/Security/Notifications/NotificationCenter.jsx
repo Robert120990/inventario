@@ -76,7 +76,7 @@ const NotificationCenter = () => {
         setTitle('');
         setMessage('');
       } else {
-        toast.error('Error al enviar la notificación');
+        toast.error(res.message || 'Error al enviar la notificación');
       }
     } catch (err) {
       toast.error('Error al conectar');
@@ -158,6 +158,7 @@ const NotificationCenter = () => {
 
       <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
         <button
+          type="button"
           className={`btn ${filter === 'all' ? 'btn-primary' : 'btn-outline'}`}
           onClick={() => setFilter('all')}
           style={{ fontSize: '0.85rem' }}
@@ -165,6 +166,7 @@ const NotificationCenter = () => {
           Todas ({notifications.length})
         </button>
         <button
+          type="button"
           className={`btn ${filter === 'unread' ? 'btn-primary' : 'btn-outline'}`}
           onClick={() => setFilter('unread')}
           style={{ fontSize: '0.85rem' }}

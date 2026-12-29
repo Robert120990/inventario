@@ -17,7 +17,7 @@ import {
   parseSpreadsheetPreview,
   parseZipDirectoryPreview
 } from '../../utils/attachmentPreviewUtils';
-import { copyRichTableToClipboard, escapeHtml } from '../../utils/emailHtmlUtils';
+import { copyRichTableToClipboard, escapeHtml, sanitizeEmailHtmlWithDomPurify } from '../../utils/emailHtmlUtils';
 import { storeBoundedBytesCache } from '../../utils/emailSettingsUtils';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
@@ -70,7 +70,7 @@ const SAFE_TAB_RASTER_IMAGE_MIMES = new Set([
 
 const PREVIEW_TAB_CSP_META = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: blob:; style-src \'unsafe-inline\';">';
 
-const sanitizePreviewHtml = (rawHtml) => DOMPurify.sanitize(String(rawHtml || ''), {
+const sanitizePreviewHtml = (rawHtml) => sanitizeEmailHtmlWithDomPurify(String(rawHtml || ''), {
   ALLOWED_TAGS: [
     'div', 'p', 'span', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
     'strong', 'b', 'em', 'i', 'u', 's', 'sub', 'sup', 'blockquote', 'pre', 'code',
@@ -83,7 +83,12 @@ const sanitizePreviewHtml = (rawHtml) => DOMPurify.sanitize(String(rawHtml || ''
   ],
   ALLOW_DATA_ATTR: false,
   ALLOWED_URI_REGEXP: /^(?:blob:|data:image\/(?:png|jpeg|jpg|gif|webp|bmp);base64,|https?:|mailto:)/i
-});
+}, DOMPurify);
+
+const buildSandboxedDocPreviewSrcDoc = (sanitizedBodyHtml, zoom = 100, fontFamily = 'Calibri, Arial, Helvetica, sans-serif') => {
+  const fontSizePx = Math.round((14 * zoom) / 100);
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8">${PREVIEW_TAB_CSP_META}<meta name="viewport" content="width=device-width, initial-scale=1.0"><style>html,body{margin:0;padding:16px;background:#334155;color:#0f172a;font-family:${fontFamily};font-size:${fontSizePx}px;line-height:1.5;}.doc-page{max-width:860px;margin:0 auto;background:#ffffff;border-radius:8px;padding:clamp(14px,3.5vw,38px);box-shadow:0 8px 28px rgba(0,0,0,0.28);word-break:break-word;overflow-x:auto;}table{border-collapse:collapse;width:100%;}img{max-width:100%;height:auto;}</style></head><body><div class="doc-page">${sanitizedBodyHtml}</div></body></html>`;
+};
 
 const EmailAttachmentPreviewModal = ({
   isOpen,
@@ -196,7 +201,8 @@ const EmailAttachmentPreviewModal = ({
         }
 
         if (previewKind === 'docx') {
-          const parsedDocx = parseDocxBytesToHtml(bytes, { useBlobUrls: true });
+          // Usar data:image/* raster para compatibilidad total dentro de <iframe sandbox="">
+          const parsedDocx = parseDocxBytesToHtml(bytes, { useBlobUrls: false });
           extraCleanupUrls = parsedDocx.cleanupUrls || [];
           if (!cancelled) {
             setDocxHtml(sanitizePreviewHtml(parsedDocx.html));
@@ -619,47 +625,20 @@ const EmailAttachmentPreviewModal = ({
               />
             </div>
           ) : previewKind === 'docx' ? (
-            <div style={{ flex: 1, overflow: 'auto', WebkitOverflowScrolling: 'touch', padding: 'clamp(0.65rem, 2.5vw, 1.25rem)', backgroundColor: '#334155' }}>
-              <div
-                style={{
-                  maxWidth: '860px',
-                  margin: '0 auto',
-                  backgroundColor: '#ffffff',
-                  color: '#0f172a',
-                  borderRadius: '8px',
-                  padding: 'clamp(1rem, 3.5vw, 2.5rem)',
-                  boxShadow: '0 8px 28px rgba(0, 0, 0, 0.28)',
-                  fontFamily: 'Calibri, Arial, Helvetica, sans-serif',
-                  fontSize: `${Math.round((14 * zoom) / 100)}px`,
-                  lineHeight: 1.5,
-                  wordBreak: 'break-word',
-                  overflowX: 'auto',
-                  WebkitOverflowScrolling: 'touch'
-                }}
-                dangerouslySetInnerHTML={{ __html: docxHtml }}
-              />
-            </div>
+            <iframe
+              sandbox=""
+              srcDoc={buildSandboxedDocPreviewSrcDoc(docxHtml, zoom, 'Calibri, Arial, Helvetica, sans-serif')}
+              title={activeAttachment.filename || 'Vista previa Word (.docx)'}
+              style={{ width: '100%', height: '100%', border: 'none', flex: 1, backgroundColor: '#334155' }}
+            />
           ) : previewKind === 'doc' && legacyDocResult ? (
             legacyDocResult.mode === 'html' ? (
-              <div style={{ flex: 1, overflow: 'auto', WebkitOverflowScrolling: 'touch', padding: 'clamp(0.65rem, 2.5vw, 1.25rem)', backgroundColor: '#334155' }}>
-                <div
-                  style={{
-                    maxWidth: '860px',
-                    margin: '0 auto',
-                    backgroundColor: '#ffffff',
-                    color: '#0f172a',
-                    borderRadius: '8px',
-                    padding: 'clamp(1rem, 3.5vw, 2.5rem)',
-                    boxShadow: '0 8px 28px rgba(0, 0, 0, 0.28)',
-                    fontFamily: 'Arial, Helvetica, sans-serif',
-                    fontSize: `${Math.round((14 * zoom) / 100)}px`,
-                    wordBreak: 'break-word',
-                    overflowX: 'auto',
-                    WebkitOverflowScrolling: 'touch'
-                  }}
-                  dangerouslySetInnerHTML={{ __html: legacyDocResult.html }}
-                />
-              </div>
+              <iframe
+                sandbox=""
+                srcDoc={buildSandboxedDocPreviewSrcDoc(legacyDocResult.html, zoom, 'Arial, Helvetica, sans-serif')}
+                title={activeAttachment.filename || 'Vista previa Word (.doc)'}
+                style={{ width: '100%', height: '100%', border: 'none', flex: 1, backgroundColor: '#334155' }}
+              />
             ) : legacyDocResult.mode === 'text' ? (
               <pre style={{ flex: 1, margin: 0, padding: '1.2rem', overflow: 'auto', fontSize: '0.83rem', fontFamily: 'monospace', whiteSpace: 'pre-wrap' }}>
                 {legacyDocResult.text}
@@ -834,7 +813,7 @@ const EmailAttachmentPreviewModal = ({
           ) : previewKind === 'html' ? (
             <iframe
               sandbox=""
-              srcDoc={`<!doctype html><html lang="es"><head><meta charset="utf-8"><style>body{font-family:Arial,sans-serif;padding:16px;color:#0f172a;margin:0;}</style></head><body>${sanitizePreviewHtml(textContent)}</body></html>`}
+              srcDoc={`<!doctype html><html lang="es"><head><meta charset="utf-8">${PREVIEW_TAB_CSP_META}<style>body{font-family:Arial,sans-serif;padding:16px;color:#0f172a;margin:0;}</style></head><body>${sanitizePreviewHtml(textContent)}</body></html>`}
               title={activeAttachment.filename || 'Vista HTML'}
               style={{ width: '100%', height: '100%', border: 'none', flex: 1, backgroundColor: '#ffffff' }}
             />

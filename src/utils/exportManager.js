@@ -1,4 +1,4 @@
-import { formatDate, formatPrice, formatCurrency, toLocalDateISO } from './formatUtils.js';
+import { formatDate, formatPrice, formatCurrency, toLocalDateISO, round2 } from './formatUtils.js';
 import { CONTRACT_INFO, resolveServiceDetails } from './contractRates.js';
 
 /**
@@ -296,6 +296,8 @@ export const exportCuadroClienteCuartoFrio = async ({
   dailyRows = [],
   congeladosRows = [],
   preparadosRows = [],
+  showCongelados,
+  showPreparados,
   extraServices = [],
   totals = {},
   format = 'xlsx', // 'xlsx' | 'csv'
@@ -312,37 +314,55 @@ export const exportCuadroClienteCuartoFrio = async ({
   const prepRows = preparadosRows.length > 0 ? preparadosRows : (dailyRows.filter(r => r.unitType === 'baskets' || r.categoria === 'Preparados'));
   const fallbackRows = (congRows.length === 0 && prepRows.length === 0) ? dailyRows : [];
 
+  const includeCongelados = showCongelados !== undefined
+    ? Boolean(showCongelados)
+    : (congRows.length > 0 || fallbackRows.length === 0);
+  const includePreparados = showPreparados !== undefined
+    ? Boolean(showPreparados)
+    : (prepRows.length > 0 || fallbackRows.length === 0);
+
   // Totales Congelados (Libras)
-  const congInvInicial = congRows.reduce((acc, r) => acc + Number(r.stockInicial || 0), 0);
-  const congEntradas = congRows.reduce((acc, r) => acc + Number(r.entradas || 0), 0);
-  const congSalidas = congRows.reduce((acc, r) => acc + Number(r.salidas || 0), 0);
-  const congLibrasAcum = congRows.reduce((acc, r) => acc + Number(r.stockFinal || 0), 0);
-  const congAlmacenaje = congRows.reduce((acc, r) => acc + Number(r.totalMonto || 0), 0);
+  const congInvInicial = includeCongelados ? congRows.reduce((acc, r) => acc + Number(r.stockInicial || 0), 0) : 0;
+  const congEntradas = includeCongelados ? congRows.reduce((acc, r) => acc + Number(r.entradas || 0), 0) : 0;
+  const congSalidas = includeCongelados ? congRows.reduce((acc, r) => acc + Number(r.salidas || 0), 0) : 0;
+  const congLibrasAcum = includeCongelados ? congRows.reduce((acc, r) => acc + Number(r.stockFinal || 0), 0) : 0;
+  const congAlmacenaje = includeCongelados ? round2(congRows.reduce((acc, r) => acc + Number(r.totalMonto || 0), 0)) : 0;
 
   // Totales Preparados (Cestas)
-  const prepInvInicial = prepRows.reduce((acc, r) => acc + Number(r.stockInicial || 0), 0);
-  const prepEntradas = prepRows.reduce((acc, r) => acc + Number(r.entradas || 0), 0);
-  const prepSalidas = prepRows.reduce((acc, r) => acc + Number(r.salidas || 0), 0);
-  const prepCestasAcum = prepRows.reduce((acc, r) => acc + Number(r.stockFinal || 0), 0);
-  const prepAlmacenaje = prepRows.reduce((acc, r) => acc + Number(r.totalMonto || 0), 0);
+  const prepInvInicial = includePreparados ? prepRows.reduce((acc, r) => acc + Number(r.stockInicial || 0), 0) : 0;
+  const prepEntradas = includePreparados ? prepRows.reduce((acc, r) => acc + Number(r.entradas || 0), 0) : 0;
+  const prepSalidas = includePreparados ? prepRows.reduce((acc, r) => acc + Number(r.salidas || 0), 0) : 0;
+  const prepCestasAcum = includePreparados ? prepRows.reduce((acc, r) => acc + Number(r.stockFinal || 0), 0) : 0;
+  const prepAlmacenaje = includePreparados ? round2(prepRows.reduce((acc, r) => acc + Number(r.totalMonto || 0), 0)) : 0;
 
   // Fallback Totales
-  const fbAlmacenaje = fallbackRows.reduce((acc, r) => acc + Number(r.totalMonto || 0), 0);
+  const fbAlmacenaje = round2(fallbackRows.reduce((acc, r) => acc + Number(r.totalMonto || 0), 0));
 
   // Totales de servicios
   const resolvedServices = (extraServices || []).map(resolveServiceDetails);
-  const totalServiciosQty = resolvedServices.reduce((acc, s) => acc + Number(s.quantity || (s.value > 0 ? 1 : 0)), 0);
-  const totalServiciosValor = resolvedServices.reduce((acc, s) => acc + Number(s.value || 0), 0);
+  const totalServiciosQty = resolvedServices.reduce((acc, s) => {
+    const q = s.quantity !== undefined && s.quantity !== null && s.quantity !== ''
+      ? Number(s.quantity)
+      : (Number(s.value || 0) > 0 ? 1 : 0);
+    return acc + (Number.isFinite(q) ? q : 0);
+  }, 0);
+  const totalServiciosValor = round2(resolvedServices.reduce((acc, s) => acc + round2(s.value), 0));
 
-  const ratePounds = Number(CONTRACT_INFO.defaultStorageRatePounds ?? 0.001);
-  const rateBaskets = Number(CONTRACT_INFO.defaultStorageRateBaskets ?? 0.038);
+  const rawRatePounds = congRows[0]?.precio;
+  const ratePounds = (rawRatePounds !== null && rawRatePounds !== undefined && rawRatePounds !== '' && Number.isFinite(Number(rawRatePounds)))
+    ? Number(rawRatePounds)
+    : Number(CONTRACT_INFO.defaultStorageRatePounds ?? 0.001);
+  const rawRateBaskets = prepRows[0]?.precio;
+  const rateBaskets = (rawRateBaskets !== null && rawRateBaskets !== undefined && rawRateBaskets !== '' && Number.isFinite(Number(rawRateBaskets)))
+    ? Number(rawRateBaskets)
+    : Number(CONTRACT_INFO.defaultStorageRateBaskets ?? 0.038);
   const ivaRate = Number(CONTRACT_INFO.ivaRate ?? 0.13);
   const ivaPercent = Math.round(ivaRate * 100);
 
-  const totalAlmacenajeGeneral = totals.totalAlmacenaje ?? (congAlmacenaje + prepAlmacenaje + fbAlmacenaje);
-  const subtotal = totals.subtotal ?? (totalAlmacenajeGeneral + totalServiciosValor);
-  const iva = totals.iva ?? (subtotal * ivaRate);
-  const totalGeneral = totals.totalGeneral ?? (subtotal + iva);
+  const totalAlmacenajeGeneral = round2(totals.totalAlmacenaje ?? (congAlmacenaje + prepAlmacenaje + fbAlmacenaje));
+  const subtotal = round2(totals.subtotal ?? (totalAlmacenajeGeneral + totalServiciosValor));
+  const iva = round2(totals.iva ?? (subtotal * ivaRate));
+  const totalGeneral = round2(totals.totalGeneral ?? (subtotal + iva));
 
   if (format === 'xlsx') {
     const XLSX = await getXLSX();
@@ -447,7 +467,7 @@ export const exportCuadroClienteCuartoFrio = async ({
     builder.addEmptyRow(14);
 
     // 4. Tabla 1: Congelados (Libras)
-    if (congRows.length > 0 || fallbackRows.length === 0) {
+    if (includeCongelados) {
       builder.setRowHeight(builder.currentRow, 24);
       builder.mergeRange(builder.currentRow, 0, builder.currentRow, 7, `  1. ALMACENAMIENTO DE PRODUCTO CRUDO CONGELADO (-18°C) · TARIFA: $${formatPrice(ratePounds)} / LB / DÍA`, {
         font: { name: FONT_NAME, sz: 10.5, bold: true, color: { rgb: PALETTE.TEXT_WHITE } },
@@ -525,7 +545,7 @@ export const exportCuadroClienteCuartoFrio = async ({
     }
 
     // 5. Tabla 2: Preparados (Cestas)
-    if (prepRows.length > 0 || fallbackRows.length === 0) {
+    if (includePreparados) {
       builder.setRowHeight(builder.currentRow, 24);
       builder.mergeRange(builder.currentRow, 0, builder.currentRow, 7, `  2. ALMACENAMIENTO DE PRODUCTOS COCINADOS / PATTIES · TARIFA: $${formatPrice(rateBaskets)} / CESTA / DÍA`, {
         font: { name: FONT_NAME, sz: 10.5, bold: true, color: { rgb: PALETTE.TEXT_WHITE } },
@@ -635,9 +655,9 @@ export const exportCuadroClienteCuartoFrio = async ({
         builder.setCell(builder.currentRow, 0, formatDate(s.date), { s: sStyle('center') });
         builder.mergeRange(builder.currentRow, 1, builder.currentRow, 3, s.description || 'Servicio extraordinario', sStyle('left'));
         builder.setCell(builder.currentRow, 4, s.ref || 'N/A', { s: sStyle('center') });
-        builder.setCell(builder.currentRow, 5, Number(s.quantity || 1), { s: sStyle('right'), z: '#,##0.00' });
-        builder.setCell(builder.currentRow, 6, Number(s.unitPrice || 0), { s: sStyle('right'), z: '"$"#,##0.000' });
-        builder.setCell(builder.currentRow, 7, Number(s.value || 0), { s: sStyle('right', true), z: '"$"#,##0.00' });
+        builder.setCell(builder.currentRow, 5, Number(s.quantity ?? 1), { s: sStyle('right'), z: '#,##0.00' });
+        builder.setCell(builder.currentRow, 6, Number(s.unitPrice ?? 0), { s: sStyle('right'), z: '"$"#,##0.000' });
+        builder.setCell(builder.currentRow, 7, round2(s.value), { s: sStyle('right', true), z: '"$"#,##0.00' });
         builder.currentRow++;
       });
     } else {
@@ -701,8 +721,12 @@ export const exportCuadroClienteCuartoFrio = async ({
       builder.currentRow++;
     };
 
-    summaryRow('Total Almacenaje Congelado Crudo:', congAlmacenaje);
-    summaryRow('Total Almacenaje Preparados:', prepAlmacenaje);
+    if (includeCongelados) {
+      summaryRow('Total Almacenaje Congelado Crudo:', congAlmacenaje);
+    }
+    if (includePreparados) {
+      summaryRow('Total Almacenaje Preparados:', prepAlmacenaje);
+    }
     summaryRow('Total Servicios Extraordinarios:', totalServiciosValor);
     summaryRow('Sub Total Facturable:', subtotal, true, PALETTE.TOTAL_BG);
     summaryRow(`IVA (${ivaPercent}%):`, iva);
@@ -722,7 +746,7 @@ export const exportCuadroClienteCuartoFrio = async ({
     lines.push('');
     
     // 1. Tabla Congelados (Libras)
-    if (congRows.length > 0 || fallbackRows.length === 0) {
+    if (includeCongelados) {
       lines.push(escapeCsvCell(`ALMACENAMIENTO CONGELADO (-18°) - $${formatPrice(ratePounds)}/lb`));
       lines.push(['FECHA', 'DESCRIPCION', 'INV-INICIAL', 'ENTRADA LB', 'SALIDA LB', 'TOTAL LIBRAS', 'PRECIO', 'TOTAL $'].map(escapeCsvCell).join(','));
       congRows.forEach(row => {
@@ -734,7 +758,7 @@ export const exportCuadroClienteCuartoFrio = async ({
           row.salidas || 0,
           row.stockFinal || 0,
           row.precio ?? ratePounds,
-          row.totalMonto ? Number(row.totalMonto).toFixed(2) : '0.00'
+          round2(row.totalMonto).toFixed(2)
         ].map(escapeCsvCell).join(','));
       });
       lines.push(['', 'Totales', congInvInicial, congEntradas, congSalidas, congLibrasAcum, '', Number(congAlmacenaje).toFixed(2)].map(escapeCsvCell).join(','));
@@ -742,7 +766,7 @@ export const exportCuadroClienteCuartoFrio = async ({
     }
 
     // 2. Tabla Preparados (Cestas)
-    if (prepRows.length > 0 || fallbackRows.length === 0) {
+    if (includePreparados) {
       lines.push(escapeCsvCell(`PRODUCTOS PREPARADOS - $${formatPrice(rateBaskets)}/cesta`));
       lines.push(['FECHA', 'DESCRIPCION', 'INV CESTAS', 'ENTRADA CESTAS', 'SALIDA CESTAS', 'TOTAL CESTA', 'PRECIO CESTA', 'TOTAL $'].map(escapeCsvCell).join(','));
       prepRows.forEach(row => {
@@ -754,7 +778,7 @@ export const exportCuadroClienteCuartoFrio = async ({
           row.salidas || 0,
           row.stockFinal || 0,
           row.precio ?? rateBaskets,
-          row.totalMonto ? Number(row.totalMonto).toFixed(2) : '0.00'
+          round2(row.totalMonto).toFixed(2)
         ].map(escapeCsvCell).join(','));
       });
       lines.push(['', 'Totales', prepInvInicial, prepEntradas, prepSalidas, prepCestasAcum, '', Number(prepAlmacenaje).toFixed(2)].map(escapeCsvCell).join(','));
@@ -769,9 +793,9 @@ export const exportCuadroClienteCuartoFrio = async ({
         lines.push([
           formatDate(s.date),
           s.description + (s.ref ? ` (${s.ref})` : ''),
-          Number(s.quantity || 1),
-          Number(s.unitPrice || s.value || 0),
-          Number(s.value || 0).toFixed(2)
+          Number(s.quantity ?? 1),
+          Number(s.unitPrice ?? s.value ?? 0),
+          round2(s.value).toFixed(2)
         ].map(escapeCsvCell).join(','));
       });
     }
@@ -796,6 +820,7 @@ export const exportResumenCompleto = async ({
   startDate,
   endDate,
   summaryData = [],
+  groupedData = null,
   extraServices = [],
   totals = {},
   format = 'xlsx',
@@ -811,16 +836,48 @@ export const exportResumenCompleto = async ({
   const ivaPercent = Math.round(ivaRate * 100);
   const resolvedExtraServices = (extraServices || []).map(resolveServiceDetails);
 
-  const invTotal = Number(totals.invTotal ?? summaryData.reduce((acc, d) => acc + Number(d.total || 0), 0));
-  const totalServicios = Number(totals.totalServicios ?? resolvedExtraServices.reduce((acc, s) => acc + Number(s.value || 0), 0));
-  const subtotal = Number(totals.subtotal ?? (invTotal + totalServicios));
-  const iva = Number(totals.iva ?? (subtotal * ivaRate));
-  const totalGeneral = Number(totals.totalGeneral ?? (subtotal + iva));
+  // Construir agrupación por categoría preservando subtotales homogéneos por unidad de medida
+  const categoryGroups = {};
+  if (groupedData && typeof groupedData === 'object' && Object.keys(groupedData).length > 0) {
+    Object.entries(groupedData).forEach(([cat, grp]) => {
+      const items = Array.isArray(grp?.items) ? grp.items : [];
+      categoryGroups[cat] = {
+        items,
+        totalInitial: items.reduce((acc, d) => acc + Number(d.stockInicial || 0), 0),
+        totalEntries: items.reduce((acc, d) => acc + Number(d.entradas || 0), 0),
+        totalExits: items.reduce((acc, d) => acc + Number(d.salidas || 0), 0),
+        totalStock: grp.totalStock ?? items.reduce((acc, d) => acc + Number(d.stockFinal || 0), 0),
+        totalMonto: round2(grp.totalMonto ?? items.reduce((acc, d) => acc + Number(d.total || 0), 0))
+      };
+    });
+  } else {
+    summaryData.forEach((item) => {
+      const cat = item.categoria || 'Sin Categoría';
+      if (!categoryGroups[cat]) {
+        categoryGroups[cat] = {
+          items: [],
+          totalInitial: 0,
+          totalEntries: 0,
+          totalExits: 0,
+          totalStock: 0,
+          totalMonto: 0
+        };
+      }
+      categoryGroups[cat].items.push(item);
+      categoryGroups[cat].totalInitial += Number(item.stockInicial || 0);
+      categoryGroups[cat].totalEntries += Number(item.entradas || 0);
+      categoryGroups[cat].totalExits += Number(item.salidas || 0);
+      categoryGroups[cat].totalStock += Number(item.stockFinal || 0);
+      categoryGroups[cat].totalMonto = round2(categoryGroups[cat].totalMonto + round2(item.total));
+    });
+  }
+  const categoryKeys = Object.keys(categoryGroups);
 
-  const sumStockInicial = summaryData.reduce((acc, d) => acc + Number(d.stockInicial || 0), 0);
-  const sumEntradas = summaryData.reduce((acc, d) => acc + Number(d.entradas || 0), 0);
-  const sumSalidas = summaryData.reduce((acc, d) => acc + Number(d.salidas || 0), 0);
-  const sumStockFinal = summaryData.reduce((acc, d) => acc + Number(d.stockFinal || 0), 0);
+  const invTotal = round2(totals.invTotal ?? summaryData.reduce((acc, d) => acc + round2(d.total), 0));
+  const totalServicios = round2(totals.totalServicios ?? resolvedExtraServices.reduce((acc, s) => acc + round2(s.value), 0));
+  const subtotal = round2(totals.subtotal ?? (invTotal + totalServicios));
+  const iva = round2(totals.iva ?? (subtotal * ivaRate));
+  const totalGeneral = round2(totals.totalGeneral ?? (subtotal + iva));
 
   if (format === 'xlsx') {
     const XLSX = await getXLSX();
@@ -895,7 +952,7 @@ export const exportResumenCompleto = async ({
     builder.currentRow++;
     builder.addEmptyRow(12);
 
-    // 3. Tarjetas KPI Ejecutivas
+    // 3. Tarjetas KPI Ejecutivas (sin mezclar unidades heterogéneas Lbs + Cestas + Unidades)
     const kpiTopStyle = {
       font: { name: FONT_NAME, sz: 9, bold: true, color: { rgb: PALETTE.TEXT_MUTED } },
       fill: { fgColor: { rgb: PALETTE.CARD_BG } },
@@ -911,22 +968,22 @@ export const exportResumenCompleto = async ({
 
     builder.setRowHeight(builder.currentRow, 18);
     builder.mergeRange(builder.currentRow, 0, builder.currentRow, 1, 'PRODUCTOS CON MOVIMIENTO', kpiTopStyle);
-    builder.mergeRange(builder.currentRow, 2, builder.currentRow, 3, 'TOTAL ENTRADAS (STOCK)', kpiTopStyle);
-    builder.mergeRange(builder.currentRow, 4, builder.currentRow, 5, 'TOTAL SALIDAS (STOCK)', kpiTopStyle);
+    builder.mergeRange(builder.currentRow, 2, builder.currentRow, 3, 'CATEGORÍAS ACTIVAS', kpiTopStyle);
+    builder.mergeRange(builder.currentRow, 4, builder.currentRow, 5, 'SERVICIOS EXTRAORDINARIOS', kpiTopStyle);
     builder.mergeRange(builder.currentRow, 6, builder.currentRow, 8, 'VALOR TOTAL INVENTARIO', kpiTopStyle);
     builder.currentRow++;
 
     builder.setRowHeight(builder.currentRow, 22);
     builder.mergeRange(builder.currentRow, 0, builder.currentRow, 1, summaryData.length, kpiBottomStyle, '#,##0');
-    builder.mergeRange(builder.currentRow, 2, builder.currentRow, 3, sumEntradas, kpiBottomStyle, '#,##0.00');
-    builder.mergeRange(builder.currentRow, 4, builder.currentRow, 5, sumSalidas, kpiBottomStyle, '#,##0.00');
+    builder.mergeRange(builder.currentRow, 2, builder.currentRow, 3, categoryKeys.length, kpiBottomStyle, '#,##0');
+    builder.mergeRange(builder.currentRow, 4, builder.currentRow, 5, totalServicios, kpiBottomStyle, '"$"#,##0.00');
     builder.mergeRange(builder.currentRow, 6, builder.currentRow, 8, invTotal, kpiBottomStyle, '"$"#,##0.00');
     builder.currentRow++;
     builder.addEmptyRow(14);
 
-    // 4. Tabla Detalle de Inventario
+    // 4. Tabla Detalle de Inventario (Agrupada por Categoría con Subtotales Homogéneos)
     builder.setRowHeight(builder.currentRow, 24);
-    builder.mergeRange(builder.currentRow, 0, builder.currentRow, 8, '  1. DETALLE DE EXISTENCIAS Y MOVIMIENTOS POR PRODUCTO', {
+    builder.mergeRange(builder.currentRow, 0, builder.currentRow, 8, '  1. DETALLE DE EXISTENCIAS Y MOVIMIENTOS POR PRODUCTO Y CATEGORÍA', {
       font: { name: FONT_NAME, sz: 10.5, bold: true, color: { rgb: PALETTE.TEXT_WHITE } },
       fill: { fgColor: { rgb: PALETTE.NAVY_SUBHEADER } },
       alignment: { horizontal: 'left', vertical: 'center' }
@@ -947,27 +1004,61 @@ export const exportResumenCompleto = async ({
     });
     builder.currentRow++;
 
-    if (summaryData.length > 0) {
-      summaryData.forEach((d, idx) => {
+    if (categoryKeys.length > 0) {
+      categoryKeys.forEach((cat) => {
+        const grp = categoryGroups[cat];
+        // Encabezado de categoría
         builder.setRowHeight(builder.currentRow, 20);
-        const isOdd = idx % 2 === 1;
-        const bg = isOdd ? PALETTE.ZEBRA_ODD : PALETTE.ZEBRA_EVEN;
-        const cellStyle = (align, bold = false) => ({
-          font: { name: FONT_NAME, sz: 9.5, bold, color: { rgb: PALETTE.TEXT_DARK } },
-          fill: { fgColor: { rgb: bg } },
-          alignment: { horizontal: align, vertical: 'center' },
+        builder.mergeRange(builder.currentRow, 0, builder.currentRow, 8, `  Categoría: ${cat}`, {
+          font: { name: FONT_NAME, sz: 9.5, bold: true, color: { rgb: PALETTE.NAVY_SUBHEADER } },
+          fill: { fgColor: { rgb: PALETTE.CARD_BG } },
+          alignment: { horizontal: 'left', vertical: 'center' },
           border: thinBorder
         });
+        builder.currentRow++;
 
-        builder.setCell(builder.currentRow, 0, d.producto, { s: cellStyle('left') });
-        builder.setCell(builder.currentRow, 1, d.categoria, { s: cellStyle('center') });
-        builder.setCell(builder.currentRow, 2, d.unidad, { s: cellStyle('center') });
-        builder.setCell(builder.currentRow, 3, Number(d.stockInicial || 0), { s: cellStyle('right'), z: '#,##0.00' });
-        builder.setCell(builder.currentRow, 4, Number(d.entradas || 0), { s: cellStyle('right'), z: '#,##0.00' });
-        builder.setCell(builder.currentRow, 5, Number(d.salidas || 0), { s: cellStyle('right'), z: '#,##0.00' });
-        builder.setCell(builder.currentRow, 6, Number(d.stockFinal || 0), { s: cellStyle('right', true), z: '#,##0.00' });
-        builder.setCell(builder.currentRow, 7, Number(d.precio || 0), { s: cellStyle('right'), z: Number(d.precio) < 0.01 ? '"$"#,##0.000' : '"$"#,##0.00' });
-        builder.setCell(builder.currentRow, 8, Number(d.total || 0), { s: cellStyle('right', true), z: '"$"#,##0.00' });
+        grp.items.forEach((d, idx) => {
+          builder.setRowHeight(builder.currentRow, 20);
+          const isOdd = idx % 2 === 1;
+          const bg = isOdd ? PALETTE.ZEBRA_ODD : PALETTE.ZEBRA_EVEN;
+          const cellStyle = (align, bold = false) => ({
+            font: { name: FONT_NAME, sz: 9.5, bold, color: { rgb: PALETTE.TEXT_DARK } },
+            fill: { fgColor: { rgb: bg } },
+            alignment: { horizontal: align, vertical: 'center' },
+            border: thinBorder
+          });
+
+          builder.setCell(builder.currentRow, 0, d.producto, { s: cellStyle('left') });
+          builder.setCell(builder.currentRow, 1, d.categoria, { s: cellStyle('center') });
+          builder.setCell(builder.currentRow, 2, d.unidad, { s: cellStyle('center') });
+          builder.setCell(builder.currentRow, 3, Number(d.stockInicial || 0), { s: cellStyle('right'), z: '#,##0.00' });
+          builder.setCell(builder.currentRow, 4, Number(d.entradas || 0), { s: cellStyle('right'), z: '#,##0.00' });
+          builder.setCell(builder.currentRow, 5, Number(d.salidas || 0), { s: cellStyle('right'), z: '#,##0.00' });
+          builder.setCell(builder.currentRow, 6, Number(d.stockFinal || 0), { s: cellStyle('right', true), z: '#,##0.00' });
+          builder.setCell(builder.currentRow, 7, Number(d.precio || 0), { s: cellStyle('right'), z: Number(d.precio) < 0.01 ? '"$"#,##0.000' : '"$"#,##0.00' });
+          builder.setCell(builder.currentRow, 8, round2(d.total), { s: cellStyle('right', true), z: '"$"#,##0.00' });
+          builder.currentRow++;
+        });
+
+        // Subtotal de categoría (misma U.M.)
+        const catUm = grp.items[0]?.unidad || '';
+        const catSubStyle = {
+          font: { name: FONT_NAME, sz: 9.5, bold: true, color: { rgb: PALETTE.NAVY_SUBHEADER } },
+          fill: { fgColor: { rgb: PALETTE.CARD_BG } },
+          border: mediumBorder
+        };
+        builder.setRowHeight(builder.currentRow, 20);
+        builder.mergeRange(builder.currentRow, 0, builder.currentRow, 1, `Subtotal ${cat}:`, {
+          ...catSubStyle,
+          alignment: { horizontal: 'right', vertical: 'center' }
+        });
+        builder.setCell(builder.currentRow, 2, catUm, { s: { ...catSubStyle, alignment: { horizontal: 'center', vertical: 'center' } } });
+        builder.setCell(builder.currentRow, 3, grp.totalInitial, { s: { ...catSubStyle, alignment: { horizontal: 'right', vertical: 'center' } }, z: '#,##0.00' });
+        builder.setCell(builder.currentRow, 4, grp.totalEntries, { s: { ...catSubStyle, alignment: { horizontal: 'right', vertical: 'center' } }, z: '#,##0.00' });
+        builder.setCell(builder.currentRow, 5, grp.totalExits, { s: { ...catSubStyle, alignment: { horizontal: 'right', vertical: 'center' } }, z: '#,##0.00' });
+        builder.setCell(builder.currentRow, 6, grp.totalStock, { s: { ...catSubStyle, alignment: { horizontal: 'right', vertical: 'center' } }, z: '#,##0.00' });
+        builder.setCell(builder.currentRow, 7, '', { s: catSubStyle });
+        builder.setCell(builder.currentRow, 8, grp.totalMonto, { s: { ...catSubStyle, alignment: { horizontal: 'right', vertical: 'center' } }, z: '"$"#,##0.00' });
         builder.currentRow++;
       });
     } else {
@@ -981,22 +1072,17 @@ export const exportResumenCompleto = async ({
       builder.currentRow++;
     }
 
-    // Subtotal Inventario
+    // Gran Total Valoración Inventario (NO sumar unidades mixtas Lbs + Cestas + Unidades)
     builder.setRowHeight(builder.currentRow, 22);
     const subStyleInv = {
       font: { name: FONT_NAME, sz: 10, bold: true, color: { rgb: PALETTE.NAVY_SUBHEADER } },
       fill: { fgColor: { rgb: PALETTE.TOTAL_BG } },
       border: subtotalBorder
     };
-    builder.mergeRange(builder.currentRow, 0, builder.currentRow, 2, 'TOTAL VALORACIÓN INVENTARIO:', {
+    builder.mergeRange(builder.currentRow, 0, builder.currentRow, 7, 'TOTAL VALORACIÓN INVENTARIO (USD):', {
       ...subStyleInv,
       alignment: { horizontal: 'right', vertical: 'center' }
     });
-    builder.setCell(builder.currentRow, 3, sumStockInicial, { s: { ...subStyleInv, alignment: { horizontal: 'right', vertical: 'center' } }, z: '#,##0.00' });
-    builder.setCell(builder.currentRow, 4, sumEntradas, { s: { ...subStyleInv, alignment: { horizontal: 'right', vertical: 'center' } }, z: '#,##0.00' });
-    builder.setCell(builder.currentRow, 5, sumSalidas, { s: { ...subStyleInv, alignment: { horizontal: 'right', vertical: 'center' } }, z: '#,##0.00' });
-    builder.setCell(builder.currentRow, 6, sumStockFinal, { s: { ...subStyleInv, alignment: { horizontal: 'right', vertical: 'center' } }, z: '#,##0.00' });
-    builder.setCell(builder.currentRow, 7, '', { s: subStyleInv });
     builder.setCell(builder.currentRow, 8, invTotal, { s: { ...subStyleInv, alignment: { horizontal: 'right', vertical: 'center' } }, z: '"$"#,##0.00' });
     builder.currentRow++;
     builder.addEmptyRow(14);
@@ -1032,15 +1118,15 @@ export const exportResumenCompleto = async ({
           border: thinBorder
         });
 
-        const qty = Number(s.quantity || 1);
+        const qty = Number(s.quantity ?? 1);
         sumServiceQty += qty;
 
         builder.setCell(builder.currentRow, 0, formatDate(s.date), { s: sStyle('center') });
         builder.setCell(builder.currentRow, 1, s.ref || 'N/A', { s: sStyle('center') });
         builder.mergeRange(builder.currentRow, 2, builder.currentRow, 5, s.description || 'Servicio extraordinario', sStyle('left'));
         builder.setCell(builder.currentRow, 6, qty, { s: sStyle('right'), z: '#,##0.00' });
-        builder.setCell(builder.currentRow, 7, Number(s.unitPrice || 0), { s: sStyle('right'), z: '"$"#,##0.000' });
-        builder.setCell(builder.currentRow, 8, Number(s.value || 0), { s: sStyle('right', true), z: '"$"#,##0.00' });
+        builder.setCell(builder.currentRow, 7, Number(s.unitPrice ?? 0), { s: sStyle('right'), z: '"$"#,##0.000' });
+        builder.setCell(builder.currentRow, 8, round2(s.value), { s: sStyle('right', true), z: '"$"#,##0.00' });
         builder.currentRow++;
       });
     } else {
@@ -1122,17 +1208,32 @@ export const exportResumenCompleto = async ({
     lines.push('');
     lines.push(['Producto / SKU', 'Categoría', 'U.M.', 'Stock Inicial', 'Entradas', 'Salidas', 'Stock Final', 'Precio Unit ($)', 'Total Valor ($)'].map(escapeCsvCell).join(','));
 
-    summaryData.forEach(d => {
+    categoryKeys.forEach((cat) => {
+      const grp = categoryGroups[cat];
+      grp.items.forEach(d => {
+        lines.push([
+          d.producto,
+          d.categoria,
+          d.unidad,
+          d.stockInicial || 0,
+          d.entradas || 0,
+          d.salidas || 0,
+          d.stockFinal || 0,
+          d.precio || 0,
+          round2(d.total).toFixed(2)
+        ].map(escapeCsvCell).join(','));
+      });
+      const catUm = grp.items[0]?.unidad || '';
       lines.push([
-        d.producto,
-        d.categoria,
-        d.unidad,
-        d.stockInicial || 0,
-        d.entradas || 0,
-        d.salidas || 0,
-        d.stockFinal || 0,
-        d.precio || 0,
-        Number(d.total || 0).toFixed(2)
+        `Subtotal ${cat}`,
+        cat,
+        catUm,
+        grp.totalInitial,
+        grp.totalEntries,
+        grp.totalExits,
+        grp.totalStock,
+        '',
+        grp.totalMonto.toFixed(2)
       ].map(escapeCsvCell).join(','));
     });
 
@@ -1143,15 +1244,15 @@ export const exportResumenCompleto = async ({
 
     let csvServicesQty = 0;
     resolvedExtraServices.forEach(s => {
-      const qty = Number(s.quantity || 1);
+      const qty = Number(s.quantity ?? 1);
       csvServicesQty += qty;
       lines.push([
         formatDate(s.date),
         s.ref || '',
         s.description,
         qty,
-        Number(s.unitPrice || 0),
-        Number(s.value || 0).toFixed(2)
+        Number(s.unitPrice ?? 0),
+        round2(s.value).toFixed(2)
       ].map(escapeCsvCell).join(','));
     });
 
@@ -1194,12 +1295,15 @@ export const exportCorteSeguro = async ({
 
   const ivaRate = Number(CONTRACT_INFO.ivaRate ?? 0.13);
   const ivaPercent = Math.round(ivaRate * 100);
-  const totalPounds = Number(totals.totalPounds || 0);
-  const totalBaskets = Number(totals.totalBaskets || 0);
-  const totalInsuredValue = Number(totals.totalInsuredValue || 0);
-  const totalPremium = Number(totals.totalPremium || 0);
-  const totalIva = Number(totals.totalIva ?? Number((totalPremium * ivaRate).toFixed(2)));
-  const totalWithIva = Number(totals.totalWithIva ?? Number((totalPremium + totalIva).toFixed(2)));
+  const totalUnits = Number(totals.totalUnits ?? reportRows.reduce((acc, r) => acc + Number(r.units || 0), 0));
+  const totalPounds = Number(totals.totalPounds ?? reportRows.reduce((acc, r) => acc + Number(r.pounds || 0), 0));
+  const totalBaskets = Number(totals.totalBaskets ?? reportRows.reduce((acc, r) => acc + Number(r.baskets || 0), 0));
+  const totalInsuredValue = round2(totals.totalInsuredValue ?? reportRows.reduce((acc, r) => acc + Number(r.insuredValue || 0), 0));
+  const totalPremium = round2(totals.totalPremium ?? reportRows.reduce((acc, r) => acc + Number(r.premium || 0), 0));
+  const totalIva = round2(totals.totalIva ?? (totalPremium * ivaRate));
+  const totalWithIva = round2(totals.totalWithIva ?? (totalPremium + totalIva));
+  const hasUnitRows = reportRows.some(r => r.valuationMetric === 'units' || (r.unitRate != null && r.unitRate !== ''));
+  const poundOrUnitHeader = hasUnitRows ? 'VALOR POR LB / U $' : 'VALOR POR LB $';
 
   if (format === 'xlsx') {
     const XLSX = await getXLSX();
@@ -1276,7 +1380,7 @@ export const exportCorteSeguro = async ({
 
     // 3. Cabeceras de Tabla
     builder.setRowHeight(builder.currentRow, 24);
-    const seguroHeaders = ['CÓDIGO', 'MATERIAL / DESCRIPCIÓN', 'UNIDADES', 'TOTAL LB', 'TOTAL CESTA', 'VALOR POR LB $', 'VALOR POR CESTA $', 'TOTAL $ (VALOR CIF)', `PRIMA NETA (${premiumRate}%)`];
+    const seguroHeaders = ['CÓDIGO', 'MATERIAL / DESCRIPCIÓN', 'UNIDADES', 'TOTAL LB', 'TOTAL CESTA', poundOrUnitHeader, 'VALOR POR CESTA $', 'TOTAL $ (VALOR CIF)', `PRIMA NETA (${premiumRate}%)`];
     seguroHeaders.forEach((h, idx) => {
       builder.setCell(builder.currentRow, idx, h, {
         s: {
@@ -1302,14 +1406,18 @@ export const exportCorteSeguro = async ({
           border: thinBorder
         });
 
+        const lbOrUnitRate = row.valuationMetric === 'units'
+          ? (row.unitRate != null && row.unitRate !== '' ? Number(row.unitRate) : '')
+          : (row.poundRate != null && row.poundRate !== '' ? Number(row.poundRate) : '');
+
         builder.setCell(builder.currentRow, 0, row.code, { s: cellStyle('center') });
         builder.setCell(builder.currentRow, 1, row.material, { s: cellStyle('left') });
         builder.setCell(builder.currentRow, 2, Number(row.units || 0), { s: cellStyle('right'), z: '#,##0' });
         builder.setCell(builder.currentRow, 3, Number(row.pounds || 0), { s: cellStyle('right'), z: '#,##0.00' });
         builder.setCell(builder.currentRow, 4, Number(row.baskets || 0), { s: cellStyle('right'), z: '#,##0' });
-        builder.setCell(builder.currentRow, 5, row.poundRate != null && row.poundRate !== '' ? Number(row.poundRate) : '', { s: cellStyle('right'), z: '"$"#,##0.00' });
-        builder.setCell(builder.currentRow, 6, row.basketRate != null && row.basketRate !== '' ? Number(row.basketRate) : '', { s: cellStyle('right'), z: '"$"#,##0.00' });
-        builder.setCell(builder.currentRow, 7, Number(row.insuredValue || 0), { s: cellStyle('right', true), z: '"$"#,##0.00' });
+        builder.setCell(builder.currentRow, 5, lbOrUnitRate, { s: cellStyle('right'), z: '"$"#,##0.000' });
+        builder.setCell(builder.currentRow, 6, row.basketRate != null && row.basketRate !== '' ? Number(row.basketRate) : '', { s: cellStyle('right'), z: '"$"#,##0.000' });
+        builder.setCell(builder.currentRow, 7, round2(row.insuredValue), { s: cellStyle('right', true), z: '"$"#,##0.00' });
         builder.setCell(builder.currentRow, 8, Number(row.premium || 0), { s: cellStyle('right', true), z: '"$"#,##0.00' });
         builder.currentRow++;
       });
@@ -1335,7 +1443,7 @@ export const exportCorteSeguro = async ({
       ...subStyleSeg,
       alignment: { horizontal: 'right', vertical: 'center' }
     });
-    builder.setCell(builder.currentRow, 2, '', { s: subStyleSeg });
+    builder.setCell(builder.currentRow, 2, totalUnits, { s: { ...subStyleSeg, alignment: { horizontal: 'right', vertical: 'center' } }, z: '#,##0' });
     builder.setCell(builder.currentRow, 3, totalPounds, { s: { ...subStyleSeg, alignment: { horizontal: 'right', vertical: 'center' } }, z: '#,##0.00' });
     builder.setCell(builder.currentRow, 4, totalBaskets, { s: { ...subStyleSeg, alignment: { horizontal: 'right', vertical: 'center' } }, z: '#,##0' });
     builder.setCell(builder.currentRow, 5, '', { s: subStyleSeg });
@@ -1393,23 +1501,26 @@ export const exportCorteSeguro = async ({
     lines.push(`${escapeCsvCell('Póliza:')},${escapeCsvCell(warehouseName + ' - ' + periodLabel)}`);
     lines.push(`${escapeCsvCell('Tasa de Prima:')},${escapeCsvCell(premiumRate + '%')}`);
     lines.push('');
-    lines.push(['Código', 'Material / Descripción', 'Unidades', 'Total LB', 'Total Cesta', 'Valor por LB $', 'Valor por Cestas $', 'Total $ (Valor CIF)', `Prima Neta (${premiumRate}%)`].map(escapeCsvCell).join(','));
+    lines.push(['Código', 'Material / Descripción', 'Unidades', 'Total LB', 'Total Cesta', hasUnitRows ? 'Valor por LB / U $' : 'Valor por LB $', 'Valor por Cestas $', 'Total $ (Valor CIF)', `Prima Neta (${premiumRate}%)`].map(escapeCsvCell).join(','));
 
     reportRows.forEach(row => {
+      const lbOrUnitRate = row.valuationMetric === 'units'
+        ? (row.unitRate != null && row.unitRate !== '' ? row.unitRate : '')
+        : (row.poundRate != null && row.poundRate !== '' ? row.poundRate : '');
       lines.push([
         row.code,
         row.material,
         row.units || 0,
         row.pounds || 0,
         row.baskets || 0,
-        row.poundRate != null ? row.poundRate : '',
+        lbOrUnitRate,
         row.basketRate != null ? row.basketRate : '',
-        Number(row.insuredValue || 0).toFixed(2),
+        round2(row.insuredValue).toFixed(2),
         Number(row.premium || 0).toFixed(2)
       ].map(escapeCsvCell).join(','));
     });
 
-    lines.push(['', 'TOTAL GENERAL', '', totalPounds, totalBaskets, '', '', totalInsuredValue.toFixed(2), totalPremium.toFixed(2)].map(escapeCsvCell).join(','));
+    lines.push(['', 'TOTAL GENERAL', totalUnits, totalPounds, totalBaskets, '', '', totalInsuredValue.toFixed(2), totalPremium.toFixed(2)].map(escapeCsvCell).join(','));
     lines.push('');
     lines.push(['', 'Prima Neta (antes de IVA)', '', '', '', '', '', '', totalPremium.toFixed(2)].map(escapeCsvCell).join(','));
     lines.push(['', `IVA (${ivaPercent}%)`, '', '', '', '', '', '', totalIva.toFixed(2)].map(escapeCsvCell).join(','));
@@ -1429,10 +1540,11 @@ export const exportCorteSeguroPDF = async ({
   periodLabel = '',
   premiumRate = CONTRACT_INFO.insuranceRate ?? 0.10,
   reportRows = [],
-  totalPounds = 0,
-  totalBaskets = 0,
-  totalInsuredValue = 0,
-  totalPremium = 0,
+  totalUnits = null,
+  totalPounds = null,
+  totalBaskets = null,
+  totalInsuredValue = null,
+  totalPremium = null,
   totalIva = null,
   totalWithIva = null,
   ivaRate = CONTRACT_INFO.ivaRate ?? 0.13,
@@ -1441,8 +1553,14 @@ export const exportCorteSeguroPDF = async ({
   const safeCutoff = cutoffDate ? String(cutoffDate).slice(0, 10) : toLocalDateISO();
   const effectiveIvaRate = Number(ivaRate ?? CONTRACT_INFO.ivaRate ?? 0.13);
   const ivaPercent = Math.round(effectiveIvaRate * 100);
-  const computedIva = totalIva ?? Number((Number(totalPremium || 0) * effectiveIvaRate).toFixed(2));
-  const computedTotalWithIva = totalWithIva ?? Number((Number(totalPremium || 0) + computedIva).toFixed(2));
+  const resolvedTotalUnits = Number(totalUnits ?? reportRows.reduce((acc, r) => acc + Number(r.units || 0), 0));
+  const resolvedTotalPounds = Number(totalPounds ?? reportRows.reduce((acc, r) => acc + Number(r.pounds || 0), 0));
+  const resolvedTotalBaskets = Number(totalBaskets ?? reportRows.reduce((acc, r) => acc + Number(r.baskets || 0), 0));
+  const resolvedInsuredValue = round2(totalInsuredValue ?? reportRows.reduce((acc, r) => acc + Number(r.insuredValue || 0), 0));
+  const resolvedPremium = round2(totalPremium ?? reportRows.reduce((acc, r) => acc + Number(r.premium || 0), 0));
+  const computedIva = round2(totalIva ?? (resolvedPremium * effectiveIvaRate));
+  const computedTotalWithIva = round2(totalWithIva ?? (resolvedPremium + computedIva));
+  const hasUnitRows = reportRows.some(r => r.valuationMetric === 'units' || (r.unitRate != null && r.unitRate !== ''));
 
   let resolvedPeriodLabel = periodLabel;
   if (!resolvedPeriodLabel) {
@@ -1480,7 +1598,7 @@ export const exportCorteSeguroPDF = async ({
       'Unidades',
       'Total LB',
       'Total Cesta',
-      'Valor por LB $',
+      hasUnitRows ? 'Valor por LB / U $' : 'Valor por LB $',
       'Valor por Cestas $',
       'Total $',
       `${premiumRate}%`
@@ -1491,7 +1609,9 @@ export const exportCorteSeguroPDF = async ({
       Number(row.units || 0).toLocaleString('en-US'),
       Number(row.pounds || 0).toLocaleString('en-US', { maximumFractionDigits: 2 }),
       Number(row.baskets || 0).toLocaleString('en-US', { maximumFractionDigits: 2 }),
-      row.poundRate == null ? '' : `$${formatPrice(row.poundRate)}`,
+      row.valuationMetric === 'units'
+        ? (row.unitRate == null ? '' : `$${formatPrice(row.unitRate)} /u`)
+        : (row.poundRate == null ? '' : `$${formatPrice(row.poundRate)}`),
       row.basketRate == null ? '' : `$${formatPrice(row.basketRate)}`,
       `$${formatCurrency(row.insuredValue)}`,
       `$${formatCurrency(row.premium)}`
@@ -1499,13 +1619,13 @@ export const exportCorteSeguroPDF = async ({
     foot: [[
       '',
       'TOTAL',
+      resolvedTotalUnits.toLocaleString('en-US'),
+      resolvedTotalPounds.toLocaleString('en-US', { maximumFractionDigits: 2 }),
+      resolvedTotalBaskets.toLocaleString('en-US', { maximumFractionDigits: 2 }),
       '',
-      Number(totalPounds || 0).toLocaleString('en-US', { maximumFractionDigits: 2 }),
-      Number(totalBaskets || 0).toLocaleString('en-US', { maximumFractionDigits: 2 }),
       '',
-      '',
-      `$${formatCurrency(totalInsuredValue)}`,
-      `$${formatCurrency(totalPremium)}`
+      `$${formatCurrency(resolvedInsuredValue)}`,
+      `$${formatCurrency(resolvedPremium)}`
     ]],
     styles: { fontSize: 6.5, cellPadding: 1.5 },
     headStyles: { fillColor: [30, 64, 175], textColor: 255, fontStyle: 'bold' },
@@ -1532,7 +1652,7 @@ export const exportCorteSeguroPDF = async ({
 
   doc.setFontSize(10);
   doc.setFont(undefined, 'normal');
-  doc.text(`Prima Neta (antes de IVA): $ ${formatCurrency(totalPremium)}`, 14, finalY);
+  doc.text(`Prima Neta (antes de IVA): $ ${formatCurrency(resolvedPremium)}`, 14, finalY);
   doc.text(`IVA (${ivaPercent}%): $ ${formatCurrency(computedIva)}`, 14, finalY + 6);
   doc.setFontSize(11);
   doc.setFont(undefined, 'bold');
@@ -1619,7 +1739,7 @@ export const exportMovimientos = async ({
         ];
 
         if (mov.items && mov.items.length > 0) {
-          mov.items.forEach(it => {
+          mov.items.forEach((it, idx) => {
             wsData.push([
               '',
               ...baseInfo,
@@ -1628,7 +1748,7 @@ export const exportMovimientos = async ({
               Number(it.qtyUnits || 0),
               Number(it.qtyPounds || 0),
               Number(it.qtyBaskets || 0),
-              servicesStr
+              idx === 0 ? servicesStr : ''
             ]);
           });
         } else {
@@ -1715,7 +1835,7 @@ export const exportMovimientos = async ({
       ];
 
       if (mov.items && mov.items.length > 0) {
-        mov.items.forEach(it => {
+        mov.items.forEach((it, idx) => {
           lines.push([
             ...baseInfo,
             getProductName(it.productId),
@@ -1723,7 +1843,7 @@ export const exportMovimientos = async ({
             it.qtyUnits || 0,
             it.qtyPounds || 0,
             it.qtyBaskets || 0,
-            servicesStr
+            idx === 0 ? servicesStr : ''
           ].map(escapeCsvCell).join(','));
         });
       } else {

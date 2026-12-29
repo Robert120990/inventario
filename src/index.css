@@ -378,6 +378,17 @@ button, input, select, textarea {
   font: inherit;
 }
 
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[role="button"]:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
 /* Glassmorphism and Gradients */
 .glass-card {
   background: var(--color-card-glass, rgba(255, 255, 255, 0.85));
@@ -3140,7 +3151,7 @@ input.custom-date-input[type="date"]::-webkit-clear-button {
     max-height: none !important;
     overflow-y: visible !important;
     border-right: none !important;
-    padding-bottom: 4.25rem;
+    padding-bottom: 5rem;
   }
 
   .email-fab-compose {

@@ -1,6 +1,7 @@
 /**
  * Motor puro de cálculo e integridad en cascada para Cuadro Cliente Cuarto Frío (Resumen 2).
  */
+import { round2 } from './formatUtils.js';
 
 /**
  * Garantiza integridad matemática en cascada:
@@ -39,6 +40,7 @@ export const ensureCascadingIntegrity = (rows, defaultRate = 0.001, startIndex =
 
 /**
  * Calcula totales acumulados de una serie diaria (Congelados o Preparados).
+ * Redondea el monto acumulado del rubro con `round2` para mantener congruencia fiscal exacta.
  */
 export const calculateStorageTotals = (rows) => {
   if (!Array.isArray(rows) || rows.length === 0) {
@@ -58,5 +60,33 @@ export const calculateStorageTotals = (rows) => {
     totalMonto += Number(r?.totalMonto) || 0;
   }
 
-  return { invInicial, entradas, salidas, stockFinal, totalMonto };
+  return { invInicial, entradas, salidas, stockFinal, totalMonto: round2(totalMonto) };
+};
+
+/**
+ * Calcula los totales financieros consolidados de Summary2 aplicando `round2` canónico por rubro,
+ * subtotal, IVA y gran total (elimina discrepancias de $0.01 frente a DTE SIPE).
+ */
+export const calculateSummary2Financials = ({
+  congMonto = 0,
+  prepMonto = 0,
+  servMonto = 0,
+  ivaRate = 0.13
+} = {}) => {
+  const congeladosMonto = round2(congMonto);
+  const preparadosMonto = round2(prepMonto);
+  const serviciosMonto = round2(servMonto);
+  const totalAlmacenaje = round2(congeladosMonto + preparadosMonto);
+  const subtotal = round2(totalAlmacenaje + serviciosMonto);
+  const iva = round2(subtotal * Number(ivaRate ?? 0.13));
+  const totalGeneral = round2(subtotal + iva);
+  return {
+    congeladosMonto,
+    preparadosMonto,
+    serviciosMonto,
+    totalAlmacenaje,
+    subtotal,
+    iva,
+    totalGeneral
+  };
 };

@@ -20,7 +20,7 @@ export const SYSTEM_MODULES = [
     name: 'Toma de Inventario',
     group: 'Operaciones',
     desc: 'Conteo físico y ajustes transaccionales',
-    actions: ['view', 'create', 'edit', 'delete', 'export']
+    actions: ['view', 'create', 'edit']
   },
   {
     id: 'movements',
@@ -43,7 +43,7 @@ export const SYSTEM_MODULES = [
     name: 'Corte de Seguro',
     group: 'Reportes',
     desc: 'Reporte valorizado de póliza asegurada y congelamiento de cortes',
-    actions: ['view', 'edit', 'delete', 'export']
+    actions: ['view', 'create', 'edit', 'delete', 'export']
   },
   {
     id: 'summary',
@@ -57,7 +57,7 @@ export const SYSTEM_MODULES = [
     name: 'Resumen Diario',
     group: 'Reportes',
     desc: 'Volumen diario, liquidación de cortes y facturación SIPE',
-    actions: ['view', 'edit', 'delete', 'export']
+    actions: ['view', 'create', 'edit', 'delete', 'export']
   },
 
   // 3. Seguridad
@@ -66,7 +66,7 @@ export const SYSTEM_MODULES = [
     name: 'Usuarios del Sistema',
     group: 'Seguridad',
     desc: 'Crear, editar, desactivar y resetear usuarios',
-    actions: ['view', 'create', 'edit', 'delete', 'export']
+    actions: ['view', 'create', 'edit', 'delete']
   },
   {
     id: 'security-access',
@@ -108,7 +108,7 @@ export const SYSTEM_MODULES = [
     name: 'Bandeja de Notificaciones',
     group: 'Seguridad',
     desc: 'Alertas y notificaciones internas del sistema',
-    actions: ['view', 'create', 'delete']
+    actions: ['view', 'create']
   },
   {
     id: 'security-manual',

@@ -40,10 +40,14 @@ const MovementDetailModal = ({
   syncState = 'synced',
   syncError = ''
 }) => {
-  const { products, settings, contractRates, canExport } = useInventory();
+  const { isAdmin, products, settings, contractRates, canView, canCreate, canEdit, canExport } = useInventory();
   const effectiveAllowExport = allowExport !== undefined
     ? Boolean(allowExport)
     : (canExport ? canExport('movements') : true);
+  const allowSendEmail = Boolean(
+    effectiveAllowExport
+    && (isAdmin || canView?.('email') || canCreate?.('email') || canEdit?.('email'))
+  );
   const [observations, setObservations] = useState('');
   const [includeServices, setIncludeServices] = useState(true);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
@@ -931,14 +935,16 @@ const MovementDetailModal = ({
                   <FileOutput size={16} /> {isGeneratingPdf ? 'Generando PDF...' : 'Descargar PDF'}
                 </button>
 
-                <button
-                  type="button"
-                  className="btn btn-outline"
-                  onClick={() => setEmailModalOpen(true)}
-                  title={`Enviar ${noteData.noteShortLabel} por correo electrónico (SMTP)`}
-                >
-                  <Mail size={16} /> Enviar Correo
-                </button>
+                {allowSendEmail && (
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => setEmailModalOpen(true)}
+                    title={`Enviar ${noteData.noteShortLabel} por correo electrónico (SMTP)`}
+                  >
+                    <Mail size={16} /> Enviar Correo
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -964,7 +970,7 @@ const MovementDetailModal = ({
       </div>
 
       <SendDocumentEmailModal
-        isOpen={emailModalOpen}
+        isOpen={allowSendEmail && emailModalOpen}
         onClose={() => setEmailModalOpen(false)}
         title={`Enviar ${noteData.noteShortLabel} por Correo`}
         entityType="movement"

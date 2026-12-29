@@ -170,8 +170,8 @@ const ProductList = () => {
               </button>
             </>
           )}
-          {(allowCreate || allowEdit) && (
-            <button className="btn btn-outline" onClick={() => setIsImportModalOpen(true)} title="Actualizar precios o crear productos desde Excel">
+          {allowEdit && (
+            <button type="button" className="btn btn-outline" onClick={() => setIsImportModalOpen(true)} title="Actualizar precios o crear productos desde Excel">
               <FileSpreadsheet size={18} style={{ color: 'var(--color-success)' }} /> Importar Excel
             </button>
           )}

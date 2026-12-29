@@ -43,6 +43,7 @@ import {
   fetchEmailAttachmentBytes,
   triggerBrowserDownload
 } from '../../utils/attachmentPreviewUtils';
+import { sanitizeEmailHtmlWithDomPurify } from '../../utils/emailHtmlUtils';
 import { parseEmailToMovementDraft } from '../../utils/emailToMovementParser';
 import EmailConfigModal from './EmailConfigModal';
 import EmailSettingsPanel from './EmailSettingsPanel';
@@ -98,6 +99,7 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
   const allowCompose = canCreate('email');
   const allowFlags = canEdit('email');
   const allowDelete = canDelete('email');
+  const allowManageConfig = Boolean(isAdmin || allowCompose || allowFlags);
   const allowCreateMovement = canCreate('movements') && typeof onPrefillMovement === 'function';
 
   const [activeTab, setActiveTab] = useState('inbox'); // 'inbox' | 'history' | 'settings'
@@ -796,10 +798,11 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
         return;
       }
 
-      const affected = new Set(uidsToRun);
+      const appliedUids = Array.isArray(data.uids) ? data.uids : uidsToRun;
+      const affected = new Set(appliedUids);
       const affectedMsgs = messages.filter((m) => affected.has(m.uid));
       if (action === 'delete') {
-        for (const uid of uidsToRun) {
+        for (const uid of appliedUids) {
           purgeBytesCacheForMessage(attachmentBytesCacheRef.current, selectedFolder, uid);
         }
         const unreadDeleted = affectedMsgs.filter((m) => !m.isSeen).length;
@@ -822,7 +825,7 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
         setMessages((prev) => prev.map((m) => (affected.has(m.uid) ? { ...m, isFlagged: flagVal } : m)));
         toast.success(`${data.count} correo(s) actualizados.`);
       }
-      setSelectedBulkUids([]);
+      setSelectedBulkUids((prev) => prev.filter((uid) => !affected.has(uid)));
     } catch {
       toast.error('Error de conexión al ejecutar la acción masiva.');
     } finally {
@@ -1018,12 +1021,12 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
       ? resolveInlineCidImages(selectedDetail.html, selectedDetail.attachments || [])
       : '';
     const safeHtml = htmlWithCid
-      ? DOMPurify.sanitize(htmlWithCid, {
+      ? sanitizeEmailHtmlWithDomPurify(htmlWithCid, {
         USE_PROFILES: { html: true },
-        FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'base', 'meta', 'link'],
+        FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'base', 'meta', 'link'],
         FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover'],
         ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|data:image\/(?:png|jpeg|jpg|gif|webp|bmp);base64,)/i
-      })
+      }, DOMPurify)
       : `<pre style="font-family: Arial, sans-serif; white-space: pre-wrap; margin: 0;">${escapeHtmlText(selectedDetail.text || '(Mensaje vacío)')}</pre>`;
 
     return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline';"><meta name="viewport" content="width=device-width, initial-scale=1.0"><style>html,body{margin:0;padding:0;width:100%;min-height:100%;background:#ffffff;color:#0f172a;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;-webkit-text-size-adjust:100%;-webkit-overflow-scrolling:touch;}.email-doc-wrap{box-sizing:border-box;width:100%;padding:12px 14px 20px 14px;overflow-x:auto;-webkit-overflow-scrolling:touch;word-break:break-word;overflow-wrap:anywhere;}img{max-width:100% !important;height:auto !important;}table{border-collapse:collapse;}pre,code{white-space:pre-wrap;word-break:break-word;max-width:100%;}blockquote{margin:8px 0;padding-left:10px;border-left:3px solid #cbd5e1;color:#475569;}</style></head><body><div class="email-doc-wrap">${safeHtml}</div></body></html>`;
@@ -1083,13 +1086,15 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
               <span>{pushPerm === 'granted' ? 'Escritorio Activo' : (pushPerm === 'denied' ? 'Push Bloqueado' : 'Activar en Escritorio')}</span>
             </button>
           )}
-          <button
-            type="button"
-            className="btn btn-outline"
-            onClick={() => setActiveTab('settings')}
-          >
-            <SettingsIcon size={16} /> Configurar IMAP/SMTP
-          </button>
+          {allowManageConfig && (
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => setActiveTab('settings')}
+            >
+              <SettingsIcon size={16} /> Configurar IMAP/SMTP
+            </button>
+          )}
           {allowCompose && config?.isConfigured && (
             <button
               type="button"
@@ -1170,24 +1175,26 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
         >
           <History size={16} /> Historial de Envíos
         </button>
-        <button
-          type="button"
-          className={`btn ${activeTab === 'settings' ? 'btn-primary' : 'btn-outline'}`}
-          onClick={() => setActiveTab('settings')}
-          style={{ fontSize: '0.84rem', padding: '0.45rem 0.9rem' }}
-        >
-          <SettingsIcon size={16} /> Configuración
-        </button>
+        {allowManageConfig && (
+          <button
+            type="button"
+            className={`btn ${activeTab === 'settings' ? 'btn-primary' : 'btn-outline'}`}
+            onClick={() => setActiveTab('settings')}
+            style={{ fontSize: '0.84rem', padding: '0.45rem 0.9rem' }}
+          >
+            <SettingsIcon size={16} /> Configuración
+          </button>
+        )}
       </div>
 
-      {activeTab === 'settings' ? (
+      {activeTab === 'settings' && allowManageConfig ? (
         <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
           <EmailSettingsPanel
             embedded
             onSaved={(newCfg) => {
               attachmentBytesCacheRef.current.clear();
               setPreviewAttachmentIdx(null);
-              setConfig((prev) => ({ ...(prev || {}), ...newCfg }));
+              setConfig((prev) => ({ ...(prev || {}), ...(newCfg || {}) }));
               refreshModule?.('security-users');
               loadConfig().then((fresh) => {
                 closeSelectedMessage();
@@ -1215,13 +1222,19 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
             <p style={{ color: 'var(--color-text-light)', fontSize: '0.88rem', marginBottom: '1.25rem' }}>
               Conecta cPanel, Gmail, Outlook o tu servidor corporativo. Tus credenciales se almacenan cifradas con AES-256-GCM y podrás enviar reportes Excel, PDF, Word y CSV de cortes y movimientos directamente desde el sistema.
             </p>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => setShowConfigModal(true)}
-            >
-              <SettingsIcon size={17} /> Configurar mi correo IMAP / SMTP
-            </button>
+            {allowManageConfig ? (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setShowConfigModal(true)}
+              >
+                <SettingsIcon size={17} /> Configurar mi correo IMAP / SMTP
+              </button>
+            ) : (
+              <p style={{ color: 'var(--color-text-muted)', fontSize: '0.82rem', margin: 0 }}>
+                Tu rol tiene acceso de solo lectura. Solicita permiso de creación o edición en Correo para vincular tu cuenta IMAP/SMTP.
+              </p>
+            )}
           </div>
         ) : (
           <div className={`card card-flush email-card${hasOpenEmail ? ' has-open-email' : ''}`} style={{ padding: 0, overflow: 'hidden' }}>
@@ -1499,14 +1512,16 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
                         >
                           <RefreshCw size={14} /> Reintentar
                         </button>
-                        <button
-                          type="button"
-                          className="btn btn-outline"
-                          onClick={() => setActiveTab('settings')}
-                          style={{ fontSize: '0.78rem', padding: '0.36rem 0.78rem' }}
-                        >
-                          <SettingsIcon size={14} /> Configurar IMAP
-                        </button>
+                        {allowManageConfig && (
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            onClick={() => setActiveTab('settings')}
+                            style={{ fontSize: '0.78rem', padding: '0.36rem 0.78rem' }}
+                          >
+                            <SettingsIcon size={14} /> Configurar IMAP
+                          </button>
+                        )}
                       </div>
                     </div>
                   ) : filteredMessages.length === 0 ? (
@@ -2116,16 +2131,17 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
       )}
 
       <EmailConfigModal
-        isOpen={showConfigModal}
+        isOpen={allowManageConfig && showConfigModal}
         onClose={() => setShowConfigModal(false)}
         onSaved={(newCfg) => {
-          setConfig(newCfg);
+          const merged = { ...(configRef.current || {}), ...(newCfg || {}) };
+          setConfig((prev) => ({ ...(prev || {}), ...(newCfg || {}) }));
           refreshModule?.('security-users');
           detailReqSeqRef.current += 1;
           setSelectedUid(null);
           setSelectedDetailFolder(null);
           setSelectedDetail(null);
-          if (newCfg?.isConfigured) {
+          if (merged?.isConfigured) {
             loadMailboxes();
             loadMessages('INBOX');
           } else {

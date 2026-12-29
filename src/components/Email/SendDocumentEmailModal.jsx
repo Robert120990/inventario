@@ -19,7 +19,8 @@ import {
   wrapEmailHtmlDocument,
   validateClientFile,
   estimateInlineDataImagesBytes,
-  copyRichTableToClipboard
+  copyRichTableToClipboard,
+  escapeHtml
 } from '../../utils/emailHtmlUtils';
 import {
   resolveDocumentEmailDefaults,
@@ -63,7 +64,27 @@ const SendDocumentEmailModal = ({
   documentTableHtml = '',
   templateVariables = {}
 }) => {
-  const { currentUser = null, users = [], fetchNotifications } = useInventory();
+  const {
+    currentUser = null,
+    isAdmin = false,
+    users = [],
+    fetchNotifications,
+    canView,
+    canCreate,
+    canEdit,
+    onDemandStatus,
+    ensureOnlineForSensitiveAction
+  } = useInventory();
+  const allowManageEmailConfig = Boolean(
+    isAdmin
+    || (typeof canCreate === 'function' && canCreate('email'))
+    || (typeof canEdit === 'function' && canEdit('email'))
+  );
+  const hasDirectEmailAccess = Boolean(
+    isAdmin
+    || (typeof canView === 'function' && canView('email'))
+    || (typeof canCreate === 'function' && canCreate('email'))
+  );
   const [config, setConfig] = useState(null);
   const [loadingConfig, setLoadingConfig] = useState(false);
   const [showConfigModal, setShowConfigModal] = useState(false);
@@ -114,7 +135,9 @@ const SendDocumentEmailModal = ({
     };
   }, [entityType, defaultSubject, defaultBody, defaultTo, attachmentOptions, documentTableHtml, templateVariables]);
 
-  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+  const isOnline = (typeof navigator === 'undefined' ? true : navigator.onLine)
+    && onDemandStatus?.isOnline !== false
+    && onDemandStatus?.isPageAccessible !== false;
   const maxFiles = Math.min(Number(config?.globalSettings?.maxAttachmentsCount || MAX_EMAIL_ATTACHMENTS), MAX_EMAIL_ATTACHMENTS);
   const maxTotalBytes = Math.min(Number(config?.globalSettings?.maxAttachmentMb || 10) * 1024 * 1024, MAX_EMAIL_TOTAL_BYTES);
   const rawContacts = config?.contacts;
@@ -285,8 +308,11 @@ const SendDocumentEmailModal = ({
   const handleSend = async (e) => {
     e?.preventDefault?.();
     if (sending) return;
-    if (!isOnline) {
-      const offlineMsg = 'Necesitas conexión a internet para enviar correos SMTP.';
+    const onlineGuard = typeof ensureOnlineForSensitiveAction === 'function'
+      ? ensureOnlineForSensitiveAction('enviar documento por correo')
+      : { allowed: true };
+    if (!isOnline || !onlineGuard.allowed) {
+      const offlineMsg = onlineGuard.message || 'Necesitas conexión activa con el servidor para enviar correos SMTP.';
       toast.error(offlineMsg);
       notifyEmailSendFailed({
         to: mergeRecipientEmail(to, pendingTo) || to,
@@ -300,8 +326,12 @@ const SendDocumentEmailModal = ({
       return;
     }
     if (!config?.isConfigured) {
-      toast.error('Configura primero tu cuenta de correo IMAP/SMTP.');
-      setShowConfigModal(true);
+      if (allowManageEmailConfig) {
+        toast.error('Configura primero tu cuenta de correo IMAP/SMTP.');
+        setShowConfigModal(true);
+      } else {
+        toast.error('Tu rol no tiene permiso para configurar correo IMAP/SMTP; solicita acceso al módulo Correo.');
+      }
       return;
     }
 
@@ -335,6 +365,10 @@ const SendDocumentEmailModal = ({
     }
 
     const chosenOptions = (attachmentOptions || []).filter((opt) => selectedIds[opt.id]);
+    if (!hasDirectEmailAccess && chosenOptions.length + extraFiles.length === 0) {
+      toast.error('Debes adjuntar al menos un documento del módulo para enviar este correo.');
+      return;
+    }
     if (chosenOptions.length + extraFiles.length > maxFiles) {
       toast.error(`Máximo ${maxFiles} archivos adjuntos por correo.`);
       return;
@@ -380,7 +414,7 @@ const SendDocumentEmailModal = ({
       });
       const data = await safeReadJson(res, 'No se pudo enviar el correo.');
       if (!res.ok || !data.success) {
-        if (data.code === 'EMAIL_NOT_CONFIGURED') {
+        if (data.code === 'EMAIL_NOT_CONFIGURED' && allowManageEmailConfig) {
           setShowConfigModal(true);
         }
         const errMsg = data.error || 'No se pudo enviar el correo.';
@@ -507,15 +541,17 @@ const SendDocumentEmailModal = ({
                   {sending ? <RefreshCw size={15} className="spin" /> : <Send size={15} />}
                   <span className="email-action-label-sm">{sending ? 'Enviando...' : 'Enviar'}</span>
                 </button>
-                <button
-                  type="button"
-                  className="email-compose-header-btn"
-                  onClick={() => setShowConfigModal(true)}
-                  title="Configurar correo IMAP/SMTP"
-                  aria-label="Configurar correo IMAP/SMTP"
-                >
-                  <SettingsIcon size={16} />
-                </button>
+                {allowManageEmailConfig && (
+                  <button
+                    type="button"
+                    className="email-compose-header-btn"
+                    onClick={() => setShowConfigModal(true)}
+                    title="Configurar correo IMAP/SMTP"
+                    aria-label="Configurar correo IMAP/SMTP"
+                  >
+                    <SettingsIcon size={16} />
+                  </button>
+                )}
                 <button
                   type="button"
                   className="email-compose-header-btn"
@@ -562,18 +598,22 @@ const SendDocumentEmailModal = ({
                           <div style={{ fontSize: '0.81rem' }}>
                             <strong>Aún no has configurado tu correo IMAP/SMTP.</strong>
                             <div style={{ color: 'var(--color-text-light)', fontSize: '0.74rem' }}>
-                              Configúralo una vez para enviar cortes y movimientos en un clic.
+                              {allowManageEmailConfig
+                                ? 'Configúralo una vez para enviar cortes y movimientos en un clic.'
+                                : 'Tu rol no tiene permiso para configurar correo IMAP/SMTP; solicita acceso al módulo Correo.'}
                             </div>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          onClick={() => setShowConfigModal(true)}
-                          style={{ fontSize: '0.78rem', padding: '0.4rem 0.8rem' }}
-                        >
-                          <SettingsIcon size={14} /> Configurar Correo
-                        </button>
+                        {allowManageEmailConfig && (
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={() => setShowConfigModal(true)}
+                            style={{ fontSize: '0.78rem', padding: '0.4rem 0.8rem' }}
+                          >
+                            <SettingsIcon size={14} /> Configurar Correo
+                          </button>
+                        )}
                       </div>
                     ) : null}
                   </div>
@@ -850,15 +890,21 @@ const SendDocumentEmailModal = ({
       )}
 
       <EmailConfigModal
-        isOpen={showConfigModal}
+        isOpen={allowManageEmailConfig && showConfigModal}
         onClose={() => setShowConfigModal(false)}
         onSaved={(newCfg) => {
-          setConfig(newCfg);
-          if (newCfg?.isConfigured) {
-            if (!to && (defaultTo || newCfg.default_to)) setTo(defaultTo || newCfg.default_to);
-            if (!cc && newCfg.default_cc) setCc(newCfg.default_cc);
-            if (newCfg.signature && !htmlToPlainText(bodyHtml).includes(newCfg.signature)) {
-              const appended = `${bodyHtml}<p style="margin: 12px 0 0 0; color: #475569;">--<br>${newCfg.signature.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r\n?|\n/g, '<br>')}</p>`;
+          const mergedCfg = { ...(config || {}), ...(newCfg || {}) };
+          setConfig((prev) => ({ ...(prev || {}), ...(newCfg || {}) }));
+          if (mergedCfg?.isConfigured) {
+            if (!to && (defaultTo || mergedCfg.default_to)) setTo(defaultTo || mergedCfg.default_to);
+            if (!cc && mergedCfg.default_cc) setCc(mergedCfg.default_cc);
+            const sigHtml = mergedCfg.signature_html
+              || (mergedCfg.signature
+                ? `<p style="margin: 12px 0 0 0; color: #475569;">--<br>${escapeHtml(mergedCfg.signature).replace(/\r\n?|\n/g, '<br>')}</p>`
+                : '');
+            const sigPlain = htmlToPlainText(sigHtml).trim();
+            if (sigHtml && sigPlain && !htmlToPlainText(bodyHtml).includes(sigPlain)) {
+              const appended = `${bodyHtml}<div style="margin-top: 12px;">${sigHtml}</div>`;
               setInitialHtml(appended);
               setBodyHtml(appended);
               setEditorResetKey((k) => k + 1);

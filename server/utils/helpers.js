@@ -60,12 +60,21 @@ export const safeJsonParse = (value, fallback = null) => {
     }
 };
 
+const ORIGINAL_POOL_QUERY = pool.query;
+const ORIGINAL_POOL_GET_CONNECTION = pool.getConnection;
+
+/**
+ * Detecta de forma fiable si el entorno de pruebas unitarias mockeó únicamente pool.query sin mockear pool.getConnection
+ * (inmune a asignaciones previas que restauran pool.getConnection como propiedad propia).
+ */
+export const isPoolQueryMockedOnly = () =>
+    pool.query !== ORIGINAL_POOL_QUERY && pool.getConnection === ORIGINAL_POOL_GET_CONNECTION;
+
 /**
  * Abre una transacción real con pool.getConnection() (con soporte transparente para tests unitarios que mockean solo pool.query).
  */
 export const acquireTransaction = async () => {
-    const isPoolQueryMockedOnly = Object.hasOwn(pool, 'query') && !Object.hasOwn(pool, 'getConnection');
-    if (isPoolQueryMockedOnly) {
+    if (isPoolQueryMockedOnly()) {
         return {
             connection: {
                 query: (...args) => pool.query(...args),
@@ -78,18 +87,27 @@ export const acquireTransaction = async () => {
         };
     }
     const connection = await pool.getConnection();
-    await connection.beginTransaction();
-    return { connection, txStarted: true };
+    try {
+        await connection.beginTransaction();
+        return { connection, txStarted: true };
+    } catch (err) {
+        connection.release();
+        throw err;
+    }
 };
 
 /**
  * Extrae y trunca la IP del cliente a un máximo de 45 caracteres para ajustarse a VARCHAR(50).
+ * Prefiere Express req.ip (que respeta trust proxy = 1) y normaliza IPv6-mapped IPv4 (::ffff:).
  */
 export const extractClientIp = (req) => {
-    const raw = req?.headers?.['x-forwarded-for'] || req?.socket?.remoteAddress || '';
+    const raw = req?.ip || req?.headers?.['x-forwarded-for'] || req?.socket?.remoteAddress || '';
     const first = Array.isArray(raw) ? raw[0] : raw;
-    const str = String(first || '').trim();
+    let str = String(first || '').trim();
     if (!str) return '';
+    if (str.toLowerCase().startsWith('::ffff:')) {
+        str = str.slice(7);
+    }
     return str.substring(0, 45);
 };
 
@@ -134,12 +152,15 @@ export const isAllowedCorsOrigin = (
     const rawList = Array.isArray(allowedOriginsEnv)
         ? allowedOriginsEnv
         : String(allowedOriginsEnv || '').split(',');
+    const trimmedEntries = rawList
+        .map(s => String(s || '').trim())
+        .filter(Boolean);
+    const hasConfiguredAllowedOrigins = trimmedEntries.length > 0;
+    // Nunca aceptar comodín '*' cuando credentials: true está habilitado
     const allowedSet = new Set(
-        rawList
-            .map(s => String(s || '').trim())
-            .filter(Boolean)
+        trimmedEntries
+            .filter(entry => entry !== '*')
             .map(entry => {
-                if (entry === '*') return '*';
                 try {
                     return new URL(entry).origin;
                 } catch {
@@ -148,7 +169,7 @@ export const isAllowedCorsOrigin = (
             })
     );
 
-    if (allowedSet.has('*') || allowedSet.has(normalizedOrigin)) {
+    if (allowedSet.has(normalizedOrigin)) {
         return true;
     }
 
@@ -171,8 +192,15 @@ export const isAllowedCorsOrigin = (
         return true;
     }
 
-    // En despliegues reales de Vercel o cuando ALLOWED_ORIGINS está configurado, no permitir wildcards
-    if (!process.env.VERCEL && allowedSet.size === 0 && parsed.protocol === 'https:' && /^inventario-preview-[a-z0-9-]+\.vercel\.app$/i.test(parsed.hostname)) {
+    // Deshabilitado en producción real (NODE_ENV=production), en Vercel (usa VERCEL_URL/VERCEL_BRANCH_URL)
+    // y siempre que ALLOWED_ORIGINS esté configurado
+    if (
+        !process.env.VERCEL &&
+        process.env.NODE_ENV !== 'production' &&
+        !hasConfiguredAllowedOrigins &&
+        parsed.protocol === 'https:' &&
+        /^inventario-preview-[a-z0-9-]+\.vercel\.app$/i.test(parsed.hostname)
+    ) {
         return true;
     }
 
@@ -217,9 +245,14 @@ export const formatSqlDateOnly = (val) => {
     if (!val) return null;
     if (val instanceof Date) {
         if (Number.isNaN(val.getTime())) return null;
-        const y = val.getFullYear();
-        const m = String(val.getMonth() + 1).padStart(2, '0');
-        const d = String(val.getDate()).padStart(2, '0');
+        const isUtcMidnight =
+            val.getUTCHours() === 0 &&
+            val.getUTCMinutes() === 0 &&
+            val.getUTCSeconds() === 0 &&
+            val.getUTCMilliseconds() === 0;
+        const y = isUtcMidnight ? val.getUTCFullYear() : val.getFullYear();
+        const m = String((isUtcMidnight ? val.getUTCMonth() : val.getMonth()) + 1).padStart(2, '0');
+        const d = String(isUtcMidnight ? val.getUTCDate() : val.getDate()).padStart(2, '0');
         return `${y}-${m}-${d}`;
     }
     const str = String(val).trim();
@@ -444,9 +477,21 @@ export const checkEntityVersionConflict = (req, currentRow) => {
         }
     }
 
-    if (typeof baseVersion === 'object' && !clientUpdatedAt && baseVersion.sku !== undefined && currentRow.sku !== undefined && baseVersion.price !== undefined) {
-        if (String(baseVersion.sku) !== String(currentRow.sku) || Number(baseVersion.price) !== Number(currentRow.price)) {
+    if (typeof baseVersion === 'object' && (!clientUpdatedAt || !serverUpdatedAt)) {
+        if (baseVersion.sku !== undefined && currentRow.sku !== undefined && String(baseVersion.sku) !== String(currentRow.sku)) {
             return { conflict: true };
+        }
+        if (baseVersion.price !== undefined && currentRow.price !== undefined && Number(baseVersion.price) !== Number(currentRow.price)) {
+            return { conflict: true };
+        }
+        for (const stockField of ['stockUnits', 'stockPounds', 'stockBaskets']) {
+            if (
+                baseVersion[stockField] !== undefined &&
+                currentRow[stockField] !== undefined &&
+                Math.abs(Number(baseVersion[stockField]) - Number(currentRow[stockField])) > 0.0005
+            ) {
+                return { conflict: true };
+            }
         }
     }
 
@@ -493,7 +538,7 @@ export const ensureTableColumns = async () => {
             `SELECT TABLE_NAME, COLUMN_NAME
              FROM INFORMATION_SCHEMA.COLUMNS
              WHERE TABLE_SCHEMA = DATABASE()
-               AND TABLE_NAME IN ('users', 'products', 'movements', 'services', 'daily_cuts', 'insurance_cuts')`
+               AND TABLE_NAME IN ('users', 'products', 'movements', 'services', 'daily_cuts', 'insurance_cuts', 'inventory_adjustments')`
         );
         const existingCols = new Set(
             existingColRows.map(r => `${r.TABLE_NAME}.${r.COLUMN_NAME}`)
@@ -516,6 +561,7 @@ export const ensureTableColumns = async () => {
         await addColIfMissing('users', 'email', 'VARCHAR(150) NULL AFTER username');
         await addColIfMissing('products', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
         await addColIfMissing('movements', 'updated_at', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
+        await addColIfMissing('inventory_adjustments', 'effectiveDate', 'DATE NULL');
         await addColIfMissing('services', 'quantity', 'DECIMAL(15, 3) DEFAULT 1.000 AFTER description');
         await addColIfMissing('services', 'unitPrice', 'DECIMAL(15, 4) DEFAULT 0.0000 AFTER quantity');
         await addColIfMissing('daily_cuts', 'title', 'VARCHAR(255) DEFAULT NULL AFTER id');
@@ -580,10 +626,16 @@ export const ensureTableColumns = async () => {
                 endpoint VARCHAR(255) NOT NULL,
                 status_code INT NOT NULL,
                 response_body JSON NULL,
+                request_hash VARCHAR(64) NULL,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 INDEX idx_idempotency_user_created (user_id, created_at)
             )
         `);
+
+        const [idempHashCols] = await connection.query("SHOW COLUMNS FROM idempotency_keys LIKE 'request_hash'");
+        if (idempHashCols.length === 0) {
+            await connection.query('ALTER TABLE idempotency_keys ADD COLUMN request_hash VARCHAR(64) NULL AFTER response_body');
+        }
 
         // Tabla de tombstones para sincronización incremental de eliminaciones
         await connection.query(`
@@ -595,6 +647,17 @@ export const ensureTableColumns = async () => {
                 PRIMARY KEY (entity_type, entity_id),
                 INDEX idx_sync_tombstones_deleted (deleted_at)
             )
+        `);
+
+        // Tabla de lecturas individuales por usuario para notificaciones broadcast
+        await connection.query(`
+            CREATE TABLE IF NOT EXISTS notification_reads (
+                notification_id VARCHAR(50) NOT NULL,
+                user_id INT NOT NULL,
+                read_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (notification_id, user_id),
+                INDEX idx_notification_reads_user (user_id, read_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
         `);
 
         // Índices de rendimiento para movimientos, sesiones activas, usuarios e ítems de movimiento

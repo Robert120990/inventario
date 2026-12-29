@@ -1,4 +1,4 @@
-import { formatDate, formatCurrency, formatPrice } from './formatUtils.js';
+import { formatDate, formatCurrency, formatPrice, round2 } from './formatUtils.js';
 import { CONTRACT_INFO } from './contractRates.js';
 
 /**
@@ -35,9 +35,22 @@ export const buildSummary2WordHtml = ({
   reportIva = 0,
   reportGrandTotal = 0
 } = {}) => {
-  const ratePounds = Number(CONTRACT_INFO.defaultStorageRatePounds ?? 0.001);
-  const rateBaskets = Number(CONTRACT_INFO.defaultStorageRateBaskets ?? 0.038);
-  const ivaPercent = Math.round(Number(CONTRACT_INFO.ivaRate ?? 0.13) * 100);
+  const rawRatePounds = congeladosRows[0]?.precio;
+  const ratePounds = (rawRatePounds !== null && rawRatePounds !== undefined && rawRatePounds !== '' && Number.isFinite(Number(rawRatePounds)))
+    ? Number(rawRatePounds)
+    : Number(CONTRACT_INFO.defaultStorageRatePounds ?? 0.001);
+  const rawRateBaskets = preparadosRows[0]?.precio;
+  const rateBaskets = (rawRateBaskets !== null && rawRateBaskets !== undefined && rawRateBaskets !== '' && Number.isFinite(Number(rawRateBaskets)))
+    ? Number(rawRateBaskets)
+    : Number(CONTRACT_INFO.defaultStorageRateBaskets ?? 0.038);
+  const ivaRate = Number(CONTRACT_INFO.ivaRate ?? 0.13);
+  const ivaPercent = Math.round(ivaRate * 100);
+  const congMonto = round2(congTotals?.totalMonto ?? 0);
+  const prepMonto = round2(prepTotals?.totalMonto ?? 0);
+  const servMonto = round2(totalServicios ?? 0);
+  const safeSubtotal = round2(reportSubtotal ?? ((showCongelados ? congMonto : 0) + (showPreparados ? prepMonto : 0) + servMonto));
+  const safeIva = round2(reportIva ?? (safeSubtotal * ivaRate));
+  const safeGrandTotal = round2(reportGrandTotal ?? (safeSubtotal + safeIva));
 
   const title = activeCut
     ? activeCut.title
@@ -147,11 +160,14 @@ export const buildSummary2WordHtml = ({
 
     servicesData.forEach(s => {
       const descText = String(s.description || '') + (s.ref ? ` (${s.ref})` : '');
+      const hasQty = s.quantity !== undefined && s.quantity !== null && s.quantity !== '';
+      const qtyVal = hasQty ? Number(s.quantity) : 1;
+      const hasUnitPrice = s.unitPrice !== undefined && s.unitPrice !== null && s.unitPrice !== '';
       html += `<tr>
           <td>${escapeHtml(formatDate(s.date))}</td>
           <td>${escapeHtml(descText)}</td>
-          <td>${s.quantity ? Number(s.quantity).toLocaleString('en-US', { maximumFractionDigits: 2 }) : '1'}</td>
-          <td>${s.unitPrice ? `$${formatPrice(s.unitPrice)}` : `$${formatCurrency(s.value)}`}</td>
+          <td>${Number(qtyVal).toLocaleString('en-US', { maximumFractionDigits: 2 })}</td>
+          <td>${hasUnitPrice ? `$${formatPrice(s.unitPrice)}` : `$${formatCurrency(s.value)}`}</td>
           <td>$${formatCurrency(s.value)}</td>
         </tr>`;
     });
@@ -160,17 +176,17 @@ export const buildSummary2WordHtml = ({
         <td colspan="2">TOTALES</td>
         <td>${Number(totalServiciosQty || 0).toLocaleString('en-US')}</td>
         <td></td>
-        <td>$${formatCurrency(totalServicios)}</td>
+        <td>$${formatCurrency(servMonto)}</td>
       </tr></tbody></table>`;
   }
 
   html += `<div class="grand-totals">
-      ${showCongelados ? `<p>Almacenamiento Congelados: $${formatCurrency(congTotals.totalMonto)}</p>` : ''}
-      ${showPreparados ? `<p>Almacenamiento Preparados: $${formatCurrency(prepTotals.totalMonto)}</p>` : ''}
-      <p>Servicios Extra-ordinarios: $${formatCurrency(totalServicios)}</p>
-      <p>Sub Total: $${formatCurrency(reportSubtotal)}</p>
-      <p>IVA (${ivaPercent}%): $${formatCurrency(reportIva)}</p>
-      <p class="main-total">TOTAL GENERAL: $${formatCurrency(reportGrandTotal)}</p>
+      ${showCongelados ? `<p>Almacenamiento Congelados: $${formatCurrency(congMonto)}</p>` : ''}
+      ${showPreparados ? `<p>Almacenamiento Preparados: $${formatCurrency(prepMonto)}</p>` : ''}
+      <p>Servicios Extra-ordinarios: $${formatCurrency(servMonto)}</p>
+      <p>Sub Total: $${formatCurrency(safeSubtotal)}</p>
+      <p>IVA (${ivaPercent}%): $${formatCurrency(safeIva)}</p>
+      <p class="main-total">TOTAL GENERAL: $${formatCurrency(safeGrandTotal)}</p>
     </div>
     </body></html>`;
 
@@ -242,9 +258,22 @@ export const exportSummary2PDF = async ({
   ]);
   const doc = new jsPDF('p', 'mm', 'letter');
 
-  const ratePounds = Number(CONTRACT_INFO.defaultStorageRatePounds ?? 0.001);
-  const rateBaskets = Number(CONTRACT_INFO.defaultStorageRateBaskets ?? 0.038);
-  const ivaPercent = Math.round(Number(CONTRACT_INFO.ivaRate ?? 0.13) * 100);
+  const rawRatePounds = congeladosRows[0]?.precio;
+  const ratePounds = (rawRatePounds !== null && rawRatePounds !== undefined && rawRatePounds !== '' && Number.isFinite(Number(rawRatePounds)))
+    ? Number(rawRatePounds)
+    : Number(CONTRACT_INFO.defaultStorageRatePounds ?? 0.001);
+  const rawRateBaskets = preparadosRows[0]?.precio;
+  const rateBaskets = (rawRateBaskets !== null && rawRateBaskets !== undefined && rawRateBaskets !== '' && Number.isFinite(Number(rawRateBaskets)))
+    ? Number(rawRateBaskets)
+    : Number(CONTRACT_INFO.defaultStorageRateBaskets ?? 0.038);
+  const ivaRate = Number(CONTRACT_INFO.ivaRate ?? 0.13);
+  const ivaPercent = Math.round(ivaRate * 100);
+  const congMonto = round2(congTotals?.totalMonto ?? 0);
+  const prepMonto = round2(prepTotals?.totalMonto ?? 0);
+  const servMonto = round2(totalServicios ?? 0);
+  const safeSubtotal = round2(reportSubtotal ?? ((showCongelados ? congMonto : 0) + (showPreparados ? prepMonto : 0) + servMonto));
+  const safeIva = round2(reportIva ?? (safeSubtotal * ivaRate));
+  const safeGrandTotal = round2(reportGrandTotal ?? (safeSubtotal + safeIva));
 
   doc.setFontSize(11);
   doc.setFont(undefined, 'bold');
@@ -353,15 +382,20 @@ export const exportSummary2PDF = async ({
     doc.setFont(undefined, 'bold');
     doc.text('3. SERVICIOS EXTRA-ORDINARIOS (MANIOBRAS, HORAS EXTRAS, TEMPERATURA)', 14, currentY);
 
-    const servRows = servicesData.map(s => [
-      formatDate(s.date),
-      s.description + (s.ref ? ` (${s.ref})` : ''),
-      s.quantity ? Number(s.quantity).toLocaleString('en-US', { maximumFractionDigits: 2 }) : '1',
-      s.unitPrice ? `$${formatPrice(s.unitPrice)}` : `$${formatCurrency(s.value)}`,
-      `$${formatCurrency(s.value)}`
-    ]);
+    const servRows = servicesData.map(s => {
+      const hasQty = s.quantity !== undefined && s.quantity !== null && s.quantity !== '';
+      const qtyVal = hasQty ? Number(s.quantity) : 1;
+      const hasUnitPrice = s.unitPrice !== undefined && s.unitPrice !== null && s.unitPrice !== '';
+      return [
+        formatDate(s.date),
+        s.description + (s.ref ? ` (${s.ref})` : ''),
+        Number(qtyVal).toLocaleString('en-US', { maximumFractionDigits: 2 }),
+        hasUnitPrice ? `$${formatPrice(s.unitPrice)}` : `$${formatCurrency(s.value)}`,
+        `$${formatCurrency(s.value)}`
+      ];
+    });
 
-    servRows.push(['TOTALES', '', totalServiciosQty.toLocaleString('en-US'), '', `$${formatCurrency(totalServicios)}`]);
+    servRows.push(['TOTALES', '', totalServiciosQty.toLocaleString('en-US'), '', `$${formatCurrency(servMonto)}`]);
 
     autoTable(doc, {
       head: [['FECHA', 'DESCRIPCION', 'TOTAL (CANT/LBS)', 'PRECIO', 'VALOR']],
@@ -379,21 +413,21 @@ export const exportSummary2PDF = async ({
   doc.setFontSize(8.5);
   doc.setFont(undefined, 'normal');
   if (showCongelados) {
-    doc.text(`Almacenamiento Congelados: $${formatCurrency(congTotals.totalMonto)}`, 130, currentY);
+    doc.text(`Almacenamiento Congelados: $${formatCurrency(congMonto)}`, 130, currentY);
     currentY += 4.5;
   }
   if (showPreparados) {
-    doc.text(`Almacenamiento Preparados: $${formatCurrency(prepTotals.totalMonto)}`, 130, currentY);
+    doc.text(`Almacenamiento Preparados: $${formatCurrency(prepMonto)}`, 130, currentY);
     currentY += 4.5;
   }
-  doc.text(`Servicios Extra-ordinarios: $${formatCurrency(totalServicios)}`, 130, currentY);
+  doc.text(`Servicios Extra-ordinarios: $${formatCurrency(servMonto)}`, 130, currentY);
   currentY += 4.5;
-  doc.text(`Sub Total: $${formatCurrency(reportSubtotal)}`, 130, currentY);
+  doc.text(`Sub Total: $${formatCurrency(safeSubtotal)}`, 130, currentY);
   currentY += 4.5;
-  doc.text(`IVA (${ivaPercent}%): $${formatCurrency(reportIva)}`, 130, currentY);
+  doc.text(`IVA (${ivaPercent}%): $${formatCurrency(safeIva)}`, 130, currentY);
   currentY += 5.5;
   doc.setFont(undefined, 'bold');
-  doc.text(`TOTAL GENERAL: $${formatCurrency(reportGrandTotal)}`, 130, currentY);
+  doc.text(`TOTAL GENERAL: $${formatCurrency(safeGrandTotal)}`, 130, currentY);
 
   const filename = `Cuadro_cliente_cuarto_frio_${startDate}_al_${endDate}.pdf`;
   if (returnFile) {

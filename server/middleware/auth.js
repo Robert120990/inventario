@@ -44,7 +44,11 @@ export const invalidateAuthCache = (userId = null, sessionId = null) => {
         authCache.clear();
         return;
     }
-    const uidPrefix = userId !== null ? `${userId}:` : null;
+    const normalizedUserId =
+        userId !== null && userId !== undefined && Number.isFinite(Number(userId))
+            ? Number(userId)
+            : userId;
+    const uidPrefix = normalizedUserId !== null && normalizedUserId !== undefined ? `${normalizedUserId}:` : null;
     const sidSuffix = sessionId !== null ? `:${sessionId}` : null;
     for (const key of authCache.keys()) {
         const matchUser = uidPrefix === null || key.startsWith(uidPrefix);

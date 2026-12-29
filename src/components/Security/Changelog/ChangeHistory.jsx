@@ -25,13 +25,22 @@ const TYPE_CONFIG = {
   security: { label: 'Seguridad', color: '#8b5cf6', bg: 'rgba(139, 92, 246, 0.12)', border: 'rgba(139, 92, 246, 0.3)' }
 };
 
+const createChangeRow = (type = 'feature', text = '') => ({
+  _uid:
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `chg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+  type,
+  text
+});
+
 const ChangeHistory = () => {
   const { versions: contextVersions, addVersion, deleteVersion, currentUser, canCreate, canDelete } = useInventory();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedType, setSelectedType] = useState('all'); // 'all' | 'feature' | 'improvement' | 'fix' | 'security'
   const [description, setDescription] = useState('');
-  const [changesList, setChangesList] = useState([{ type: 'feature', text: '' }]);
+  const [changesList, setChangesList] = useState(() => [createChangeRow()]);
   const [saving, setSaving] = useState(false);
   const [syncingGithub, setSyncingGithub] = useState(false);
   const [githubCommits, setGithubCommits] = useState([]);
@@ -276,19 +285,17 @@ const ChangeHistory = () => {
   }, [allReleases, searchTerm, selectedType]);
 
   const handleAddChangeRow = () => {
-    setChangesList(prev => [...prev, { type: 'feature', text: '' }]);
+    setChangesList(prev => [...prev, createChangeRow()]);
   };
 
-  const handleRemoveChangeRow = (index) => {
-    setChangesList(prev => prev.filter((_, i) => i !== index));
+  const handleRemoveChangeRow = (uid) => {
+    setChangesList(prev => prev.filter(row => row._uid !== uid));
   };
 
-  const handleChangeRow = (index, field, value) => {
-    setChangesList(prev => {
-      const copy = [...prev];
-      copy[index] = { ...copy[index], [field]: value };
-      return copy;
-    });
+  const handleChangeRow = (uid, field, value) => {
+    setChangesList(prev =>
+      prev.map(row => (row._uid === uid ? { ...row, [field]: value } : row))
+    );
   };
 
   const handleSubmitVersion = async (e) => {
@@ -297,7 +304,9 @@ const ChangeHistory = () => {
       toast.error('La descripción o título de la versión es obligatoria');
       return;
     }
-    const filteredChanges = changesList.filter(c => c.text && c.text.trim());
+    const filteredChanges = changesList
+      .filter(c => c.text && c.text.trim())
+      .map(({ type, text }) => ({ type, text: text.trim() }));
     setSaving(true);
     try {
       const res = await addVersion(description.trim(), filteredChanges, currentUser?.username || 'Admin');
@@ -305,9 +314,9 @@ const ChangeHistory = () => {
         toast.success('Nueva versión e historial de cambios registrados');
         setIsModalOpen(false);
         setDescription('');
-        setChangesList([{ type: 'feature', text: '' }]);
+        setChangesList([createChangeRow()]);
       } else {
-        toast.error('Error al registrar la versión');
+        toast.error(res.message || 'Error al registrar la versión');
       }
     } catch {
       toast.error('Error al conectar con el servidor');
@@ -532,6 +541,7 @@ const ChangeHistory = () => {
                       className="btn btn-outline"
                       style={{ padding: '0.2rem 0.45rem', color: 'var(--color-danger)', border: 'none' }}
                       title="Eliminar versión manual"
+                      aria-label={`Eliminar versión ${ver.version}`}
                     >
                       <Trash2 size={15} />
                     </button>
@@ -651,12 +661,12 @@ const ChangeHistory = () => {
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', maxHeight: '280px', overflowY: 'auto', marginBottom: '1.5rem' }}>
-                {changesList.map((row, idx) => (
-                  <div key={idx} style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                {changesList.map((row) => (
+                  <div key={row._uid} style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
                     <select
                       className="form-select"
                       value={row.type}
-                      onChange={(e) => handleChangeRow(idx, 'type', e.target.value)}
+                      onChange={(e) => handleChangeRow(row._uid, 'type', e.target.value)}
                       style={{ width: '155px', flexShrink: 0, fontWeight: '600' }}
                     >
                       <option value="feature">🟢 Nueva Función</option>
@@ -668,17 +678,18 @@ const ChangeHistory = () => {
                       type="text"
                       className="form-input"
                       value={row.text}
-                      onChange={(e) => handleChangeRow(idx, 'text', e.target.value)}
+                      onChange={(e) => handleChangeRow(row._uid, 'text', e.target.value)}
                       placeholder="Descripción de la mejora o novedad..."
                       style={{ flex: 1, marginBottom: 0 }}
                     />
                     {changesList.length > 1 && (
                       <button
                         type="button"
-                        onClick={() => handleRemoveChangeRow(idx)}
+                        onClick={() => handleRemoveChangeRow(row._uid)}
                         className="btn btn-outline"
                         style={{ padding: '0.35rem', color: 'var(--color-danger)' }}
                         title="Eliminar fila"
+                        aria-label="Eliminar fila de cambio"
                       >
                         <Trash2 size={16} />
                       </button>

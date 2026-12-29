@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useInventory } from '../context/InventoryContext';
 import {
   Package, ArrowRightLeft, TrendingUp, TrendingDown,
@@ -16,12 +16,21 @@ const Dashboard = ({ onNavigate }) => {
     dailyCuts = [],
     insuranceCuts = [],
     systemLogs = [],
+    recentFailedLogins = [],
     refreshData,
     canView
   } = useInventory();
   const [filterType, setFilterType] = useState('all'); // 'all', 'in', 'out'
   const [searchQuery, setSearchQuery] = useState('');
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const refreshTimerRef = useRef(null);
+
+  useEffect(() => () => {
+    if (refreshTimerRef.current) {
+      clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = null;
+    }
+  }, []);
 
   const allowProducts = canView('products');
   const allowMovements = canView('movements');
@@ -130,7 +139,13 @@ const Dashboard = ({ onNavigate }) => {
     try {
       await refreshData();
     } finally {
-      setTimeout(() => setIsRefreshing(false), 500);
+      if (refreshTimerRef.current) {
+        clearTimeout(refreshTimerRef.current);
+      }
+      refreshTimerRef.current = setTimeout(() => {
+        refreshTimerRef.current = null;
+        setIsRefreshing(false);
+      }, 500);
     }
   };
 
@@ -236,9 +251,14 @@ const Dashboard = ({ onNavigate }) => {
       });
     }
 
-    // 5. Intentos fallidos de inicio de sesión recientes en bitácora
-    if (allowLogs && Array.isArray(systemLogs) && systemLogs.length > 0) {
-      const failedLogins = systemLogs.filter((l) => l.action === 'LOGIN_FAILED');
+    // 5. Intentos fallidos de inicio de sesión recientes en bitácora o bootstrap
+    if (allowLogs) {
+      const failedFromLogs = Array.isArray(systemLogs)
+        ? systemLogs.filter((l) => l.action === 'LOGIN_FAILED')
+        : [];
+      const failedLogins = failedFromLogs.length > 0
+        ? failedFromLogs
+        : (Array.isArray(recentFailedLogins) ? recentFailedLogins : []);
       if (failedLogins.length >= 3) {
         alerts.push({
           id: 'failed-logins',
@@ -253,7 +273,7 @@ const Dashboard = ({ onNavigate }) => {
     }
 
     return alerts;
-  }, [today, allowMovements, allowSummary2, allowInsurance, allowProducts, allowLogs, movements, dailyCuts, insuranceCuts, products.length, activeProductsCount, systemLogs]);
+  }, [today, allowMovements, allowSummary2, allowInsurance, allowProducts, allowLogs, movements, dailyCuts, insuranceCuts, products.length, activeProductsCount, systemLogs, recentFailedLogins]);
 
   return (
     <div style={{ width: '100%', minWidth: 0, maxWidth: '1400px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '2rem' }}>

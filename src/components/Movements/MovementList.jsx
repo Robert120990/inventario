@@ -19,12 +19,14 @@ const MovementDetailModal = React.lazy(() => import('./MovementDetailModal'));
 
 const MovementList = ({ initialDraft = null, onDraftConsumed = null }) => {
   const {
+    isAdmin,
     movements,
     products,
     settings,
     contractRates,
     deleteMovement,
     getEntitySyncState,
+    canView,
     canCreate,
     canEdit,
     canDelete,
@@ -37,8 +39,9 @@ const MovementList = ({ initialDraft = null, onDraftConsumed = null }) => {
     if (initialDraft) {
       setEditingMovement(initialDraft);
       setIsAdding(true);
+      onDraftConsumed?.();
     }
-  }, [initialDraft]);
+  }, [initialDraft, onDraftConsumed]);
   const [viewingMovement, setViewingMovement] = useState(null);
   const [emailModalOpen, setEmailModalOpen] = useState(false);
   const [noteMenu, setNoteMenu] = useState(null); // { mov, top, left }
@@ -49,6 +52,10 @@ const MovementList = ({ initialDraft = null, onDraftConsumed = null }) => {
   const allowEdit = canEdit('movements');
   const allowDelete = canDelete('movements');
   const allowExport = canExport('movements');
+  const allowSendEmail = Boolean(
+    allowExport
+    && (isAdmin || canView?.('email') || canCreate?.('email') || canEdit?.('email'))
+  );
   const showActions = true;
 
   // Filters & Pagination State (Default: 10 most recent movements)
@@ -663,15 +670,17 @@ const MovementList = ({ initialDraft = null, onDraftConsumed = null }) => {
               >
                 <ClipboardCopy size={15} style={{ color: '#10b981' }} /> Copiar
               </button>
-              <button
-                type="button"
-                className="mov-export-btn"
-                onClick={() => setEmailModalOpen(true)}
-                disabled={sortedMovements.length === 0}
-                title="Enviar listado de movimientos por correo electrónico (SMTP)"
-              >
-                <Mail size={15} style={{ color: 'var(--color-primary)' }} /> Correo
-              </button>
+              {allowSendEmail && (
+                <button
+                  type="button"
+                  className="mov-export-btn"
+                  onClick={() => setEmailModalOpen(true)}
+                  disabled={sortedMovements.length === 0}
+                  title="Enviar listado de movimientos por correo electrónico (SMTP)"
+                >
+                  <Mail size={15} style={{ color: 'var(--color-primary)' }} /> Correo
+                </button>
+              )}
             </div>
           )}
 
@@ -1318,7 +1327,7 @@ const MovementList = ({ initialDraft = null, onDraftConsumed = null }) => {
       )}
 
       <SendDocumentEmailModal
-        isOpen={emailModalOpen}
+        isOpen={allowSendEmail && emailModalOpen}
         onClose={() => setEmailModalOpen(false)}
         title="Enviar Listado de Movimientos por Correo"
         entityType="movements_list"

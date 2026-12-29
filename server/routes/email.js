@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import rateLimit from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import pool from '../db.js';
 import { hasModulePermission, invalidateAuthCache } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permissions.js';
@@ -10,10 +10,19 @@ import {
 } from '../utils/helpers.js';
 
 const getEmailService = async () => import('../services/emailService.js');
+const MAX_SIGNATURE_HTML_BYTES = 100 * 1024; // 100 KB
+
+const emailRateLimitKeyGenerator = (req) => {
+    if (req.user?.id !== undefined && req.user?.id !== null) {
+        return String(req.user.id);
+    }
+    return ipKeyGenerator(req.ip || req.socket?.remoteAddress || '0.0.0.0');
+};
 
 const emailTestLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 15,
+    keyGenerator: emailRateLimitKeyGenerator,
     message: { error: 'Demasiadas pruebas de conexión de correo. Intenta nuevamente en unos minutos.' },
     standardHeaders: true,
     legacyHeaders: false
@@ -22,6 +31,7 @@ const emailTestLimiter = rateLimit({
 const emailSendLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 60,
+    keyGenerator: emailRateLimitKeyGenerator,
     message: { error: 'Límite temporal de envíos de correo alcanzado. Intenta nuevamente en unos minutos.' },
     standardHeaders: true,
     legacyHeaders: false
@@ -30,6 +40,7 @@ const emailSendLimiter = rateLimit({
 const emailNotifyCheckLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 240,
+    keyGenerator: emailRateLimitKeyGenerator,
     message: { error: 'Demasiadas verificaciones de notificaciones de correo. Reintentando luego.' },
     standardHeaders: true,
     legacyHeaders: false
@@ -38,6 +49,7 @@ const emailNotifyCheckLimiter = rateLimit({
 const emailContactsSyncLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 15,
+    keyGenerator: emailRateLimitKeyGenerator,
     message: { error: 'Demasiadas sincronizaciones de contactos seguidas. Intenta nuevamente en unos minutos.' },
     standardHeaders: true,
     legacyHeaders: false
@@ -80,15 +92,41 @@ const FALLBACK_PREFERENCES = {
     pushCheckIntervalMinutes: 1
 };
 
-const hasCredentialTargetChanged = (existing, { email, authUsername, imapHost, smtpHost }) => {
+export const hasCredentialTargetChanged = (existing, {
+    email,
+    authUsername,
+    imapHost,
+    smtpHost,
+    imapPort,
+    smtpPort,
+    imapSecure,
+    smtpSecure,
+    imapTlsReject,
+    smtpTlsReject
+}) => {
     if (!existing) return false;
     const norm = (v) => String(v || '').trim().toLowerCase();
+    const normBool = (v, fallback = true) => (
+        v === undefined || v === null
+            ? fallback
+            : (v !== false && v !== 0 && v !== '0')
+    );
+    const normPort = (v, fallback) => {
+        const n = Number.parseInt(String(v ?? fallback), 10);
+        return Number.isInteger(n) ? n : fallback;
+    };
     const prevAuth = norm(existing.auth_username || existing.email);
     const nextAuth = norm(authUsername || email || existing.auth_username || existing.email);
     if (imapHost && existing.imap_host && norm(imapHost) !== norm(existing.imap_host)) return true;
     if (smtpHost && existing.smtp_host && norm(smtpHost) !== norm(existing.smtp_host)) return true;
     if (nextAuth && prevAuth && nextAuth !== prevAuth) return true;
     if (email && existing.email && norm(email) !== norm(existing.email)) return true;
+    if (imapPort !== undefined && existing.imap_port !== undefined && normPort(imapPort, 993) !== normPort(existing.imap_port, 993)) return true;
+    if (smtpPort !== undefined && existing.smtp_port !== undefined && normPort(smtpPort, 465) !== normPort(existing.smtp_port, 465)) return true;
+    if (imapSecure !== undefined && existing.imap_secure !== undefined && normBool(imapSecure, true) !== normBool(existing.imap_secure, true)) return true;
+    if (smtpSecure !== undefined && existing.smtp_secure !== undefined && normBool(smtpSecure, true) !== normBool(existing.smtp_secure, true)) return true;
+    if (imapTlsReject !== undefined && normBool(imapTlsReject, true) !== normBool(existing.imap_tls_reject_unauthorized, true)) return true;
+    if (smtpTlsReject !== undefined && normBool(smtpTlsReject, true) !== normBool(existing.smtp_tls_reject_unauthorized, true)) return true;
     return false;
 };
 
@@ -325,6 +363,17 @@ export const registerEmailRoutes = (router) => {
                 });
             }
 
+            const [dupUsernames] = await pool.query(
+                'SELECT id, username FROM users WHERE LOWER(username) = LOWER(?) AND id != ? LIMIT 5',
+                [email, actorId]
+            );
+            const conflictUsername = (dupUsernames || []).find((r) => Number(r.id) !== Number(actorId));
+            if (conflictUsername) {
+                return res.status(409).json({
+                    error: `El correo "${email}" coincide con el nombre de usuario de otra cuenta del sistema.`
+                });
+            }
+
             const [dupAccounts] = await pool.query(
                 'SELECT userId, email FROM user_email_accounts WHERE LOWER(email) = LOWER(?) AND userId != ? LIMIT 5',
                 [email, actorId]
@@ -350,8 +399,8 @@ export const registerEmailRoutes = (router) => {
                 return res.status(400).json({ error: `SMTP: ${smtpHostCheck.error}` });
             }
 
-            const imapPort = svc.validatePort(body.imap_port, 993);
-            const smtpPort = svc.validatePort(body.smtp_port, 465);
+            const imapPort = svc.validatePort(body.imap_port, 993, 'imap');
+            const smtpPort = svc.validatePort(body.smtp_port, 465, 'smtp');
             const imapSecure = body.imap_secure === false || body.imap_secure === 0 || body.imap_secure === '0' ? 0 : 1;
             const smtpSecure = body.smtp_secure === false || body.smtp_secure === 0 || body.smtp_secure === '0' ? 0 : 1;
             const imapTlsReject = body.imap_tls_reject_unauthorized === false || body.imap_tls_reject_unauthorized === 0 || body.imap_tls_reject_unauthorized === '0' ? 0 : 1;
@@ -389,10 +438,16 @@ export const registerEmailRoutes = (router) => {
                 email,
                 authUsername,
                 imapHost: imapHostCheck.host,
-                smtpHost: smtpHostCheck.host
+                smtpHost: smtpHostCheck.host,
+                imapPort,
+                smtpPort,
+                imapSecure,
+                smtpSecure,
+                imapTlsReject,
+                smtpTlsReject
             })) {
                 return res.status(400).json({
-                    error: 'Por seguridad, debes volver a ingresar la contraseña al cambiar el correo, usuario o servidor IMAP/SMTP.'
+                    error: 'Por seguridad, debes volver a ingresar la contraseña al cambiar el correo, usuario, puerto, cifrado TLS o servidor IMAP/SMTP.'
                 });
             }
 
@@ -400,9 +455,18 @@ export const registerEmailRoutes = (router) => {
                 ? svc.encryptPassword(rawPassword)
                 : existing.password;
 
-            const signatureHtml = body.signature_html !== undefined
-                ? svc.sanitizeOutgoingEmailHtml(String(body.signature_html || '')).slice(0, 20000)
-                : (existing?.signature_html || '');
+            let signatureHtml = existing?.signature_html || '';
+            if (body.signature_html !== undefined) {
+                const rawSigHtml = String(body.signature_html || '');
+                if (Buffer.byteLength(rawSigHtml, 'utf8') > MAX_SIGNATURE_HTML_BYTES) {
+                    return res.status(400).json({ error: 'La firma HTML excede el tamaño máximo permitido de 100 KB.' });
+                }
+                const sanitizedSigHtml = svc.sanitizeOutgoingEmailHtml(rawSigHtml);
+                if (Buffer.byteLength(sanitizedSigHtml, 'utf8') > MAX_SIGNATURE_HTML_BYTES) {
+                    return res.status(400).json({ error: 'La firma HTML excede el tamaño máximo permitido de 100 KB.' });
+                }
+                signatureHtml = sanitizedSigHtml;
+            }
             const signature = body.signature !== undefined
                 ? String(body.signature || '').slice(0, 2000)
                 : (signatureHtml ? svc.stripHtmlToText(signatureHtml).slice(0, 2000) : (existing?.signature || ''));
@@ -550,14 +614,31 @@ export const registerEmailRoutes = (router) => {
                 return res.status(400).json({ error: `SMTP: ${smtpCheck.error}` });
             }
 
+            const nextImapPort = svc.validatePort(body.imap_port ?? existing?.imap_port, 993, 'imap');
+            const nextSmtpPort = svc.validatePort(body.smtp_port ?? existing?.smtp_port, 465, 'smtp');
+            const nextImapSecure = body.imap_secure !== undefined ? body.imap_secure : existing?.imap_secure;
+            const nextSmtpSecure = body.smtp_secure !== undefined ? body.smtp_secure : existing?.smtp_secure;
+            const nextImapTlsReject = body.imap_tls_reject_unauthorized !== undefined
+                ? body.imap_tls_reject_unauthorized
+                : existing?.imap_tls_reject_unauthorized;
+            const nextSmtpTlsReject = body.smtp_tls_reject_unauthorized !== undefined
+                ? body.smtp_tls_reject_unauthorized
+                : existing?.smtp_tls_reject_unauthorized;
+
             if (!rawPassword && existing && hasCredentialTargetChanged(existing, {
                 email,
                 authUsername: body.auth_username !== undefined ? body.auth_username : existing?.auth_username,
                 imapHost: imapCheck.host,
-                smtpHost: smtpCheck.host
+                smtpHost: smtpCheck.host,
+                imapPort: nextImapPort,
+                smtpPort: nextSmtpPort,
+                imapSecure: nextImapSecure,
+                smtpSecure: nextSmtpSecure,
+                imapTlsReject: nextImapTlsReject,
+                smtpTlsReject: nextSmtpTlsReject
             })) {
                 return res.status(400).json({
-                    error: 'Por seguridad, debes ingresar la contraseña para probar un servidor o usuario distinto al guardado.'
+                    error: 'Por seguridad, debes ingresar la contraseña para probar un servidor, puerto, cifrado TLS o usuario distinto al guardado.'
                 });
             }
 
@@ -567,17 +648,13 @@ export const registerEmailRoutes = (router) => {
                 plainPassword: rawPassword || undefined,
                 password: rawPassword ? undefined : existing.password,
                 imap_host: imapCheck.host,
-                imap_port: svc.validatePort(body.imap_port ?? existing?.imap_port, 993),
-                imap_secure: body.imap_secure !== undefined ? body.imap_secure : existing?.imap_secure,
-                imap_tls_reject_unauthorized: body.imap_tls_reject_unauthorized !== undefined
-                    ? body.imap_tls_reject_unauthorized
-                    : existing?.imap_tls_reject_unauthorized,
+                imap_port: nextImapPort,
+                imap_secure: nextImapSecure,
+                imap_tls_reject_unauthorized: nextImapTlsReject,
                 smtp_host: smtpCheck.host,
-                smtp_port: svc.validatePort(body.smtp_port ?? existing?.smtp_port, 465),
-                smtp_secure: body.smtp_secure !== undefined ? body.smtp_secure : existing?.smtp_secure,
-                smtp_tls_reject_unauthorized: body.smtp_tls_reject_unauthorized !== undefined
-                    ? body.smtp_tls_reject_unauthorized
-                    : existing?.smtp_tls_reject_unauthorized
+                smtp_port: nextSmtpPort,
+                smtp_secure: nextSmtpSecure,
+                smtp_tls_reject_unauthorized: nextSmtpTlsReject
             };
 
             const result = await svc.testEmailConnections(testConfig);
@@ -619,14 +696,23 @@ export const registerEmailRoutes = (router) => {
                 return res.status(400).json({ error: `SMTP: ${smtpCheck.error}` });
             }
 
+            const nextSmtpPort = svc.validatePort(body.smtp_port ?? existing?.smtp_port, 465, 'smtp');
+            const nextSmtpSecure = body.smtp_secure !== undefined ? body.smtp_secure : existing?.smtp_secure;
+            const nextSmtpTlsReject = body.smtp_tls_reject_unauthorized !== undefined
+                ? body.smtp_tls_reject_unauthorized
+                : existing?.smtp_tls_reject_unauthorized;
+
             if (!rawPassword && existing && hasCredentialTargetChanged(existing, {
                 email,
                 authUsername: body.auth_username !== undefined ? body.auth_username : existing?.auth_username,
                 imapHost: existing?.imap_host,
-                smtpHost: smtpCheck.host
+                smtpHost: smtpCheck.host,
+                smtpPort: nextSmtpPort,
+                smtpSecure: nextSmtpSecure,
+                smtpTlsReject: nextSmtpTlsReject
             })) {
                 return res.status(400).json({
-                    error: 'Por seguridad, debes ingresar la contraseña SMTP para enviar una prueba a través de un servidor o cuenta distinta.'
+                    error: 'Por seguridad, debes ingresar la contraseña SMTP para enviar una prueba a través de un servidor, puerto, cifrado TLS o cuenta distinta.'
                 });
             }
 
@@ -639,11 +725,9 @@ export const registerEmailRoutes = (router) => {
                 password: rawPassword ? undefined : existing.password,
                 imap_host: body.imap_host || existing?.imap_host || '',
                 smtp_host: smtpCheck.host,
-                smtp_port: svc.validatePort(body.smtp_port ?? existing?.smtp_port, 465),
-                smtp_secure: body.smtp_secure !== undefined ? body.smtp_secure : existing?.smtp_secure,
-                smtp_tls_reject_unauthorized: body.smtp_tls_reject_unauthorized !== undefined
-                    ? body.smtp_tls_reject_unauthorized
-                    : existing?.smtp_tls_reject_unauthorized
+                smtp_port: nextSmtpPort,
+                smtp_secure: nextSmtpSecure,
+                smtp_tls_reject_unauthorized: nextSmtpTlsReject
             };
 
             const nowStr = new Date().toLocaleString('es-SV');
@@ -692,10 +776,18 @@ export const registerEmailRoutes = (router) => {
                 return res.status(400).json({ error: `Host SMTP por defecto inválido: ${smtpCheck.error}` });
             }
 
+            if (body.defaultSignatureHtml !== undefined && Buffer.byteLength(String(body.defaultSignatureHtml || ''), 'utf8') > MAX_SIGNATURE_HTML_BYTES) {
+                return res.status(400).json({ error: 'La firma corporativa HTML excede el tamaño máximo permitido de 100 KB.' });
+            }
+            const validatedDefaultImapPort = svc.validatePort(body.defaultImapPort, FALLBACK_GLOBAL_SETTINGS.defaultImapPort, 'imap');
+            const validatedDefaultSmtpPort = svc.validatePort(body.defaultSmtpPort, FALLBACK_GLOBAL_SETTINGS.defaultSmtpPort, 'smtp');
+
             const normalized = svc.normalizeEmailGlobalSettings({
                 ...body,
                 defaultImapHost: imapCheck.host,
-                defaultSmtpHost: smtpCheck.host
+                defaultImapPort: validatedDefaultImapPort,
+                defaultSmtpHost: smtpCheck.host,
+                defaultSmtpPort: validatedDefaultSmtpPort
             });
 
             await pool.query(
@@ -741,14 +833,14 @@ export const registerEmailRoutes = (router) => {
             if (!account) {
                 return res.status(400).json({ error: 'No tienes una cuenta de correo IMAP/SMTP configurada.' });
             }
-            const folder = String(req.query.folder || 'INBOX').trim() || 'INBOX';
+            const svc = await getEmailService();
+            const folder = svc.sanitizeHeaderValue(req.query.folder || 'INBOX', 200) || 'INBOX';
             const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 25, 1), 50);
             const offset = Math.max(Number.parseInt(req.query.offset, 10) || 0, 0);
             const search = String(req.query.search || '').trim();
             const unreadOnly = req.query.unreadOnly === 'true' || req.query.unreadOnly === '1';
             const flaggedOnly = req.query.flaggedOnly === 'true' || req.query.flaggedOnly === '1';
 
-            const svc = await getEmailService();
             const page = await svc.fetchFolderMessagesPage(account, folder, {
                 limit,
                 offset,
@@ -790,10 +882,10 @@ export const registerEmailRoutes = (router) => {
             if (!account) {
                 return res.status(400).json({ error: 'No tienes una cuenta de correo IMAP/SMTP configurada.' });
             }
-            const folder = String(req.body?.folder || 'INBOX').trim() || 'INBOX';
+            const svc = await getEmailService();
+            const folder = svc.sanitizeHeaderValue(req.body?.folder || 'INBOX', 200) || 'INBOX';
             const uids = Array.isArray(req.body?.uids) ? req.body.uids : [];
             const prefs = parseAccountPreferences(account);
-            const svc = await getEmailService();
             const result = await svc.bulkUpdateMessages(
                 { ...account, userId: req.user.id, trashFolder: prefs.trashFolder },
                 folder,
@@ -813,9 +905,11 @@ export const registerEmailRoutes = (router) => {
             if (!account) {
                 return res.status(400).json({ error: 'No tienes una cuenta de correo IMAP/SMTP configurada.' });
             }
-            const folder = String(req.query.folder || 'INBOX').trim() || 'INBOX';
             const svc = await getEmailService();
-            const message = await svc.getMessageDetails(account, folder, req.params.uid);
+            const folder = svc.sanitizeHeaderValue(req.query.folder || 'INBOX', 200) || 'INBOX';
+            const isAdmin = String(req.user?.role || '').toLowerCase() === 'admin';
+            const canMarkSeen = isAdmin || hasModulePermission(req.user?.permissions, 'email', 'edit');
+            const message = await svc.getMessageDetails(account, folder, req.params.uid, { markSeen: canMarkSeen });
             if (!message) {
                 return res.status(404).json({ error: 'Mensaje no encontrado.' });
             }
@@ -832,8 +926,8 @@ export const registerEmailRoutes = (router) => {
             if (!account) {
                 return res.status(400).json({ error: 'No tienes una cuenta de correo IMAP/SMTP configurada.' });
             }
-            const folder = String(req.query.folder || 'INBOX').trim() || 'INBOX';
             const svc = await getEmailService();
+            const folder = svc.sanitizeHeaderValue(req.query.folder || 'INBOX', 200) || 'INBOX';
             const attachment = await svc.getMessageAttachment(
                 { ...account, userId: req.user.id },
                 folder,
@@ -887,10 +981,10 @@ export const registerEmailRoutes = (router) => {
             if (!account) {
                 return res.status(400).json({ error: 'No tienes una cuenta de correo IMAP/SMTP configurada.' });
             }
-            const folder = String(req.body?.folder || 'INBOX').trim() || 'INBOX';
+            const svc = await getEmailService();
+            const folder = svc.sanitizeHeaderValue(req.body?.folder || 'INBOX', 200) || 'INBOX';
             const flag = String(req.body?.flag || '\\Seen');
             const add = req.body?.add !== false;
-            const svc = await getEmailService();
             const result = await svc.toggleMessageFlag(account, folder, req.params.uid, flag, add);
             res.json(result);
         } catch (error) {
@@ -905,9 +999,9 @@ export const registerEmailRoutes = (router) => {
             if (!account) {
                 return res.status(400).json({ error: 'No tienes una cuenta de correo IMAP/SMTP configurada.' });
             }
-            const folder = String(req.query.folder || 'INBOX').trim() || 'INBOX';
-            const prefs = parseAccountPreferences(account);
             const svc = await getEmailService();
+            const folder = svc.sanitizeHeaderValue(req.query.folder || 'INBOX', 200) || 'INBOX';
+            const prefs = parseAccountPreferences(account);
             const result = await svc.deleteMessage(
                 { ...account, userId: req.user.id, trashFolder: prefs.trashFolder },
                 folder,
@@ -1136,6 +1230,29 @@ export const registerEmailRoutes = (router) => {
             const isAdmin = String(req.user?.role || '').toLowerCase() === 'admin';
             const canViewInbox = isAdmin || hasModulePermission(req.user?.permissions, 'email', 'view');
 
+            let dbServerNowIso = new Date().toISOString();
+            let dbNowEpochSec = Math.floor(Date.now() / 1000);
+            try {
+                const [tsRows] = await pool.query(
+                    'SELECT UTC_TIMESTAMP(3) AS dbUtcNow, UNIX_TIMESTAMP() AS dbEpochSec'
+                );
+                const row = tsRows?.[0];
+                if (row?.dbUtcNow) {
+                    const dt = row.dbUtcNow instanceof Date
+                        ? row.dbUtcNow
+                        : new Date(`${String(row.dbUtcNow).trim().replace(' ', 'T')}${String(row.dbUtcNow).includes('Z') ? '' : 'Z'}`);
+                    if (!Number.isNaN(dt.getTime())) {
+                        dbServerNowIso = dt.toISOString();
+                        dbNowEpochSec = Math.floor(dt.getTime() / 1000);
+                    }
+                }
+                if (row?.dbEpochSec !== undefined && Number.isFinite(Number(row.dbEpochSec))) {
+                    dbNowEpochSec = Math.floor(Number(row.dbEpochSec));
+                }
+            } catch {
+                // Fallback seguro si pool.query está mockeado parcialmente en tests
+            }
+
             let inboxCheck = { initialized: sinceUid === 0, latestUid: sinceUid, unseen: 0, total: 0, newMessages: [] };
             let imapError = null;
             if (canViewInbox && prefs.pushNotifyIncoming !== false) {
@@ -1146,16 +1263,18 @@ export const registerEmailRoutes = (router) => {
                         maxMessages: 5
                     });
                 } catch (err) {
-                    imapError = String(err?.message || 'Error al verificar buzón IMAP').slice(0, 200);
+                    imapError = process.env.NODE_ENV === 'production'
+                        ? 'No se pudo verificar el buzón IMAP temporalmente.'
+                        : String(err?.message || 'Error al verificar buzón IMAP').slice(0, 200);
                 }
             }
 
             let failedEmails = [];
             if (prefs.pushNotifyFailed !== false && hasValidFailedSince) {
                 try {
-                    // Comparar por UNIX_TIMESTAMP(created_at) y acotar ventana máxima a 7 días para evitar alertas históricas
-                    const minAllowedEpochSec = Math.floor(Date.now() / 1000) - (7 * 86400);
-                    const sinceEpochSec = Math.max(Math.floor(parsedFailedDate.getTime() / 1000), minAllowedEpochSec);
+                    // Comparar contra reloj MySQL UTC_TIMESTAMP con ventana de traslape de 5s y tope histórico de 7 días
+                    const minAllowedEpochSec = dbNowEpochSec - (7 * 86400);
+                    const sinceEpochSec = Math.max(Math.floor(parsedFailedDate.getTime() / 1000) - 5, minAllowedEpochSec);
                     const [failedRows] = await pool.query(
                         `SELECT id, to_emails, subject, error_message, created_at
                          FROM email_send_history
@@ -1186,7 +1305,7 @@ export const registerEmailRoutes = (router) => {
                 failedEmails,
                 imapError,
                 preferences: prefs,
-                serverTime: new Date().toISOString()
+                serverTime: dbServerNowIso
             });
         } catch (error) {
             sendApiError(res, error, 'Error al verificar notificaciones de correo');

@@ -21,7 +21,8 @@ import {
   validateClientFile,
   estimateInlineDataImagesBytes,
   copyRichTableToClipboard,
-  escapeHtml
+  escapeHtml,
+  sanitizeEmailHtmlWithDomPurify
 } from '../../utils/emailHtmlUtils';
 import {
   mergeRecipientEmail,
@@ -101,6 +102,8 @@ const ComposeEmailModal = ({
     fetchInsuranceCuts,
     fetchInsuranceCutById,
     fetchNotifications,
+    onDemandStatus,
+    ensureOnlineForSensitiveAction,
     canView
   } = useInventory();
 
@@ -163,14 +166,14 @@ const ComposeEmailModal = ({
   });
 
   const canUseMovements = typeof canView === 'function'
-    ? (canView('movements') || canView('summary') || canView('summary2') || movements.length > 0)
-    : true;
+    ? (canView('movements') || canView('summary') || canView('summary2'))
+    : false;
   const canUseDailyCuts = typeof canView === 'function'
-    ? (canView('summary2') || dailyCuts.length > 0)
-    : true;
+    ? canView('summary2')
+    : false;
   const canUseInsuranceCuts = typeof canView === 'function'
-    ? (canView('insurance') || insuranceCuts.length > 0)
-    : true;
+    ? canView('insurance')
+    : false;
   const hasAnySystemPickerSource = canUseMovements || canUseDailyCuts || canUseInsuranceCuts;
 
   const maxFiles = Math.min(Number(emailConfig?.globalSettings?.maxAttachmentsCount || MAX_EMAIL_ATTACHMENTS), MAX_EMAIL_ATTACHMENTS);
@@ -256,10 +259,10 @@ const ComposeEmailModal = ({
         ? resolveInlineCidImages(String(forwardFrom.html), forwardFrom.attachments || [])
         : '';
       const fwdBody = resolvedRawHtml
-        ? DOMPurify.sanitize(resolvedRawHtml, {
+        ? sanitizeEmailHtmlWithDomPurify(resolvedRawHtml, {
           FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form'],
           FORBID_ATTR: ['onerror', 'onload', 'onclick']
-        })
+        }, DOMPurify)
         : plainTextToHtml(forwardFrom.text || '');
 
       const fwdBlock = `<div style="margin: 14px 0 0 0; padding: 10px 12px; border-left: 3px solid #94a3b8; color: #334155;">
@@ -293,10 +296,10 @@ const ComposeEmailModal = ({
         ? resolveInlineCidImages(String(replyTo.html), replyTo.attachments || [])
         : '';
       const quotedBody = resolvedRawHtml
-        ? DOMPurify.sanitize(resolvedRawHtml, {
+        ? sanitizeEmailHtmlWithDomPurify(resolvedRawHtml, {
           FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form'],
           FORBID_ATTR: ['onerror', 'onload', 'onclick']
-        })
+        }, DOMPurify)
         : plainTextToHtml(replyTo.text || '');
 
       const quoteBlock = quotedBody
@@ -921,8 +924,16 @@ const ComposeEmailModal = ({
       toast.error('Espera a que termine de generarse el archivo del sistema antes de enviar.');
       return;
     }
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      const offlineMsg = 'Sin conexión a internet. El envío de correos SMTP requiere conexión activa.';
+    const onlineGuard = typeof ensureOnlineForSensitiveAction === 'function'
+      ? ensureOnlineForSensitiveAction('enviar correo electrónico')
+      : { allowed: true };
+    if (
+      (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+      onDemandStatus?.isOnline === false ||
+      onDemandStatus?.isPageAccessible === false ||
+      !onlineGuard.allowed
+    ) {
+      const offlineMsg = onlineGuard.message || 'Sin conexión a internet o servidor no accesible. El envío de correos SMTP requiere conexión activa.';
       toast.error(offlineMsg);
       notifyEmailSendFailed({
         to: mergeRecipientEmail(to, pendingTo) || to,

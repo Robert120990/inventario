@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useInventory } from '../../context/InventoryContext';
-import { Save, X, Plus, Trash2, Zap, ThermometerSnowflake } from 'lucide-react';
+import { Save, X, Plus, Trash2, Zap, ThermometerSnowflake, AlertTriangle } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { EXTRA_SERVICE_PRESETS, calculateTemperatureService, formatTemperatureDisplay } from '../../utils/contractRates';
 import { DatePicker, getLocalDateStr } from '../Common/DatePicker';
@@ -9,6 +9,7 @@ const MovementForm = ({ onCancel, initialData }) => {
   const { products, addMovement, updateMovement, documentTypes, currentUser } = useInventory();
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [highlightedProductIdx, setHighlightedProductIdx] = useState(0);
   const isEditing = Boolean(initialData?.id);
   const fromEmailSubject = initialData?._fromEmailSubject || '';
   
@@ -16,6 +17,7 @@ const MovementForm = ({ onCancel, initialData }) => {
     if (initialData) {
       return {
         ...initialData,
+        auditUser: initialData.auditUser || currentUser?.username || '',
         services: (initialData.services || []).map(s => ({
           description: s.description || '',
           quantity: s.quantity !== undefined ? s.quantity : 1,
@@ -184,6 +186,52 @@ const MovementForm = ({ onCancel, initialData }) => {
       `Cobro aplicado: Promedio ${formattedDisplay}°C sobre ${totalPounds.toLocaleString('en-US')} lbs totales ($${service.value.toFixed(2)})`
     );
   };
+
+  // Advertencia en vivo cuando una Entrada supera -14°C sin recargo de temperatura o con recargo desactualizado
+  const temperaturePenaltyWarning = useMemo(() => {
+    if (formData.type !== 'in') return null;
+    const itemsWithTemp = (formData.items || []).filter(
+      (it) => it.temperature !== '' && it.temperature !== null && it.temperature !== undefined && !Number.isNaN(Number(it.temperature))
+    );
+    if (itemsWithTemp.length === 0) return null;
+
+    const avgTemp = itemsWithTemp.reduce((sum, it) => sum + Number(it.temperature), 0) / itemsWithTemp.length;
+    const totalPounds = (formData.items || []).reduce((sum, it) => sum + Number(it.qtyPounds || 0), 0);
+    const tempServices = (formData.services || []).filter((s) =>
+      String(s.description || '').toLowerCase().includes('temperatura')
+    );
+    const hasTempService = tempServices.length > 0;
+    const formattedAvg = formatTemperatureDisplay(avgTemp);
+
+    if (avgTemp > -14 && totalPounds > 0) {
+      const expected = calculateTemperatureService(avgTemp, totalPounds, true);
+      if (!hasTempService) {
+        return {
+          kind: 'missing',
+          message: `Temperatura promedio (${formattedAvg}°C) fuera de rango (> -14°C) sobre ${totalPounds.toLocaleString('en-US')} lbs sin recargo por temperatura registrado${expected ? ` (estimado: $${expected.value.toFixed(2)})` : ''}.`,
+          actionLabel: 'Aplicar cobro temp.'
+        };
+      }
+      if (expected) {
+        const currentTotal = tempServices.reduce((sum, s) => sum + Number(s.value || 0), 0);
+        if (Math.abs(currentTotal - expected.value) >= 0.01) {
+          return {
+            kind: 'stale',
+            message: `El recargo por temperatura actual ($${currentTotal.toFixed(2)}) podría estar desactualizado frente a ${formattedAvg}°C y ${totalPounds.toLocaleString('en-US')} lbs ($${expected.value.toFixed(2)}).`,
+            actionLabel: 'Recalcular cobro'
+          };
+        }
+      }
+    } else if (avgTemp <= -14 && hasTempService) {
+      return {
+        kind: 'unneeded',
+        message: `La temperatura promedio (${formattedAvg}°C) está dentro del rango permitido (≤ -14°C), pero hay un recargo por temperatura agregado.`,
+        actionLabel: 'Limpiar recargo'
+      };
+    }
+
+    return null;
+  }, [formData.type, formData.items, formData.services]);
 
   const removeService = (index) => {
     setFormData(prev => ({
@@ -426,9 +474,14 @@ const MovementForm = ({ onCancel, initialData }) => {
                       <input 
                         type="text" 
                         className="form-input" 
+                        role="combobox"
+                        aria-expanded={Boolean(item.showDropdown)}
+                        aria-autocomplete="list"
+                        aria-controls={`movement-product-listbox-${index}`}
                         placeholder="Escribe código o nombre para buscar..." 
                         value={item.searchQuery}
                         onChange={(e) => {
+                          setHighlightedProductIdx(0);
                           handleItemFieldsChange(index, {
                             searchQuery: e.target.value,
                             productId: '',
@@ -436,31 +489,74 @@ const MovementForm = ({ onCancel, initialData }) => {
                           });
                         }}
                         onFocus={() => {
+                          setHighlightedProductIdx(0);
                           setFormData(prev => ({
                             ...prev,
                             items: prev.items.map((it, i) => ({ ...it, showDropdown: i === index }))
                           }));
                         }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            if (!item.showDropdown) {
+                              setHighlightedProductIdx(0);
+                              handleItemFieldsChange(index, { showDropdown: true });
+                            } else if (filteredProducts.length > 0) {
+                              setHighlightedProductIdx((prev) => (prev + 1) % filteredProducts.length);
+                            }
+                          } else if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            if (item.showDropdown && filteredProducts.length > 0) {
+                              setHighlightedProductIdx((prev) => (prev - 1 + filteredProducts.length) % filteredProducts.length);
+                            }
+                          } else if (e.key === 'Enter' && item.showDropdown) {
+                            e.preventDefault();
+                            const chosen = filteredProducts[highlightedProductIdx] || filteredProducts[0];
+                            if (chosen) {
+                              handleItemFieldsChange(index, {
+                                searchQuery: `${chosen.sku} - ${chosen.description}`,
+                                productId: chosen.id,
+                                showDropdown: false
+                              });
+                            }
+                          } else if (e.key === 'Escape' && item.showDropdown) {
+                            e.preventDefault();
+                            handleItemFieldsChange(index, { showDropdown: false });
+                          }
+                        }}
                       />
                       {item.showDropdown && (
-                        <div style={{ position: 'absolute', top: '100%', left: 0, right: 0, backgroundColor: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', maxHeight: '200px', overflowY: 'auto', zIndex: 10, boxShadow: 'var(--shadow-lg)' }}>
-                          {filteredProducts.map(p => (
-                            <div 
-                              key={p.id} 
-                              style={{ padding: '0.75rem', cursor: 'pointer', borderBottom: '1px solid var(--color-border)' }}
-                              onClick={() => {
-                                handleItemFieldsChange(index, {
-                                  searchQuery: `${p.sku} - ${p.description}`,
-                                  productId: p.id,
-                                  showDropdown: false
-                                });
-                              }}
-                              onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--color-bg)'; }}
-                              onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
-                            >
-                              <strong>{p.sku}</strong> - {p.description} <span style={{ fontSize: '0.75rem', color: 'var(--color-text-light)', marginLeft: '0.5rem' }}>(Stock: {p.stockUnits})</span>
-                            </div>
-                          ))}
+                        <div
+                          id={`movement-product-listbox-${index}`}
+                          role="listbox"
+                          style={{ position: 'absolute', top: '100%', left: 0, right: 0, backgroundColor: 'var(--color-surface)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', maxHeight: '200px', overflowY: 'auto', zIndex: 10, boxShadow: 'var(--shadow-lg)' }}
+                        >
+                          {filteredProducts.map((p, optIdx) => {
+                            const isActiveOption = optIdx === highlightedProductIdx;
+                            return (
+                              <div 
+                                key={p.id} 
+                                role="option"
+                                aria-selected={isActiveOption}
+                                style={{
+                                  padding: '0.75rem',
+                                  cursor: 'pointer',
+                                  borderBottom: '1px solid var(--color-border)',
+                                  backgroundColor: isActiveOption ? 'var(--color-bg)' : 'transparent'
+                                }}
+                                onClick={() => {
+                                  handleItemFieldsChange(index, {
+                                    searchQuery: `${p.sku} - ${p.description}`,
+                                    productId: p.id,
+                                    showDropdown: false
+                                  });
+                                }}
+                                onMouseEnter={() => setHighlightedProductIdx(optIdx)}
+                              >
+                                <strong>{p.sku}</strong> - {p.description} <span style={{ fontSize: '0.75rem', color: 'var(--color-text-light)', marginLeft: '0.5rem' }}>(Stock: {p.stockUnits})</span>
+                              </div>
+                            );
+                          })}
                           {filteredProducts.length === 0 && <div style={{ padding: '0.75rem', color: 'var(--color-text-light)' }}>Sin resultados</div>}
                         </div>
                       )}
@@ -526,6 +622,39 @@ const MovementForm = ({ onCancel, initialData }) => {
               </button>
             </div>
           </div>
+
+          {/* Advertencia de recargo por temperatura faltante o desactualizado */}
+          {temperaturePenaltyWarning && (
+            <div
+              role="alert"
+              style={{
+                marginBottom: '1rem',
+                padding: '0.75rem 0.95rem',
+                borderRadius: 'var(--radius)',
+                backgroundColor: 'var(--color-warning-bg, rgba(245, 158, 11, 0.12))',
+                border: '1px solid var(--color-warning, #f59e0b)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.75rem',
+                flexWrap: 'wrap',
+                fontSize: '0.82rem'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flex: '1 1 220px', minWidth: 0 }}>
+                <AlertTriangle size={16} style={{ color: 'var(--color-warning, #d97706)', flexShrink: 0 }} />
+                <span>{temperaturePenaltyWarning.message}</span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={handleAutoCalculateTemperaturePenalty}
+                style={{ fontSize: '0.76rem', padding: '0.28rem 0.65rem', borderColor: 'var(--color-warning, #d97706)', color: 'var(--color-text)' }}
+              >
+                <ThermometerSnowflake size={14} /> {temperaturePenaltyWarning.actionLabel}
+              </button>
+            </div>
+          )}
 
           {/* Presets rápidos del contrato */}
           <div style={{ marginBottom: '1.25rem', padding: '0.75rem', backgroundColor: 'var(--color-bg)', borderRadius: 'var(--radius)', border: '1px dashed var(--color-border)' }}>

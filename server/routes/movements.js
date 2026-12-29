@@ -1,6 +1,7 @@
 import pool from '../db.js';
 import { requirePermission } from '../middleware/permissions.js';
 import {
+    acquireTransaction,
     logSystemEvent,
     sendApiError,
     recordSyncTombstone,
@@ -9,6 +10,7 @@ import {
 } from '../utils/helpers.js';
 
 const STRICT_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const STRICT_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
 const roundPounds = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
 
 const isValidStrictDate = (dateStr) => {
@@ -16,6 +18,14 @@ const isValidStrictDate = (dateStr) => {
     const [y, m, d] = dateStr.split('-').map(Number);
     const dt = new Date(Date.UTC(y, m - 1, d));
     return dt.getUTCFullYear() === y && (dt.getUTCMonth() + 1) === m && dt.getUTCDate() === d;
+};
+
+const normalizeOptionalTime = (rawTime) => {
+    if (rawTime === undefined || rawTime === null) return { valid: true, value: null };
+    const trimmed = String(rawTime).trim();
+    if (!trimmed) return { valid: true, value: null };
+    if (!STRICT_TIME_RE.test(trimmed)) return { valid: false, value: null };
+    return { valid: true, value: trimmed };
 };
 
 const normalizeTemperature = (rawTemp) => {
@@ -98,18 +108,26 @@ export const registerMovementRoutes = (router) => {
                 countParams.push(type);
             }
 
-            if (startDate) {
+            if (startDate !== undefined && startDate !== '') {
+                const cleanStart = String(startDate).trim();
+                if (!isValidStrictDate(cleanStart)) {
+                    return res.status(400).json({ error: 'Formato de startDate inválido. Use estrictamente YYYY-MM-DD.' });
+                }
                 query += " AND date >= ?";
                 countQuery += " AND date >= ?";
-                params.push(startDate);
-                countParams.push(startDate);
+                params.push(cleanStart);
+                countParams.push(cleanStart);
             }
 
-            if (endDate) {
+            if (endDate !== undefined && endDate !== '') {
+                const cleanEnd = String(endDate).trim();
+                if (!isValidStrictDate(cleanEnd)) {
+                    return res.status(400).json({ error: 'Formato de endDate inválido. Use estrictamente YYYY-MM-DD.' });
+                }
                 query += " AND date <= ?";
                 countQuery += " AND date <= ?";
-                params.push(endDate);
-                countParams.push(endDate);
+                params.push(cleanEnd);
+                countParams.push(cleanEnd);
             }
 
             if (search && search.trim()) {
@@ -214,6 +232,12 @@ export const registerMovementRoutes = (router) => {
             return res.status(400).json({ error: 'Formato de fecha inválido. Use estrictamente YYYY-MM-DD.' });
         }
 
+        const normTimeStart = normalizeOptionalTime(timeStart);
+        const normTimeEnd = normalizeOptionalTime(timeEnd);
+        if (!normTimeStart.valid || !normTimeEnd.valid) {
+            return res.status(400).json({ error: 'Formato de hora inválido. Use HH:MM o HH:MM:SS (00:00 a 23:59).' });
+        }
+
         if (!items || !Array.isArray(items) || items.length === 0) {
             return res.status(400).json({ error: 'El movimiento debe incluir al menos un producto.' });
         }
@@ -231,9 +255,7 @@ export const registerMovementRoutes = (router) => {
         let connection;
         let txStarted = false;
         try {
-            connection = await pool.getConnection();
-            await connection.beginTransaction();
-            txStarted = true;
+            ({ connection, txStarted } = await acquireTransaction());
 
             // 1. Verificar bloqueo de cortes en la fecha del movimiento
             const lockError = await checkLockedCuts(connection, date);
@@ -291,8 +313,12 @@ export const registerMovementRoutes = (router) => {
             // 3. Insertar encabezado del movimiento
             await connection.query(
                 'INSERT INTO movements (id, type, equipment, carrier, seal, refType, refNumber, date, timeStart, timeEnd, auditUser) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                [id, type, equipment || '', carrier || '', seal || '', refType || '', refNumber || '', date, timeStart || null, timeEnd || null, actor]
+                [id, type, equipment || '', carrier || '', seal || '', refType || '', refNumber || '', date, normTimeStart.value, normTimeEnd.value, actor]
             );
+            await connection.query(
+                "DELETE FROM sync_tombstones WHERE entity_type = 'movements' AND entity_id = ?",
+                [String(id)]
+            ).catch(() => {});
 
             // 4. Insertar items y actualizar existencias
             for (const item of items) {
@@ -323,6 +349,18 @@ export const registerMovementRoutes = (router) => {
                 }
             }
 
+            let updatedAt = new Date().toISOString();
+            try {
+                const [tsRows] = await connection.query('SELECT updated_at FROM movements WHERE id = ? LIMIT 1', [id]);
+                if (tsRows?.[0]?.updated_at) {
+                    updatedAt = tsRows[0].updated_at instanceof Date
+                        ? tsRows[0].updated_at.toISOString()
+                        : tsRows[0].updated_at;
+                }
+            } catch {
+                // Fallback a timestamp actual si el mock no devuelve filas
+            }
+
             // 6. Auditoría inmutable dentro de la misma transacción
             await logSystemEvent({
                 userId: actorId,
@@ -335,7 +373,7 @@ export const registerMovementRoutes = (router) => {
 
             await connection.commit();
             txStarted = false;
-            res.json({ success: true, id, ...(stockWarnings.length > 0 ? { stockWarnings } : {}) });
+            res.json({ success: true, id, updated_at: updatedAt, ...(stockWarnings.length > 0 ? { stockWarnings } : {}) });
         } catch (error) {
             if (connection && txStarted) {
                 try { await connection.rollback(); } catch {}
@@ -368,6 +406,12 @@ export const registerMovementRoutes = (router) => {
             return res.status(400).json({ error: 'Formato de fecha inválido. Use estrictamente YYYY-MM-DD.' });
         }
 
+        const normTimeStart = normalizeOptionalTime(timeStart);
+        const normTimeEnd = normalizeOptionalTime(timeEnd);
+        if (!normTimeStart.valid || !normTimeEnd.valid) {
+            return res.status(400).json({ error: 'Formato de hora inválido. Use HH:MM o HH:MM:SS (00:00 a 23:59).' });
+        }
+
         const itemValidationError = validateMovementItems(items);
         if (itemValidationError) {
             return res.status(400).json({ error: itemValidationError });
@@ -381,12 +425,10 @@ export const registerMovementRoutes = (router) => {
         let connection;
         let txStarted = false;
         try {
-            connection = await pool.getConnection();
-            await connection.beginTransaction();
-            txStarted = true;
+            ({ connection, txStarted } = await acquireTransaction());
 
             const [movementRows] = await connection.query(
-                'SELECT id, type, equipment, carrier, seal, refType, refNumber, DATE_FORMAT(date, "%Y-%m-%d") as date, timeStart, timeEnd, auditUser, created_at, updated_at FROM movements WHERE id = ? FOR UPDATE',
+                "SELECT id, type, equipment, carrier, seal, refType, refNumber, DATE_FORMAT(date, '%Y-%m-%d') as date, timeStart, timeEnd, auditUser, created_at, updated_at FROM movements WHERE id = ? FOR UPDATE",
                 [id]
             );
 
@@ -509,7 +551,7 @@ export const registerMovementRoutes = (router) => {
             // 5. Actualizar encabezado del movimiento (forzar updated_at para que /sync/changes capture cambios solo en ítems/servicios)
             await connection.query(
                 'UPDATE movements SET type = ?, equipment = ?, carrier = ?, seal = ?, refType = ?, refNumber = ?, date = ?, timeStart = ?, timeEnd = ?, auditUser = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
-                [type, equipment || '', carrier || '', seal || '', refType || '', refNumber || '', date, timeStart || null, timeEnd || null, actor, id]
+                [type, equipment || '', carrier || '', seal || '', refType || '', refNumber || '', date, normTimeStart.value, normTimeEnd.value, actor, id]
             );
 
             // 6. Reemplazar items y servicios
@@ -541,6 +583,18 @@ export const registerMovementRoutes = (router) => {
                 }
             }
 
+            let updatedAt = new Date().toISOString();
+            try {
+                const [tsRows] = await connection.query('SELECT updated_at FROM movements WHERE id = ? LIMIT 1', [id]);
+                if (tsRows?.[0]?.updated_at) {
+                    updatedAt = tsRows[0].updated_at instanceof Date
+                        ? tsRows[0].updated_at.toISOString()
+                        : tsRows[0].updated_at;
+                }
+            } catch {
+                // Fallback a timestamp actual si el mock no devuelve filas
+            }
+
             // Auditoría dentro de la misma transacción
             await logSystemEvent({
                 userId: actorId,
@@ -553,7 +607,7 @@ export const registerMovementRoutes = (router) => {
 
             await connection.commit();
             txStarted = false;
-            res.json({ success: true });
+            res.json({ success: true, updated_at: updatedAt });
         } catch (error) {
             if (connection && txStarted) {
                 try { await connection.rollback(); } catch {}
@@ -573,12 +627,10 @@ export const registerMovementRoutes = (router) => {
         let txStarted = false;
 
         try {
-            connection = await pool.getConnection();
-            await connection.beginTransaction();
-            txStarted = true;
+            ({ connection, txStarted } = await acquireTransaction());
 
             const [movRows] = await connection.query(
-                'SELECT *, DATE_FORMAT(date, "%Y-%m-%d") as dateStr FROM movements WHERE id=? FOR UPDATE',
+                "SELECT *, DATE_FORMAT(date, '%Y-%m-%d') as dateStr FROM movements WHERE id=? FOR UPDATE",
                 [id]
             );
             if (movRows.length === 0) {

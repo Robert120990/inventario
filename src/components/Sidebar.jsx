@@ -84,10 +84,11 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
           onClick={() => setIsCollapsed(!isCollapsed)}
           style={{ background: 'rgba(255, 255, 255, 0.08)', border: 'none', color: 'white', cursor: 'pointer', padding: '0.35rem', display: 'flex', borderRadius: '6px', transition: 'var(--transition)' }}
           title={isCollapsed ? "Expandir menú" : "Contraer menú"}
+          aria-label={isCollapsed ? "Expandir menú" : "Contraer menú"}
         >
           {isCollapsed ? <Menu size={18} /> : <ChevronLeft size={18} />}
         </button>
-        <button className="mobile-close-button" onClick={closeMobileMenu} aria-label="Cerrar menú">
+        <button type="button" className="mobile-close-button" onClick={closeMobileMenu} aria-label="Cerrar menú">
           <X size={18} />
         </button>
       </div>
@@ -96,6 +97,7 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
       <nav className="sidebar-nav">
         {canView('dashboard') && (
           <button
+            type="button"
             className={`nav-link ${currentView === 'dashboard' ? 'active' : ''}`}
             onClick={() => setCurrentView('dashboard')}
             title={isCollapsed ? "Dashboard" : ""}
@@ -107,6 +109,7 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
 
         {canView('products') && (
           <button
+            type="button"
             className={`nav-link ${currentView === 'products' ? 'active' : ''}`}
             onClick={() => setCurrentView('products')}
             title={isCollapsed ? "Productos" : ""}
@@ -118,6 +121,7 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
 
         {canView('inventory-count') && (
           <button
+            type="button"
             className={`nav-link ${currentView === 'inventory-count' ? 'active' : ''}`}
             onClick={() => setCurrentView('inventory-count')}
             title={isCollapsed ? "Toma de Inventario" : ""}
@@ -129,6 +133,7 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
 
         {canView('movements') && (
           <button
+            type="button"
             className={`nav-link ${currentView === 'movements' ? 'active' : ''}`}
             onClick={() => setCurrentView('movements')}
             title={isCollapsed ? "Movimientos" : ""}
@@ -140,6 +145,7 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
 
         {canView('insurance') && (
           <button
+            type="button"
             className={`nav-link ${currentView === 'insurance' ? 'active' : ''}`}
             onClick={() => setCurrentView('insurance')}
             title={isCollapsed ? "Corte de Seguro" : ""}
@@ -151,6 +157,7 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
 
         {canView('summary') && (
           <button
+            type="button"
             className={`nav-link ${currentView === 'summary' ? 'active' : ''}`}
             onClick={() => setCurrentView('summary')}
             title={isCollapsed ? "Resumen Detallado" : ""}
@@ -162,6 +169,7 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
 
         {canView('summary2') && (
           <button
+            type="button"
             className={`nav-link ${currentView === 'summary2' ? 'active' : ''}`}
             onClick={() => {
               if (currentView === 'summary2' && typeof window !== 'undefined') {
@@ -178,6 +186,7 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
 
         {canView('summary2') && (
           <button
+            type="button"
             className={`nav-link ${cutHistoryModalOpen ? 'active' : ''}`}
             onClick={() => {
               openCutHistoryModal();
@@ -192,6 +201,7 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
 
         {canView('email') && (
           <button
+            type="button"
             className={`nav-link ${currentView === 'email' ? 'active' : ''}`}
             onClick={() => setCurrentView('email')}
             title={isCollapsed ? "Correo Corporativo" : ""}
@@ -244,6 +254,7 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', paddingLeft: '0.5rem', marginTop: '0.25rem', borderLeft: '2px solid rgba(255, 255, 255, 0.08)', marginLeft: '0.5rem' }}>
                 {canView('security-users') && (
                   <button
+                    type="button"
                     className={`nav-link ${currentView === 'security-users' || currentView === 'users' ? 'active' : ''}`}
                     onClick={() => setCurrentView('security-users')}
                     style={{ padding: '0.45rem 0.65rem', fontSize: '0.8rem' }}
@@ -255,6 +266,7 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
 
                 {canView('security-access') && (
                   <button
+                    type="button"
                     className={`nav-link ${currentView === 'security-access' ? 'active' : ''}`}
                     onClick={() => setCurrentView('security-access')}
                     style={{ padding: '0.45rem 0.65rem', fontSize: '0.8rem' }}
@@ -266,6 +278,7 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
 
                 {canView('security-roles') && (
                   <button
+                    type="button"
                     className={`nav-link ${currentView === 'security-roles' ? 'active' : ''}`}
                     onClick={() => setCurrentView('security-roles')}
                     style={{ padding: '0.45rem 0.65rem', fontSize: '0.8rem' }}
@@ -277,6 +290,7 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
 
                 {canView('security-logs') && (
                   <button
+                    type="button"
                     className={`nav-link ${currentView === 'security-logs' ? 'active' : ''}`}
                     onClick={() => setCurrentView('security-logs')}
                     style={{ padding: '0.45rem 0.65rem', fontSize: '0.8rem' }}
@@ -288,6 +302,7 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
 
                 {canView('security-sessions') && (
                   <button
+                    type="button"
                     className={`nav-link ${currentView === 'security-sessions' ? 'active' : ''}`}
                     onClick={() => setCurrentView('security-sessions')}
                     style={{ padding: '0.45rem 0.65rem', fontSize: '0.8rem' }}
@@ -299,6 +314,7 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
 
                 {canView('security-changelog') && (
                   <button
+                    type="button"
                     className={`nav-link ${currentView === 'security-changelog' ? 'active' : ''}`}
                     onClick={() => setCurrentView('security-changelog')}
                     style={{ padding: '0.45rem 0.65rem', fontSize: '0.8rem' }}
@@ -310,6 +326,7 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
 
                 {canView('security-notifications') && (
                   <button
+                    type="button"
                     className={`nav-link ${currentView === 'security-notifications' ? 'active' : ''}`}
                     onClick={() => setCurrentView('security-notifications')}
                     style={{ padding: '0.45rem 0.65rem', fontSize: '0.8rem', justifyContent: 'space-between' }}
@@ -328,6 +345,7 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
 
                 {canView('security-manual') && (
                   <button
+                    type="button"
                     className={`nav-link ${currentView === 'security-manual' ? 'active' : ''}`}
                     onClick={() => setCurrentView('security-manual')}
                     style={{ padding: '0.45rem 0.65rem', fontSize: '0.8rem' }}
@@ -343,6 +361,7 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
 
         {canView('settings') && (
           <button
+            type="button"
             className={`nav-link ${currentView === 'settings' ? 'active' : ''}`}
             onClick={() => setCurrentView('settings')}
             title={isCollapsed ? "Configuración" : ""}
@@ -437,9 +456,11 @@ const Sidebar = ({ currentView, setCurrentView, isCollapsed, setIsCollapsed, isM
         </button>
 
         <button
+          type="button"
           className="nav-link"
           onClick={logout}
           title={isCollapsed ? "Cerrar Sesión" : ""}
+          aria-label="Cerrar Sesión"
           style={{
             color: '#fda4af',
             padding: isCollapsed ? '0.5rem' : '0.5rem 0.75rem',

@@ -2,6 +2,8 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import versionInfo from '../config/version.json';
 import { isVersionBumpCommit } from '../utils/versioning';
 import { CONTRACT_INFO, applyDynamicContractRates } from '../utils/contractRates';
+import { toLocalDateISO } from '../utils/formatUtils';
+import { isStrictAdmin, resolveModulePermission } from '../utils/rbacUtils';
 import {
   saveLocalSnapshot,
   loadLocalSnapshot,
@@ -84,11 +86,22 @@ export const apiFetch = async (url, options = {}) => {
   }
 };
 
+const safeParseJson = async (res, fallback = {}) => {
+  if (!res) return fallback;
+  try {
+    const text = await res.text();
+    if (!text) return fallback;
+    return JSON.parse(text);
+  } catch {
+    return fallback;
+  }
+};
+
 const INITIAL_VERSION_LIST = [
   {
     id: versionInfo.build || 1,
     version: versionInfo.displayVersion || `v${versionInfo.version || '2.7.162'}`,
-    date: (versionInfo.buildDate || versionInfo.updatedAt || new Date().toISOString()).slice(0, 10),
+    date: toLocalDateISO(versionInfo.buildDate || versionInfo.updatedAt || new Date()),
     time: '00:00',
     author: 'Sistema',
     description: 'Versión actual del sistema',
@@ -160,11 +173,12 @@ export const InventoryProvider = ({ children }) => {
   // Hidratación inicial inmediata desde instantáneas locales OnDemand solo si existe sesión activa
   const [products, setProducts] = useState(() => (hasInitialSession ? loadLocalSnapshot('products', []) : []));
   const [movements, setMovements] = useState(() => (hasInitialSession ? loadLocalSnapshot('movements', []) : []));
-  const [categories, setCategories] = useState(() => loadLocalSnapshot('categories', []));
-  const [documentTypes, setDocumentTypes] = useState(() => loadLocalSnapshot('documentTypes', []));
+  const [categories, setCategories] = useState(() => (hasInitialSession ? loadLocalSnapshot('categories', []) : []));
+  const [documentTypes, setDocumentTypes] = useState(() => (hasInitialSession ? loadLocalSnapshot('documentTypes', []) : []));
   const [users, setUsers] = useState(() => (hasInitialSession ? loadLocalSnapshot('users', []) : []));
   const [roles, setRoles] = useState(() => (hasInitialSession ? loadLocalSnapshot('roles', []) : []));
   const [systemLogs, setSystemLogs] = useState([]);
+  const [recentFailedLogins, setRecentFailedLogins] = useState([]);
   const [activeSessions, setActiveSessions] = useState([]);
   const [notifications, setNotifications] = useState(() => (hasInitialSession ? loadLocalSnapshot('notifications', []) : []));
   const currentUserId = currentUser?.id;
@@ -172,11 +186,12 @@ export const InventoryProvider = ({ children }) => {
   const [sessionId, setSessionId] = useState(() => {
     return localStorage.getItem('inv_session_id') || null;
   });
-  const [settings, setSettings] = useState(() => loadLocalSnapshot('settings', {
-    name: 'Inventario Pro',
-    logo: null
-  }));
-  const [categoryUnits, setCategoryUnits] = useState(() => loadLocalSnapshot('categoryUnits', {}));
+  const [settings, setSettings] = useState(() => (
+    hasInitialSession
+      ? loadLocalSnapshot('settings', { name: 'Inventario Pro', logo: null })
+      : { name: 'Inventario Pro', logo: null }
+  ));
+  const [categoryUnits, setCategoryUnits] = useState(() => (hasInitialSession ? loadLocalSnapshot('categoryUnits', {}) : {}));
   const [versions, setVersions] = useState(INITIAL_VERSION_LIST);
   const [dailyCuts, setDailyCuts] = useState(() => (hasInitialSession ? loadLocalSnapshot('dailyCuts', []) : []));
   const [insuranceCuts, setInsuranceCuts] = useState(() => (hasInitialSession ? loadLocalSnapshot('insuranceCuts', []) : []));
@@ -186,7 +201,7 @@ export const InventoryProvider = ({ children }) => {
   const [selectedCutForSummary, setSelectedCutForSummary] = useState(null);
   const [activeDailyCutId, setActiveDailyCutId] = useState(null);
   const [contractRates, setContractRates] = useState(() => {
-    const savedRates = loadLocalSnapshot('contractRates', CONTRACT_INFO);
+    const savedRates = hasInitialSession ? loadLocalSnapshot('contractRates', CONTRACT_INFO) : CONTRACT_INFO;
     const applied = applyDynamicContractRates(savedRates);
     return { ...applied };
   });
@@ -201,6 +216,7 @@ export const InventoryProvider = ({ children }) => {
   const insuranceCutsRef = useRef(insuranceCuts);
   const sessionIdRef = useRef(sessionId);
   const hasServerHydratedRef = useRef(false);
+  const hadSkippedPendingDeltaRef = useRef(false);
 
   useEffect(() => {
     productsRef.current = products;
@@ -270,18 +286,18 @@ export const InventoryProvider = ({ children }) => {
   // Persistir instantáneas locales cada vez que cambian las colecciones principales con sesión activa (incluyendo listas vacías tras hidratación)
   useEffect(() => { if (currentUserId && (products.length > 0 || hasServerHydratedRef.current)) saveLocalSnapshot('products', products); }, [currentUserId, products]);
   useEffect(() => { if (currentUserId && (movements.length > 0 || hasServerHydratedRef.current)) saveLocalSnapshot('movements', movements); }, [currentUserId, movements]);
-  useEffect(() => { if (categories.length > 0 || hasServerHydratedRef.current) saveLocalSnapshot('categories', categories); }, [categories]);
-  useEffect(() => { if (documentTypes.length > 0 || hasServerHydratedRef.current) saveLocalSnapshot('documentTypes', documentTypes); }, [documentTypes]);
+  useEffect(() => { if (currentUserId && (categories.length > 0 || hasServerHydratedRef.current)) saveLocalSnapshot('categories', categories); }, [currentUserId, categories]);
+  useEffect(() => { if (currentUserId && (documentTypes.length > 0 || hasServerHydratedRef.current)) saveLocalSnapshot('documentTypes', documentTypes); }, [currentUserId, documentTypes]);
   useEffect(() => { if (currentUserId && (users.length > 0 || hasServerHydratedRef.current)) saveLocalSnapshot('users', users); }, [currentUserId, users]);
   useEffect(() => { if (currentUserId && (roles.length > 0 || hasServerHydratedRef.current)) saveLocalSnapshot('roles', roles); }, [currentUserId, roles]);
   useEffect(() => { if (currentUserId && (dailyCuts.length > 0 || hasServerHydratedRef.current)) saveLocalSnapshot('dailyCuts', dailyCuts); }, [currentUserId, dailyCuts]);
   useEffect(() => { if (currentUserId && (insuranceCuts.length > 0 || hasServerHydratedRef.current)) saveLocalSnapshot('insuranceCuts', insuranceCuts); }, [currentUserId, insuranceCuts]);
-  useEffect(() => { if (settings?.name) saveLocalSnapshot('settings', settings); }, [settings]);
+  useEffect(() => { if (currentUserId && settings?.name) saveLocalSnapshot('settings', settings); }, [currentUserId, settings]);
   useEffect(() => {
-    if (categoryUnits && Object.keys(categoryUnits).length > 0) {
+    if (currentUserId && categoryUnits && Object.keys(categoryUnits).length > 0) {
       saveLocalSnapshot('categoryUnits', categoryUnits);
     }
-  }, [categoryUnits]);
+  }, [currentUserId, categoryUnits]);
 
   const fetchContractRates = useCallback(async () => {
     try {
@@ -326,8 +342,9 @@ export const InventoryProvider = ({ children }) => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
-  const clearSensitiveSessionState = useCallback((offlineOptions = { loggedOut: true }) => {
+  const clearSensitiveSessionState = useCallback(async (offlineOptions = { loggedOut: true }) => {
     hasServerHydratedRef.current = false;
+    hadSkippedPendingDeltaRef.current = false;
     syncCursorRef.current = null;
     productsRef.current = [];
     movementsRef.current = [];
@@ -337,12 +354,17 @@ export const InventoryProvider = ({ children }) => {
 
     setProducts([]);
     setMovements([]);
+    setCategories([]);
+    setDocumentTypes([]);
+    setCategoryUnits({});
+    setSettings({ name: 'Inventario Pro', logo: null });
     setUsers([]);
     setRoles([]);
     setDailyCuts([]);
     setInsuranceCuts([]);
     setNotifications([]);
     setSystemLogs([]);
+    setRecentFailedLogins([]);
     setActiveSessions([]);
     setSelectedCutForSummary(null);
     setActiveDailyCutId(null);
@@ -355,13 +377,13 @@ export const InventoryProvider = ({ children }) => {
     setSessionId(null);
 
     setActiveOfflineUser(null, offlineOptions);
-    clearSensitiveOfflineSnapshots();
+    await clearSensitiveOfflineSnapshots();
   }, []);
 
   // Listener para deslogueo reactivo (401) sin recarga forzada y sin borrar la cola del usuario
   useEffect(() => {
     const handleUnauthorized = () => {
-      clearSensitiveSessionState({ loggedOut: true, sessionExpired: true });
+      void clearSensitiveSessionState({ loggedOut: true, sessionExpired: true });
       setLoading(false);
     };
     window.addEventListener('auth:unauthorized', handleUnauthorized);
@@ -514,6 +536,9 @@ export const InventoryProvider = ({ children }) => {
     if (Array.isArray(bootData.versions)) {
       loadSystemChangelog().then(base => setVersions(mergeChangelog(bootData.versions, base)));
     }
+    if (Array.isArray(bootData.recentFailedLogins)) {
+      setRecentFailedLogins(bootData.recentFailedLogins);
+    }
   }, []);
 
   const refreshData = useCallback(async () => {
@@ -591,12 +616,23 @@ export const InventoryProvider = ({ children }) => {
           const deletedSet = new Set((deletedIds || []).map(id => String(id)));
           const incomingMap = new Map();
           (incomingItems || []).forEach(item => {
-            if (item && item.id !== undefined && !pendingEntityIds.has(String(item.id))) {
-              incomingMap.set(String(item.id), item);
+            if (item && item.id !== undefined) {
+              if (pendingEntityIds.has(String(item.id))) {
+                hadSkippedPendingDeltaRef.current = true;
+              } else {
+                incomingMap.set(String(item.id), item);
+              }
             }
           });
           const updated = prevList
-            .filter(item => !deletedSet.has(String(item.id)) || pendingEntityIds.has(String(item.id)))
+            .filter(item => {
+              const strId = String(item.id);
+              if (deletedSet.has(strId) && pendingEntityIds.has(strId)) {
+                hadSkippedPendingDeltaRef.current = true;
+                return true;
+              }
+              return !deletedSet.has(strId);
+            })
             .map(item => {
               const strId = String(item.id);
               if (incomingMap.has(strId)) {
@@ -834,20 +870,32 @@ export const InventoryProvider = ({ children }) => {
       currentUser,
       onProgress
     });
-    if (result.syncedCount > 0) {
-      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    const currentQueueAfter = getOfflineQueue(currentUserId);
+    const hadConflicts =
+      Number(result.failedCount || 0) > 0 ||
+      currentQueueAfter.some((item) => item.status === 'conflict');
+    const queueDrainedAfterSkip =
+      hadSkippedPendingDeltaRef.current && currentQueueAfter.length === 0;
+
+    if (result.syncedCount > 0 || hadConflicts || queueDrainedAfterSkip) {
+      if (result.syncedCount > 0 && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
         window.dispatchEvent(new CustomEvent('ondemand:sync-complete', { detail: result }));
       }
-      await refreshData();
+      if (queueDrainedAfterSkip || result.remaining === 0) {
+        hadSkippedPendingDeltaRef.current = false;
+      }
+      if (!result.offline && !result.waitingAuth) {
+        await refreshData();
+      }
     } else if (!result.offline && !result.waitingAuth) {
       await fetchIncrementalChanges({ forceSyncTimestamp: true });
     }
     return result;
-  }, [currentUser, refreshData, fetchIncrementalChanges]);
+  }, [currentUser, currentUserId, refreshData, fetchIncrementalChanges]);
 
-  const checkOnDemandConnection = useCallback(async () => {
+  const checkOnDemandConnection = useCallback(async ({ autoSync = true } = {}) => {
     const status = await checkPageAccessibility(API_BASE_URL);
-    if (status.isOnline && status.isPageAccessible) {
+    if (autoSync && status.isOnline && status.isPageAccessible) {
       if (getOfflineQueue(currentUserId).length > 0) {
         await syncOnDemandNow();
       } else {
@@ -858,8 +906,18 @@ export const InventoryProvider = ({ children }) => {
   }, [currentUserId, syncOnDemandNow, fetchIncrementalChanges]);
 
   const removeOfflineQueueItem = useCallback((opId) => {
-    return removeOfflineOperation(opId, currentUserId);
-  }, [currentUserId]);
+    const nextQueue = removeOfflineOperation(opId, currentUserId);
+    const status = getOnDemandStatus();
+    if (
+      (typeof navigator === 'undefined' || navigator.onLine) &&
+      status.isOnline &&
+      status.isPageAccessible
+    ) {
+      hadSkippedPendingDeltaRef.current = false;
+      void refreshData();
+    }
+    return nextQueue;
+  }, [currentUserId, refreshData]);
 
   const retryOfflineQueueItem = useCallback(async (opId, options = {}) => {
     const updated = retryOfflineOperation(opId, { ...options, userId: currentUserId });
@@ -871,7 +929,16 @@ export const InventoryProvider = ({ children }) => {
 
   const clearAllOfflineQueue = useCallback(() => {
     clearOfflineQueue(currentUserId);
-  }, [currentUserId]);
+    const status = getOnDemandStatus();
+    if (
+      (typeof navigator === 'undefined' || navigator.onLine) &&
+      status.isOnline &&
+      status.isPageAccessible
+    ) {
+      hadSkippedPendingDeltaRef.current = false;
+      void refreshData();
+    }
+  }, [currentUserId, refreshData]);
 
   const importOfflineQueueItems = useCallback((items = []) => {
     const existing = getOfflineQueue(currentUserId);
@@ -958,100 +1025,48 @@ export const InventoryProvider = ({ children }) => {
     }
   }, [sessionId]);
 
-  // Helper to determine if a user has Administrator privileges
-  const isUserAdmin = (user) => {
-    if (!user) return false;
-    const role = String(user.role || '').toLowerCase();
-    const roleName = String(user.roleName || '').toLowerCase();
-    const username = String(user.username || '').toLowerCase();
-    return (
-      role === 'admin' ||
-      role === 'administrador' ||
-      roleName === 'admin' ||
-      roleName === 'administrador' ||
-      username === 'admin' ||
-      user.role_id === 1
-    );
-  };
+  // Helper estricto alineado con backend (req.user.role === 'admin')
+  const isUserAdmin = useCallback((user) => isStrictAdmin(user), []);
 
-  // Permissions helper: Granular RBAC with Admin override and legacy parent compatibility
-  const hasPermission = (module, action = 'view') => {
+  // Permissions helper: Granular RBAC 100% congruente con server/middleware/auth.js
+  const hasPermission = useCallback((module, action = 'view') => {
     if (!currentUser) return false;
 
-    // 1. Matriz de permisos personalizada a nivel de usuario (Prioridad Máxima)
-    if (currentUser.permissions && typeof currentUser.permissions === 'object') {
-      const userMod = currentUser.permissions[module];
-      if (userMod !== undefined && userMod !== null) {
-        if (typeof userMod === 'object' && userMod[action] !== undefined) {
-          return Boolean(userMod[action]);
-        }
-        if (typeof userMod === 'boolean') {
-          return userMod;
-        }
-      }
+    // 1. Evaluar primero si es administrador estricto (idéntico a requirePermission en backend)
+    if (isStrictAdmin(currentUser)) return true;
 
-      // Check legacy parent 'security' key for any security sub-module
-      if (module.startsWith('security-')) {
-        const secMod = currentUser.permissions['security'];
-        if (secMod !== undefined && secMod !== null) {
-          if (typeof secMod === 'object' && secMod[action] !== undefined) {
-            return Boolean(secMod[action]);
-          }
-          if (typeof secMod === 'boolean') {
-            return secMod;
-          }
-        }
-      }
+    // 2. Matriz de permisos efectiva del usuario (si está poblada)
+    if (
+      currentUser.permissions &&
+      typeof currentUser.permissions === 'object' &&
+      Object.keys(currentUser.permissions).length > 0
+    ) {
+      return resolveModulePermission(currentUser.permissions, module, action);
     }
 
-    // 2. Permisos configurados en el Rol asignado al usuario
+    // 3. Fallback: Permisos configurados en el Rol asignado al usuario
     if (roles && roles.length > 0) {
-      const userRole = roles.find(r => 
-        (currentUser.role_id && r.id === currentUser.role_id) || 
+      const userRole = roles.find(r =>
+        (currentUser.role_id && r.id === currentUser.role_id) ||
         (r.name && (
-          r.name.toLowerCase() === String(currentUser.role || '').toLowerCase() || 
+          r.name.toLowerCase() === String(currentUser.role || '').toLowerCase() ||
           r.name.toLowerCase() === String(currentUser.roleName || '').toLowerCase()
         ))
       );
 
       if (userRole && userRole.permissions && typeof userRole.permissions === 'object') {
-        const roleMod = userRole.permissions[module];
-        if (roleMod !== undefined && roleMod !== null) {
-          if (typeof roleMod === 'object' && roleMod[action] !== undefined) {
-            return Boolean(roleMod[action]);
-          }
-          if (typeof roleMod === 'boolean') {
-            return roleMod;
-          }
-        }
-
-        if (module.startsWith('security-')) {
-          const roleSecMod = userRole.permissions['security'];
-          if (roleSecMod !== undefined && roleSecMod !== null) {
-            if (typeof roleSecMod === 'object' && roleSecMod[action] !== undefined) {
-              return Boolean(roleSecMod[action]);
-            }
-            if (typeof roleSecMod === 'boolean') {
-              return roleSecMod;
-            }
-          }
-        }
+        return resolveModulePermission(userRole.permissions, module, action);
       }
     }
 
-    // 3. Fallback: Si no hay restricción explícita en usuario ni en rol, los administradores por defecto tienen acceso total
-    const isAdmin = isUserAdmin(currentUser);
-    if (isAdmin) return true;
-
     return false;
-  };
+  }, [currentUser, roles]);
 
-
-  const canView = (module) => hasPermission(module, 'view');
-  const canCreate = (module) => hasPermission(module, 'create');
-  const canEdit = (module) => hasPermission(module, 'edit');
-  const canDelete = (module) => hasPermission(module, 'delete');
-  const canExport = (module) => hasPermission(module, 'export');
+  const canView = useCallback((module) => hasPermission(module, 'view'), [hasPermission]);
+  const canCreate = useCallback((module) => hasPermission(module, 'create'), [hasPermission]);
+  const canEdit = useCallback((module) => hasPermission(module, 'edit'), [hasPermission]);
+  const canDelete = useCallback((module) => hasPermission(module, 'delete'), [hasPermission]);
+  const canExport = useCallback((module) => hasPermission(module, 'export'), [hasPermission]);
 
   const logAuditEvent = async (action, module, details) => {
     try {
@@ -1227,6 +1242,8 @@ export const InventoryProvider = ({ children }) => {
   };
 
   const bulkSyncProducts = async (items, createIfNotExists = true) => {
+    const guard = ensureOnlineForSensitiveAction('importar precios masivamente desde Excel');
+    if (!guard.allowed) return { success: false, message: guard.message };
     try {
       const res = await apiFetch(`${API_BASE_URL}/api/products/bulk-sync`, {
         method: 'POST',
@@ -1237,7 +1254,7 @@ export const InventoryProvider = ({ children }) => {
           auditUser: currentUser?.username || 'admin'
         })
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (res.ok && data.success) {
         await refreshData();
         return { success: true, ...data };
@@ -1522,7 +1539,7 @@ export const InventoryProvider = ({ children }) => {
         return queueOfflineAdjustment();
       }
 
-      const data = await res.json();
+      const data = await safeParseJson(res);
 
       if (!res.ok) {
         return { success: false, message: data.error || 'No fue posible actualizar el inventario.' };
@@ -1666,12 +1683,12 @@ export const InventoryProvider = ({ children }) => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...roleData, auditUser: currentUser?.username })
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (res.ok) {
         await fetchRoles();
         return { success: true, id: data.id };
       }
-      return { success: false, message: data.error };
+      return { success: false, message: data.error || 'Error al crear el rol.' };
     } catch {
       return { success: false, message: 'Error al conectar con el servidor.' };
     }
@@ -1690,9 +1707,10 @@ export const InventoryProvider = ({ children }) => {
         await fetchRoles();
         return { success: true };
       }
-      return { success: false };
+      const errData = await safeParseJson(res);
+      return { success: false, message: errData.error || 'Error al actualizar el rol.' };
     } catch {
-      return { success: false };
+      return { success: false, message: 'Error al conectar con el servidor.' };
     }
   };
 
@@ -1705,9 +1723,10 @@ export const InventoryProvider = ({ children }) => {
         setRoles(prev => prev.filter(r => r.id !== id));
         return { success: true };
       }
-      return { success: false };
+      const errData = await safeParseJson(res);
+      return { success: false, message: errData.error || 'No se pudo eliminar el rol.' };
     } catch {
-      return { success: false };
+      return { success: false, message: 'Error al conectar con el servidor.' };
     }
   };
 
@@ -1800,8 +1819,8 @@ export const InventoryProvider = ({ children }) => {
         await fetchUsers();
         return { success: true };
       }
-      const data = await res.json();
-      return { success: false, message: data.error };
+      const errData = await safeParseJson(res);
+      return { success: false, message: errData.error || 'Error al crear usuario.' };
     } catch {
       return { success: false, message: 'Error de conexión' };
     }
@@ -1820,7 +1839,7 @@ export const InventoryProvider = ({ children }) => {
         await fetchUsers();
         return { success: true };
       }
-      const errData = await res.json().catch(() => ({}));
+      const errData = await safeParseJson(res);
       return { success: false, message: errData.error || 'Error al actualizar usuario.' };
     } catch (error) {
       console.error('Error updating user:', error);
@@ -1847,9 +1866,10 @@ export const InventoryProvider = ({ children }) => {
         }
         return { success: true };
       }
-      return { success: false };
+      const errData = await safeParseJson(res);
+      return { success: false, message: errData.error || 'Error al actualizar permisos.' };
     } catch {
-      return { success: false };
+      return { success: false, message: 'Error de conexión con el servidor.' };
     }
   };
 
@@ -1862,7 +1882,7 @@ export const InventoryProvider = ({ children }) => {
         setUsers(prev => prev.filter(u => u.id !== id));
         return { success: true };
       }
-      const errData = await res.json().catch(() => ({}));
+      const errData = await safeParseJson(res);
       return { success: false, message: errData.error || 'No se pudo eliminar el usuario.' };
     } catch {
       return { success: false, message: 'Error de conexión con el servidor.' };
@@ -1926,15 +1946,18 @@ export const InventoryProvider = ({ children }) => {
   }, [currentUserId, currentUsername]);
 
   const disconnectSession = async (id) => {
+    const guard = ensureOnlineForSensitiveAction('desconectar una sesión activa');
+    if (!guard.allowed) return { success: false, message: guard.message };
     try {
       const res = await apiFetch(`${API_BASE_URL}/api/active-sessions/${id}`, { method: 'DELETE' });
       if (res.ok) {
         setActiveSessions(prev => prev.filter(s => s.id !== id));
         return { success: true };
       }
-      return { success: false };
+      const errData = await safeParseJson(res);
+      return { success: false, message: errData.error || 'No se pudo finalizar la sesión.' };
     } catch {
-      return { success: false };
+      return { success: false, message: 'Error de conexión con el servidor.' };
     }
   };
 
@@ -1965,9 +1988,10 @@ export const InventoryProvider = ({ children }) => {
         await fetchNotifications();
         return { success: true };
       }
-      return { success: false };
+      const errData = await safeParseJson(res);
+      return { success: false, message: errData.error || 'Error al enviar la notificación.' };
     } catch {
-      return { success: false };
+      return { success: false, message: 'Error de conexión con el servidor.' };
     }
   };
 
@@ -1988,7 +2012,7 @@ export const InventoryProvider = ({ children }) => {
         body: JSON.stringify({ userId: currentUser?.id })
       });
       if (!res.ok) return;
-      const isAdminUser = isUserAdmin(currentUser);
+      const isAdminUser = isStrictAdmin(currentUser);
       setNotifications(prev => prev.map(n => {
         if (
           isAdminUser ||
@@ -2002,6 +2026,7 @@ export const InventoryProvider = ({ children }) => {
   };
 
   const updateSettings = async (newSettings) => {
+    const prevSettings = settings;
     const updated = { ...settings, ...newSettings };
     setSettings(updated);
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -2024,7 +2049,10 @@ export const InventoryProvider = ({ children }) => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updated)
       });
-      if (!res.ok && isNetworkOrOfflineError(null, res)) {
+      if (res.ok) {
+        return { success: true };
+      }
+      if (isNetworkOrOfflineError(null, res)) {
         enqueueOfflineOperation({
           type: 'UPDATE_SETTINGS',
           module: 'settings',
@@ -2038,7 +2066,9 @@ export const InventoryProvider = ({ children }) => {
         });
         return { success: true, offlineQueued: true };
       }
-      return { success: res.ok };
+      setSettings(prevSettings);
+      const errData = await safeParseJson(res);
+      return { success: false, message: errData.error || 'Error al guardar la configuración.' };
     } catch (error) {
       if (isNetworkOrOfflineError(error)) {
         enqueueOfflineOperation({
@@ -2054,34 +2084,71 @@ export const InventoryProvider = ({ children }) => {
         });
         return { success: true, offlineQueued: true };
       }
+      setSettings(prevSettings);
       console.error('Error updating settings:', error);
-      return { success: false };
+      return { success: false, message: 'Error de conexión con el servidor.' };
     }
   };
 
   const updateCategoryUnit = async (category, unit) => {
+    const prevUnit = categoryUnits[category];
+    const queueOfflineCategoryUnit = () => {
+      enqueueOfflineOperation({
+        type: 'UPDATE_CATEGORY_UNIT',
+        module: 'settings',
+        label: `Cambiar unidad de categoría ${category} a ${unit}`,
+        method: 'PUT',
+        endpoint: `/api/config/categories/${encodeURIComponent(category)}`,
+        body: { unit_type: unit },
+        entityId: category,
+        userId: currentUser?.id,
+        username: currentUser?.username
+      });
+      return {
+        success: true,
+        offlineQueued: true,
+        message: 'Unidad de categoría guardada localmente (OnDemand).'
+      };
+    };
+
     setCategoryUnits(prev => ({ ...prev, [category]: unit }));
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return queueOfflineCategoryUnit();
+    }
+
     try {
-      await apiFetch(`${API_BASE_URL}/api/config/categories/${encodeURIComponent(category)}`, {
+      const res = await apiFetch(`${API_BASE_URL}/api/config/categories/${encodeURIComponent(category)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ unit_type: unit })
       });
+      if (res.ok) {
+        return { success: true, message: 'Unidad de categoría actualizada.' };
+      }
+      if (isNetworkOrOfflineError(null, res)) {
+        return queueOfflineCategoryUnit();
+      }
+      setCategoryUnits(prev => {
+        const next = { ...prev };
+        if (prevUnit === undefined) delete next[category];
+        else next[category] = prevUnit;
+        return next;
+      });
+      const errData = await safeParseJson(res);
+      return { success: false, message: errData.error || 'No se pudo actualizar la unidad de la categoría.' };
     } catch (error) {
       if (isNetworkOrOfflineError(error)) {
-        enqueueOfflineOperation({
-          type: 'UPDATE_CATEGORY_UNIT',
-          module: 'settings',
-          label: `Cambiar unidad de categoría ${category} a ${unit}`,
-          method: 'PUT',
-          endpoint: `/api/config/categories/${encodeURIComponent(category)}`,
-          body: { unit_type: unit },
-          entityId: category,
-          userId: currentUser?.id,
-          username: currentUser?.username
-        });
+        return queueOfflineCategoryUnit();
       }
+      setCategoryUnits(prev => {
+        const next = { ...prev };
+        if (prevUnit === undefined) delete next[category];
+        else next[category] = prevUnit;
+        return next;
+      });
       console.error('Error updating category unit:', error);
+      return { success: false, message: 'Error de conexión con el servidor.' };
     }
   };
 
@@ -2201,7 +2268,7 @@ export const InventoryProvider = ({ children }) => {
       if (isNetworkOrOfflineError(null, res)) {
         return queueOfflineDailyCut();
       }
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (res.ok && data.success) {
         await fetchDailyCuts();
         return { success: true, ...data };
@@ -2259,7 +2326,7 @@ export const InventoryProvider = ({ children }) => {
       if (isNetworkOrOfflineError(null, res)) {
         return queueOfflineUpdateCut();
       }
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (res.ok && data.success) {
         await fetchDailyCuts();
         return { success: true, ...data };
@@ -2283,7 +2350,7 @@ export const InventoryProvider = ({ children }) => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ isLocked, reason })
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (res.ok && data.success) {
         await fetchDailyCuts();
         return { success: true, isLocked: data.isLocked };
@@ -2295,13 +2362,15 @@ export const InventoryProvider = ({ children }) => {
   };
 
   const deleteDailyCut = async (id) => {
+    const guard = ensureOnlineForSensitiveAction('eliminar un corte diario');
+    if (!guard.allowed) return { success: false, message: guard.message };
     try {
       const res = await apiFetch(`${API_BASE_URL}/api/daily-cuts/${id}`, { method: 'DELETE' });
       if (res.ok) {
         await fetchDailyCuts();
         return { success: true };
       }
-      const errData = await res.json().catch(() => ({}));
+      const errData = await safeParseJson(res);
       return { success: false, message: errData.error || 'No se pudo eliminar el corte diario.' };
     } catch (e) {
       console.error('Error deleting daily cut:', e);
@@ -2354,6 +2423,52 @@ export const InventoryProvider = ({ children }) => {
     }
   }, []);
 
+  const fetchVersions = useCallback(async () => {
+    try {
+      const [verResp, base] = await Promise.all([
+        apiFetch(`${API_BASE_URL}/api/versions`),
+        loadSystemChangelog()
+      ]);
+      if (verResp.ok) {
+        const versionsRes = await verResp.json().catch(() => null);
+        if (Array.isArray(versionsRes)) {
+          const merged = mergeChangelog(versionsRes, base);
+          setVersions(merged);
+          return merged;
+        }
+      }
+    } catch (e) {
+      console.error('Error fetching versions:', e);
+    }
+    return null;
+  }, []);
+
+  const fetchSettingsAndConfig = useCallback(async () => {
+    try {
+      const [configRes, settingsRes] = await Promise.all([
+        fetchJsonOrNull(`${API_BASE_URL}/api/config`),
+        fetchJsonOrNull(`${API_BASE_URL}/api/settings`),
+        fetchContractRates()
+      ]);
+      if (configRes && !configRes.error) {
+        if (Array.isArray(configRes.categories)) {
+          setCategories(configRes.categories.map(c => c.name));
+          const units = {};
+          configRes.categories.forEach(c => { units[c.name] = c.unit_type; });
+          setCategoryUnits(units);
+        }
+        if (Array.isArray(configRes.docTypes)) {
+          setDocumentTypes(configRes.docTypes.map(d => d.name));
+        }
+      }
+      if (settingsRes && !settingsRes.error && settingsRes.name) {
+        setSettings(settingsRes);
+      }
+    } catch (e) {
+      console.error('Error fetching settings and config:', e);
+    }
+  }, [fetchJsonOrNull, fetchContractRates]);
+
   const refreshModule = useCallback(async (moduleName) => {
     if (!currentUserId) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
@@ -2376,11 +2491,24 @@ export const InventoryProvider = ({ children }) => {
         case 'roles':
         case 'security-users':
         case 'security-roles':
+        case 'security-access':
           await Promise.all([fetchUsers(), fetchRoles()]);
           break;
         case 'security':
         case 'security-sessions':
           await Promise.all([fetchUsers(), fetchRoles(), fetchActiveSessions()]);
+          break;
+        case 'security-logs':
+          await fetchSystemLogs();
+          break;
+        case 'security-notifications':
+          await fetchNotifications();
+          break;
+        case 'security-changelog':
+          await fetchVersions();
+          break;
+        case 'settings':
+          await fetchSettingsAndConfig();
           break;
         case 'summary2':
         case 'cut-history':
@@ -2402,6 +2530,10 @@ export const InventoryProvider = ({ children }) => {
     fetchUsers,
     fetchRoles,
     fetchActiveSessions,
+    fetchSystemLogs,
+    fetchNotifications,
+    fetchVersions,
+    fetchSettingsAndConfig,
     fetchDailyCuts,
     fetchInsuranceCuts
   ]);
@@ -2456,7 +2588,7 @@ export const InventoryProvider = ({ children }) => {
       if (isNetworkOrOfflineError(null, res)) {
         return queueOfflineInsuranceCut();
       }
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (res.ok && data.success) {
         await fetchInsuranceCuts();
         return { success: true, ...data };
@@ -2525,7 +2657,7 @@ export const InventoryProvider = ({ children }) => {
       if (isNetworkOrOfflineError(null, res)) {
         return queueOfflineUpdateInsCut();
       }
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (res.ok && data.success) {
         await fetchInsuranceCuts();
         return { success: true, ...data };
@@ -2549,7 +2681,7 @@ export const InventoryProvider = ({ children }) => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ isLocked, reason })
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (res.ok && data.success) {
         await fetchInsuranceCuts();
         return { success: true, isLocked: data.isLocked };
@@ -2561,13 +2693,15 @@ export const InventoryProvider = ({ children }) => {
   };
 
   const deleteInsuranceCut = async (id) => {
+    const guard = ensureOnlineForSensitiveAction('eliminar un corte de seguro');
+    if (!guard.allowed) return { success: false, message: guard.message };
     try {
       const res = await apiFetch(`${API_BASE_URL}/api/insurance-cuts/${id}`, { method: 'DELETE' });
       if (res.ok) {
         await fetchInsuranceCuts();
         return { success: true };
       }
-      const errData = await res.json().catch(() => ({}));
+      const errData = await safeParseJson(res);
       return { success: false, message: errData.error || 'No se pudo eliminar el corte de seguro.' };
     } catch (e) {
       console.error('Error deleting insurance cut:', e);
@@ -2610,21 +2744,13 @@ export const InventoryProvider = ({ children }) => {
         body: JSON.stringify({ username: cleanUser, identifier: cleanUser, password: cleanPass })
       });
 
-      const data = await res.json().catch(() => ({}));
+      const data = await safeParseJson(res);
 
       if (res.ok && data.success) {
-        try {
-          const prevSaved = JSON.parse(localStorage.getItem('inv_current_user') || 'null');
-          if (prevSaved?.id && String(prevSaved.id) !== String(data.user?.id)) {
-            clearSensitiveOfflineSnapshots();
-          }
-        } catch {
-          // noop
-        }
+        await clearSensitiveOfflineSnapshots();
         localStorage.setItem('inv_token', data.token);
         localStorage.setItem('inv_current_user', JSON.stringify(data.user));
         localStorage.setItem('inv_session_id', data.sessionId);
-        saveLocalSnapshot('lastAuthUser', data.user);
         setActiveOfflineUser(data.user);
         setCurrentUser(data.user);
         setSessionId(data.sessionId);
@@ -2656,7 +2782,7 @@ export const InventoryProvider = ({ children }) => {
       console.error('Logout error:', e);
     } finally {
       // Proteger las operaciones pendientes del usuario saliente sin eliminarlas y purgar snapshots sensibles
-      clearSensitiveSessionState({ loggedOut: true });
+      await clearSensitiveSessionState({ loggedOut: true });
       localStorage.removeItem('inv_current_user');
       localStorage.removeItem('inv_session_id');
       localStorage.removeItem('inv_token');
@@ -2668,17 +2794,21 @@ export const InventoryProvider = ({ children }) => {
     [products]
   );
   const downloadBackup = async () => {
+    const guard = ensureOnlineForSensitiveAction('descargar copia de seguridad');
+    if (!guard.allowed) {
+      throw new Error(guard.message);
+    }
     try {
       const res = await apiFetch(`${API_BASE_URL}/api/system/backup`);
       if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
+        const errData = await safeParseJson(res);
         throw new Error(errData.error || 'Error al generar la copia de seguridad');
       }
-      const data = await res.json();
+      const data = await safeParseJson(res);
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      const filename = `backup_inventario_${new Date().toISOString().slice(0, 10)}_${Date.now()}.json`;
+      const filename = `backup_inventario_${toLocalDateISO()}_${Date.now()}.json`;
       a.href = url;
       a.download = filename;
       document.body.appendChild(a);
@@ -2703,7 +2833,7 @@ export const InventoryProvider = ({ children }) => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ backup: backupData })
       });
-      const data = await res.json();
+      const data = await safeParseJson(res);
       if (!res.ok) {
         throw new Error(data.error || 'Error al restaurar la copia de seguridad');
       }
@@ -2779,7 +2909,8 @@ export const InventoryProvider = ({ children }) => {
     users,
     roles,
     currentUser,
-    isAdmin: isUserAdmin(currentUser),
+    sessionId,
+    isAdmin: isStrictAdmin(currentUser),
     isUserAdmin,
     settings,
     categoryUnits,
@@ -2788,6 +2919,7 @@ export const InventoryProvider = ({ children }) => {
     dailyCuts,
     insuranceCuts,
     systemLogs,
+    recentFailedLogins,
     activeSessions,
     notifications,
     unreadNotificationsCount,
@@ -2899,11 +3031,19 @@ export const InventoryProvider = ({ children }) => {
     dailyCuts,
     insuranceCuts,
     systemLogs,
+    recentFailedLogins,
     activeSessions,
     notifications,
     unreadNotificationsCount,
     loading,
     sessionId,
+    isUserAdmin,
+    hasPermission,
+    canView,
+    canCreate,
+    canEdit,
+    canDelete,
+    canExport,
     cutHistoryModalOpen,
     openCutHistoryModal,
     closeCutHistoryModal,

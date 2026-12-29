@@ -3,6 +3,7 @@ import { useInventory } from '../../../context/InventoryContext';
 import { Save, X, Check, Eye, Plus, Edit2, Trash2, Shield, Layers, Sparkles } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { SYSTEM_MODULES, GROUPS_ORDER } from '../../../config/modules';
+import { getEffectiveInitialModulePerm } from '../../../utils/rbacUtils';
 
 const RoleForm = ({ onCancel, initialData }) => {
   const { addRole, updateRole } = useInventory();
@@ -15,17 +16,16 @@ const RoleForm = ({ onCancel, initialData }) => {
     const isAdminRole = String(initialData?.name || '').toLowerCase() === 'administrador' || String(initialData?.name || '').toLowerCase() === 'admin';
     const formatted = {};
     SYSTEM_MODULES.forEach(m => {
-      const modPerm = base[m.id];
-      const legacySecPerm = (m.id.startsWith('security-') && base['security']) ? base['security'] : null;
-      const activePerm = modPerm || legacySecPerm;
+      const activePerm = getEffectiveInitialModulePerm(base, m.id);
       const hasExplicit = activePerm !== undefined && activePerm !== null && typeof activePerm === 'object';
+      const hasAll = hasExplicit && activePerm.all === true;
 
       formatted[m.id] = {
-        view: hasExplicit ? Boolean(activePerm.view) : isAdminRole,
-        create: hasExplicit ? Boolean(activePerm.create) : (isAdminRole && m.actions.includes('create')),
-        edit: hasExplicit ? Boolean(activePerm.edit) : (isAdminRole && m.actions.includes('edit')),
-        delete: hasExplicit ? Boolean(activePerm.delete) : (isAdminRole && m.actions.includes('delete')),
-        export: hasExplicit ? Boolean(activePerm.export) : (isAdminRole && m.actions.includes('export'))
+        view: hasExplicit ? Boolean(activePerm.view || hasAll) : isAdminRole,
+        create: hasExplicit ? Boolean((activePerm.create || hasAll) && m.actions.includes('create')) : (isAdminRole && m.actions.includes('create')),
+        edit: hasExplicit ? Boolean((activePerm.edit || hasAll) && m.actions.includes('edit')) : (isAdminRole && m.actions.includes('edit')),
+        delete: hasExplicit ? Boolean((activePerm.delete || hasAll) && m.actions.includes('delete')) : (isAdminRole && m.actions.includes('delete')),
+        export: hasExplicit ? Boolean((activePerm.export || hasAll) && m.actions.includes('export')) : (isAdminRole && m.actions.includes('export'))
       };
     });
     return formatted;

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useInventory } from '../../../context/InventoryContext';
 import { Users, Wifi, LogOut, Clock, Globe, Shield, RefreshCw, Smartphone, Monitor } from 'lucide-react';
 import { toast } from 'react-hot-toast';
@@ -7,6 +7,7 @@ import { confirmAction } from '../../Common/ConfirmDialog';
 const ConnectedUsers = () => {
   const { activeSessions, fetchActiveSessions, disconnectSession, sessionId, canDelete } = useInventory();
   const [loading, setLoading] = useState(false);
+  const isMountedRef = useRef(true);
 
   const allowDisconnect = canDelete('security-sessions');
   const currentSessionId =
@@ -15,22 +16,31 @@ const ConnectedUsers = () => {
       ? (sessionStorage.getItem('inv_session_id') || localStorage.getItem('inv_session_id'))
       : null);
 
-  const loadSessions = async () => {
+  const loadSessions = useCallback(async () => {
+    if (!isMountedRef.current) return;
     setLoading(true);
     try {
       await fetchActiveSessions();
-    } catch (e) {
-      toast.error('Error al actualizar sesiones');
+    } catch {
+      if (isMountedRef.current) {
+        toast.error('Error al actualizar sesiones');
+      }
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
-  };
+  }, [fetchActiveSessions]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     loadSessions();
     const interval = setInterval(loadSessions, 30000); // refresh every 30s
-    return () => clearInterval(interval);
-  }, []);
+    return () => {
+      isMountedRef.current = false;
+      clearInterval(interval);
+    };
+  }, [loadSessions]);
 
   const handleDisconnect = async (session) => {
     if (!allowDisconnect) return;
@@ -45,7 +55,7 @@ const ConnectedUsers = () => {
       if (res.success) {
         toast.success('Sesión finalizada con éxito');
       } else {
-        toast.error('Error al finalizar sesión');
+        toast.error(res.message || 'Error al finalizar sesión');
       }
     }
   };
@@ -68,7 +78,7 @@ const ConnectedUsers = () => {
             Monitor en tiempo real de los usuarios conectados al sistema y sus dispositivos.
           </p>
         </div>
-        <button className="btn btn-outline" onClick={loadSessions} disabled={loading}>
+        <button type="button" className="btn btn-outline" onClick={loadSessions} disabled={loading}>
           <RefreshCw size={16} className={loading ? 'spin' : ''} /> Actualizar
         </button>
       </div>

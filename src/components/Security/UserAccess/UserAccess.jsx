@@ -3,10 +3,11 @@ import { useInventory } from '../../../context/InventoryContext';
 import { GitBranch, Save, Check, X, User, Sparkles, Eye, Plus, Edit2, Trash2, Download, Shield, Layers } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { SYSTEM_MODULES, GROUPS_ORDER } from '../../../config/modules';
+import { getEffectiveInitialModulePerm, isStrictAdmin } from '../../../utils/rbacUtils';
 
 const UserAccess = ({ initialSelectedUserId }) => {
-  const { users, roles, fetchUsers, updateUserPermissions, currentUser, canEdit } = useInventory();
-  const allowEdit = canEdit('security-access');
+  const { users, roles, fetchUsers, updateUserPermissions, currentUser, isAdmin, canEdit } = useInventory();
+  const allowEdit = isAdmin && canEdit('security-access');
   const [selectedUserId, setSelectedUserId] = useState(initialSelectedUserId ? String(initialSelectedUserId) : '');
   const [permissions, setPermissions] = useState({});
   const [saving, setSaving] = useState(false);
@@ -35,28 +36,21 @@ const UserAccess = ({ initialSelectedUserId }) => {
         ))
       );
       const basePerms = selectedUser.permissions || userRole?.permissions || {};
-      const isAdminUser = 
-        selectedUser.role === 'admin' || 
-        String(selectedUser.role || '').toLowerCase() === 'administrador' || 
-        String(selectedUser.roleName || '').toLowerCase() === 'administrador' || 
-        String(userRole?.name || '').toLowerCase() === 'administrador' ||
-        String(selectedUser.username || '').toLowerCase() === 'admin' ||
-        selectedUser.role_id === 1;
+      const isAdminUser = isStrictAdmin(selectedUser);
 
       const formatted = {};
       SYSTEM_MODULES.forEach(m => {
-        const modPerm = basePerms[m.id];
-        const legacySecPerm = (m.id.startsWith('security-') && basePerms['security']) ? basePerms['security'] : null;
-        const activePerm = modPerm || legacySecPerm;
+        const activePerm = getEffectiveInitialModulePerm(basePerms, m.id);
         const hasExplicit = activePerm !== undefined && activePerm !== null && typeof activePerm === 'object';
+        const hasAll = hasExplicit && activePerm.all === true;
         const isDefaultAdmin = isAdminUser && !selectedUser.permissions;
 
         formatted[m.id] = {
-          view: hasExplicit ? Boolean(activePerm.view) : isDefaultAdmin,
-          create: hasExplicit ? Boolean(activePerm.create) : (isDefaultAdmin && m.actions.includes('create')),
-          edit: hasExplicit ? Boolean(activePerm.edit) : (isDefaultAdmin && m.actions.includes('edit')),
-          delete: hasExplicit ? Boolean(activePerm.delete) : (isDefaultAdmin && m.actions.includes('delete')),
-          export: hasExplicit ? Boolean(activePerm.export) : (isDefaultAdmin && m.actions.includes('export'))
+          view: hasExplicit ? Boolean(activePerm.view || hasAll) : isDefaultAdmin,
+          create: hasExplicit ? Boolean((activePerm.create || hasAll) && m.actions.includes('create')) : (isDefaultAdmin && m.actions.includes('create')),
+          edit: hasExplicit ? Boolean((activePerm.edit || hasAll) && m.actions.includes('edit')) : (isDefaultAdmin && m.actions.includes('edit')),
+          delete: hasExplicit ? Boolean((activePerm.delete || hasAll) && m.actions.includes('delete')) : (isDefaultAdmin && m.actions.includes('delete')),
+          export: hasExplicit ? Boolean((activePerm.export || hasAll) && m.actions.includes('export')) : (isDefaultAdmin && m.actions.includes('export'))
         };
       });
       setPermissions(formatted);
@@ -144,7 +138,7 @@ const UserAccess = ({ initialSelectedUserId }) => {
       if (res.success) {
         toast.success(`Permisos guardados para '${selectedUser?.username}'`);
       } else {
-        toast.error('Error al guardar permisos.');
+        toast.error(res.message || 'Error al guardar permisos.');
       }
     } catch (e) {
       toast.error('Ocurrió un error inesperado.');

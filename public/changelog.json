@@ -1,5 +1,23 @@
 [
   {
+    "id": "6ce620c",
+    "commit": "6ce620c",
+    "fullCommit": "6ce620c9256731daa40e2290d1f847f7dce11b3d",
+    "description": "Eliminar commits de bump e integrar versionado idempotente por lanzamiento",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-29",
+    "time": "11:06",
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "improvement",
+        "text": "Eliminar commits de bump e integrar versionado idempotente por lanzamiento"
+      }
+    ],
+    "version": "v2.7.205",
+    "isOfficial": true
+  },
+  {
     "id": "957dc73",
     "commit": "957dc73",
     "fullCommit": "957dc7346be00e1927c9d3f8c8bef3eaa2a4c36c",
@@ -177,7 +195,7 @@
       }
     ],
     "version": "v2.7.195",
-    "isOfficial": true
+    "isOfficial": false
   },
   {
     "id": "6d65b10",
@@ -2683,24 +2701,6 @@
       }
     ],
     "version": "v2.7.56",
-    "isOfficial": false
-  },
-  {
-    "id": "ddffd56",
-    "commit": "ddffd56",
-    "fullCommit": "ddffd56a57e41e3f280afca1956564bad9c7fefe",
-    "description": "Agregacion de busquedas",
-    "author": "Roberto",
-    "date": "2026-03-19",
-    "time": "16:17",
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Agregacion de busquedas"
-      }
-    ],
-    "version": "v2.7.55",
     "isOfficial": false
   }
 ]

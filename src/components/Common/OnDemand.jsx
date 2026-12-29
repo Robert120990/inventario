@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { useSyncStatus } from '../../context/InventoryContext';
-import { formatDate } from '../../utils/formatUtils';
+import { formatDate, toLocalDateISO } from '../../utils/formatUtils';
 import { confirmAction } from './ConfirmDialog';
 
 const formatSyncTimeLabel = (isoStr) => {
@@ -80,6 +80,7 @@ export function OnDemand() {
   const dbConnected = onDemandStatus?.dbConnected !== false;
   const isSyncing = Boolean(onDemandStatus?.isSyncing);
   const waitingAuth = Boolean(onDemandStatus?.waitingAuth);
+  const storageWarning = onDemandStatus?.storageWarning || null;
 
   const safeQueue = Array.isArray(offlineQueue) ? offlineQueue : [];
   const safeSynced = Array.isArray(syncedHistory) ? syncedHistory : [];
@@ -168,7 +169,7 @@ export function OnDemand() {
   };
 
   const handleCheckConnection = async () => {
-    const status = await checkOnDemandConnection();
+    const status = await checkOnDemandConnection({ autoSync: false });
     if (status.isOnline && status.isPageAccessible && status.dbConnected) {
       toast.success('¡Conexión restablecida con la página web!');
       if (totalQueueCount > 0) {
@@ -205,7 +206,7 @@ export function OnDemand() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `ondemand-cambios-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `ondemand-cambios-${toLocalDateISO()}.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -249,6 +250,7 @@ export function OnDemand() {
     isOfflineOrUnreachable ||
     totalQueueCount > 0 ||
     waitingAuth ||
+    Boolean(storageWarning) ||
     Boolean(recentSyncBanner);
 
   // Configuración visual para banner prominente
@@ -388,6 +390,22 @@ export function OnDemand() {
               <div style={{ fontSize: '0.77rem', opacity: 0.94, marginTop: '0.15rem' }}>
                 {subtitleText}
               </div>
+              {storageWarning && (
+                <div
+                  role="alert"
+                  style={{
+                    fontSize: '0.75rem',
+                    marginTop: '0.35rem',
+                    padding: '0.35rem 0.6rem',
+                    borderRadius: '4px',
+                    backgroundColor: '#7f1d1d',
+                    border: '1px solid #fca5a5',
+                    fontWeight: 700
+                  }}
+                >
+                  ⚠ {storageWarning}
+                </div>
+              )}
               {isOfflineOrUnreachable && (
                 <div
                   style={{
@@ -676,6 +694,28 @@ export function OnDemand() {
               </div>
 
               <div style={{ padding: '0.85rem 1.25rem' }}>
+                {storageWarning && (
+                  <div
+                    role="alert"
+                    style={{
+                      backgroundColor: 'var(--color-danger-bg)',
+                      border: '1px solid var(--color-danger)',
+                      borderRadius: 'var(--radius)',
+                      padding: '0.6rem 0.85rem',
+                      marginBottom: '0.75rem',
+                      fontSize: '0.77rem',
+                      color: 'var(--color-danger)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.5rem',
+                      fontWeight: 600
+                    }}
+                  >
+                    <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+                    <span>{storageWarning}</span>
+                  </div>
+                )}
+
                 {/* Aviso si existen operaciones resguardadas de otra cuenta en este navegador */}
                 {otherAccountsCount > 0 && (
                   <div

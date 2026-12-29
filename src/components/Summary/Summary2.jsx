@@ -5,7 +5,7 @@ import {
   Snowflake, Lock, Unlock, History, RotateCcw, Save, Receipt,
   CheckCircle2, RefreshCw, Search, X, Check, Eye, Pencil, Plus, Trash2, Zap, Mail, ClipboardCopy
 } from 'lucide-react';
-import { formatDate, formatCurrency, formatPrice } from '../../utils/formatUtils';
+import { formatDate, formatCurrency, formatPrice, round2 } from '../../utils/formatUtils';
 import { CONTRACT_INFO, EXTRA_SERVICE_PRESETS, resolveServiceDetails } from '../../utils/contractRates';
 import { toast } from 'react-hot-toast';
 import { DatePicker, DateQuickPresets, getLocalDateStr } from '../Common/DatePicker';
@@ -23,12 +23,24 @@ import { buildDailyCutEmailTables } from '../../utils/emailSystemDataBuilders';
 import { ensureCascadingIntegrity, calculateStorageTotals } from '../../utils/summary2Engine';
 import { exportSummary2PDF, exportSummary2Word } from '../../utils/summary2Exporters';
 
+const AUTO_DAILY_CUT_TITLE_RE = /^Corte\s+\d{2}\/\d{2}\/\d{4}\s+al\s+\d{2}\/\d{2}\/\d{4}$/i;
+
+const attachServiceUids = (rows) => {
+  if (!Array.isArray(rows)) return [];
+  return rows.map((s, idx) => (
+    s && s._uid
+      ? s
+      : { ...s, _uid: s?.id ? `srv-${s.id}` : `srv-${idx}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}` }
+  ));
+};
+
 const Summary2 = ({ openHistoryOnLoad }) => {
   const { 
     products, 
     movements, 
     categoryUnits, 
     canExport, 
+    canView,
     canCreate,
     canEdit,
     dailyCuts,
@@ -45,6 +57,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
   } = useInventory();
   
   const allowExport = canExport('summary2');
+  const canSendEmail = Boolean((canView && canView('email')) || (canCreate && canCreate('email')) || (canEdit && canEdit('email')));
   const allowCreateCut = Boolean((canCreate && canCreate('summary2')) || (canEdit && canEdit('summary2')));
   const allowEditCut = Boolean(canEdit && canEdit('summary2'));
   const allowEditMovement = canEdit ? canEdit('movements') : true;
@@ -96,6 +109,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
   const [editingMovement, setEditingMovement] = useState(null);
   
   const autoSaveTimerRef = useRef(null);
+  const saveStatusTimerRef = useRef(null);
   const pendingDateSyncRef = useRef(false);
   const activeCutRef = useRef(selectedCutForSummary || null);
   const isLockedRef = useRef(true);
@@ -127,9 +141,27 @@ const Summary2 = ({ openHistoryOnLoad }) => {
   useEffect(() => {
     return () => {
       if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+      if (saveStatusTimerRef.current) clearTimeout(saveStatusTimerRef.current);
       if (setActiveDailyCutId) setActiveDailyCutId(null);
     };
   }, [setActiveDailyCutId]);
+
+  // Accesibilidad: cerrar modales activos con la tecla Escape (del más interno al más externo)
+  useEffect(() => {
+    if (!editingMovement && !movementModalParams && !freezeModalOpen) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key !== 'Escape') return;
+      if (editingMovement) {
+        setEditingMovement(null);
+      } else if (movementModalParams) {
+        setMovementModalParams(null);
+      } else if (freezeModalOpen && !isSavingCut) {
+        setFreezeModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingMovement, movementModalParams, freezeModalOpen, isSavingCut]);
 
   // Cargar cortes registrados al iniciar solo si aún no se hidrataron desde el contexto/módulo
   useEffect(() => {
@@ -429,14 +461,15 @@ const Summary2 = ({ openHistoryOnLoad }) => {
     movements.forEach(m => {
       const mDateStr = String(m.date || '').split('T')[0];
       if (mDateStr >= startDate && mDateStr <= endDate && m.services && m.services.length > 0) {
-        m.services.forEach(s => {
+        m.services.forEach((s, sIdx) => {
           const res = resolveServiceDetails(s);
           services.push({
+            _uid: s.id ? `live-${s.id}` : `live-${m.id || mDateStr}-${sIdx}`,
             date: mDateStr,
             description: res.description,
             quantity: res.quantity,
             unitPrice: res.unitPrice,
-            value: Number(res.value || 0),
+            value: round2(res.value),
             ref: m.refNumber ? `${m.refType || 'Doc'} #${m.refNumber}` : ''
           });
         });
@@ -480,29 +513,32 @@ const Summary2 = ({ openHistoryOnLoad }) => {
     [preparadosRows]
   );
 
-  // Totales Servicios Extraordinarios
+  // Totales Servicios Extraordinarios (redondeo canónico round2)
   const totalServicios = useMemo(() => {
-    return servicesData.reduce((acc, s) => acc + (Number(s.value) || 0), 0);
+    return round2(servicesData.reduce((acc, s) => acc + round2(s.value), 0));
   }, [servicesData]);
 
   const totalServiciosQty = useMemo(() => {
-    return servicesData.reduce((acc, s) => acc + (Number(s.quantity) || 1), 0);
+    return servicesData.reduce((acc, s) => {
+      const q = s.quantity !== undefined && s.quantity !== null && s.quantity !== '' ? Number(s.quantity) : 1;
+      return acc + (Number.isFinite(q) ? q : 0);
+    }, 0);
   }, [servicesData]);
 
   const showCongelados = selectedCategory === 'all' || selectedCategory === 'Congelados';
   const showPreparados = selectedCategory === 'all' || selectedCategory === 'Preparados';
 
   // Totales visibles (respetan filtro de categoría para pantalla/exportación filtrada)
-  const reportTotalAlmacenaje = (showCongelados ? congTotals.totalMonto : 0) + (showPreparados ? prepTotals.totalMonto : 0);
-  const reportSubtotal = reportTotalAlmacenaje + totalServicios;
-  const reportIva = reportSubtotal * ivaRate;
-  const reportGrandTotal = reportSubtotal + reportIva;
+  const reportTotalAlmacenaje = round2((showCongelados ? congTotals.totalMonto : 0) + (showPreparados ? prepTotals.totalMonto : 0));
+  const reportSubtotal = round2(reportTotalAlmacenaje + totalServicios);
+  const reportIva = round2(reportSubtotal * ivaRate);
+  const reportGrandTotal = round2(reportSubtotal + reportIva);
 
   // Totales completos del corte (siempre sin filtro para congelar, persistir y facturar en SIPE)
-  const fullTotalAlmacenaje = congTotals.totalMonto + prepTotals.totalMonto;
-  const fullSubtotal = fullTotalAlmacenaje + totalServicios;
-  const fullIva = fullSubtotal * ivaRate;
-  const fullGrandTotal = fullSubtotal + fullIva;
+  const fullTotalAlmacenaje = round2(congTotals.totalMonto + prepTotals.totalMonto);
+  const fullSubtotal = round2(fullTotalAlmacenaje + totalServicios);
+  const fullIva = round2(fullSubtotal * ivaRate);
+  const fullGrandTotal = round2(fullSubtotal + fullIva);
 
   const billingCutData = useMemo(() => {
     if (!activeCut) return null;
@@ -623,15 +659,16 @@ const Summary2 = ({ openHistoryOnLoad }) => {
       const effectiveStart = currentStart || periodInfo.startDate || normalizeDateOnly(targetCut.startDate);
       const effectiveEnd = currentEnd || periodInfo.endDate || normalizeDateOnly(targetCut.endDate);
 
-      const calcCongTotal = cong.reduce((acc, r) => acc + (Number(r.totalMonto) || 0), 0);
-      const calcPrepTotal = prep.reduce((acc, r) => acc + (Number(r.totalMonto) || 0), 0);
-      const calcServTotal = serv.reduce((acc, s) => acc + (Number(s.value) || 0), 0);
-      const calcSub = calcCongTotal + calcPrepTotal + calcServTotal;
-      const calcIva = calcSub * ivaRate;
-      const calcGrand = calcSub + calcIva;
+      const calcCongTotal = round2(cong.reduce((acc, r) => acc + (Number(r.totalMonto) || 0), 0));
+      const calcPrepTotal = round2(prep.reduce((acc, r) => acc + (Number(r.totalMonto) || 0), 0));
+      const calcServTotal = round2(serv.reduce((acc, s) => acc + round2(s.value), 0));
+      const calcTotalAlmacenaje = round2(calcCongTotal + calcPrepTotal);
+      const calcSub = round2(calcTotalAlmacenaje + calcServTotal);
+      const calcIva = round2(calcSub * ivaRate);
+      const calcGrand = round2(calcSub + calcIva);
 
       const totalsPayload = {
-        totalAlmacenaje: calcCongTotal + calcPrepTotal,
+        totalAlmacenaje: calcTotalAlmacenaje,
         subtotal: calcSub,
         iva: calcIva,
         totalGeneral: calcGrand,
@@ -640,9 +677,10 @@ const Summary2 = ({ openHistoryOnLoad }) => {
         serviciosMonto: calcServTotal
       };
 
-      const newTitle = targetCut.title?.startsWith('Corte ') 
+      const trimmedTitle = String(targetCut.title || '').trim();
+      const newTitle = (!trimmedTitle || AUTO_DAILY_CUT_TITLE_RE.test(trimmedTitle))
         ? `Corte ${formatDate(effectiveStart)} al ${formatDate(effectiveEnd)}`
-        : (targetCut.title || `Corte ${formatDate(effectiveStart)} al ${formatDate(effectiveEnd)}`);
+        : trimmedTitle;
 
       const res = await updateDailyCut(targetCut.id, {
         title: newTitle,
@@ -670,7 +708,11 @@ const Summary2 = ({ openHistoryOnLoad }) => {
         }) : prev);
         // Sincronizar lista de cortes en memoria
         fetchDailyCuts().then(cuts => setCutsList(Array.isArray(cuts) ? cuts : []));
-        setTimeout(() => setSaveStatus(null), 3000);
+        if (saveStatusTimerRef.current) clearTimeout(saveStatusTimerRef.current);
+        saveStatusTimerRef.current = setTimeout(() => {
+          saveStatusTimerRef.current = null;
+          setSaveStatus(null);
+        }, 3000);
       } else {
         setSaveStatus(null);
         toast.error('Error al autoguardar cambios en el corte');
@@ -721,7 +763,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
       return;
     }
 
-    const newServices = servicesData.map(s => ({ ...s }));
+    const newServices = attachServiceUids(servicesData.map(s => ({ ...s })));
     const item = { ...newServices[index], _manualEdit: true };
 
     if (field === 'date') {
@@ -734,7 +776,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
 
       const q = Number(field === 'quantity' ? numVal : item.quantity) || 0;
       const p = Number(field === 'unitPrice' ? numVal : item.unitPrice) || 0;
-      item.value = Number((q * p).toFixed(2));
+      item.value = round2(q * p);
     }
 
     newServices[index] = item;
@@ -753,16 +795,22 @@ const Summary2 = ({ openHistoryOnLoad }) => {
       ? String(servicesData[servicesData.length - 1].date).split('T')[0]
       : (endDate || startDate || getLocalDateStr(new Date()));
 
+    const uid = (typeof crypto !== 'undefined' && crypto.randomUUID)
+      ? `srv-${crypto.randomUUID()}`
+      : `srv-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
     const newItem = preset
       ? {
+          _uid: uid,
           date: lastDate,
           description: preset.description,
           quantity: preset.quantity ?? 1,
           unitPrice: preset.unitPrice ?? 0,
-          value: Number(((preset.quantity ?? 1) * (preset.unitPrice ?? 0)).toFixed(2)),
+          value: round2((preset.quantity ?? 1) * (preset.unitPrice ?? 0)),
           _manualEdit: true
         }
       : {
+          _uid: uid,
           date: lastDate,
           description: '',
           quantity: 1,
@@ -771,7 +819,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
           _manualEdit: true
         };
 
-    const newServices = [...servicesData.map(s => ({ ...s })), newItem];
+    const newServices = [...attachServiceUids(servicesData.map(s => ({ ...s }))), newItem];
     setCustomServices(newServices);
     triggerAutoSave(null, null, newServices);
     toast.success(
@@ -788,7 +836,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
       return;
     }
 
-    const newServices = servicesData.filter((_, idx) => idx !== index).map(s => ({ ...s }));
+    const newServices = attachServiceUids(servicesData.filter((_, idx) => idx !== index).map(s => ({ ...s })));
     setCustomServices(newServices);
     triggerAutoSave(null, null, newServices);
     toast.success('Servicio extraordinario eliminado del corte.');
@@ -831,11 +879,15 @@ const Summary2 = ({ openHistoryOnLoad }) => {
             (it.sku && (String(p.sku) === String(it.sku) || String(p.id) === String(it.sku)))
           );
 
+          const configuredUnit = prod ? categoryUnits?.[prod.category] : null;
           const bucket = classifyStorageBucket(prod);
           let belongs = false;
 
           if (bucket) {
             belongs = isCong ? bucket === 'congelados' : bucket === 'preparados';
+          } else if (configuredUnit === 'units' || prod) {
+            // Productos de categoría 'units' u otras categorías catalogadas fuera de Congelados/Preparados no se mezclan
+            belongs = false;
           } else if (isCong) {
             belongs = Number(it.qtyPounds) > 0 && !Number(it.qtyBaskets);
           } else {
@@ -881,7 +933,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
       items: itemRows,
       movementCount: new Set(relevantMovements.map(m => m.id)).size
     };
-  }, [movementModalParams, movements, products, classifyStorageBucket, startDate, endDate]);
+  }, [movementModalParams, movements, products, categoryUnits, classifyStorageBucket, startDate, endDate]);
 
   // Abrir edición del movimiento vinculado desde el visor
   const handleEditMovementById = (movementId) => {
@@ -984,9 +1036,10 @@ const Summary2 = ({ openHistoryOnLoad }) => {
           setStartDate(normalizedCut.startDate);
           setEndDate(normalizedCut.endDate);
           setActiveCut(normalizedCut);
-          setCustomCongelados(ensureCascadingIntegrity(normalizedCut.congeladosData, ratePounds));
-          setCustomPreparados(ensureCascadingIntegrity(normalizedCut.preparadosData, rateBaskets));
-          setCustomServices(normalizedCut.servicesData);
+          // Corte recién creado y bloqueado: preservar saldos congelados verbatim sin re-cascadear
+          setCustomCongelados(Array.isArray(normalizedCut.congeladosData) ? normalizedCut.congeladosData : []);
+          setCustomPreparados(Array.isArray(normalizedCut.preparadosData) ? normalizedCut.preparadosData : []);
+          setCustomServices(attachServiceUids(normalizedCut.servicesData));
           setIsLocked(true);
         }
       } else {
@@ -1046,15 +1099,16 @@ const Summary2 = ({ openHistoryOnLoad }) => {
       const currentEnd = snap.endDate || endDate;
       const currentClient = snap.clientName || clientName;
 
-      const calcCongTotal = cong.reduce((acc, r) => acc + (Number(r.totalMonto) || 0), 0);
-      const calcPrepTotal = prep.reduce((acc, r) => acc + (Number(r.totalMonto) || 0), 0);
-      const calcServTotal = serv.reduce((acc, s) => acc + (Number(s.value) || 0), 0);
-      const calcSub = calcCongTotal + calcPrepTotal + calcServTotal;
-      const calcIva = calcSub * ivaRate;
-      const calcGrand = calcSub + calcIva;
+      const calcCongTotal = round2(cong.reduce((acc, r) => acc + (Number(r.totalMonto) || 0), 0));
+      const calcPrepTotal = round2(prep.reduce((acc, r) => acc + (Number(r.totalMonto) || 0), 0));
+      const calcServTotal = round2(serv.reduce((acc, s) => acc + round2(s.value), 0));
+      const calcTotalAlmacenaje = round2(calcCongTotal + calcPrepTotal);
+      const calcSub = round2(calcTotalAlmacenaje + calcServTotal);
+      const calcIva = round2(calcSub * ivaRate);
+      const calcGrand = round2(calcSub + calcIva);
 
       const totalsPayload = {
-        totalAlmacenaje: calcCongTotal + calcPrepTotal,
+        totalAlmacenaje: calcTotalAlmacenaje,
         subtotal: calcSub,
         iva: calcIva,
         totalGeneral: calcGrand,
@@ -1073,9 +1127,10 @@ const Summary2 = ({ openHistoryOnLoad }) => {
       const effectiveStart = currentStart || periodInfo.startDate || normalizeDateOnly(activeCut.startDate);
       const effectiveEnd = currentEnd || periodInfo.endDate || normalizeDateOnly(activeCut.endDate);
 
-      const newTitle = activeCut.title?.startsWith('Corte ')
+      const trimmedTitle = String(activeCut.title || '').trim();
+      const newTitle = (!trimmedTitle || AUTO_DAILY_CUT_TITLE_RE.test(trimmedTitle))
         ? `Corte ${formatDate(effectiveStart)} al ${formatDate(effectiveEnd)}`
-        : (activeCut.title || `Corte ${formatDate(effectiveStart)} al ${formatDate(effectiveEnd)}`);
+        : trimmedTitle;
 
       const saveRes = await updateDailyCut(activeCut.id, {
         title: newTitle,
@@ -1218,15 +1273,25 @@ const Summary2 = ({ openHistoryOnLoad }) => {
         startDate: resolved.startDate || normalizeDateOnly(selectedCutForSummary.startDate),
         endDate: resolved.endDate || normalizeDateOnly(selectedCutForSummary.endDate)
       };
+      const cutIsLocked = Boolean(normalizedCut.isLocked);
       activeCutRef.current = normalizedCut;
       setStartDate(normalizedCut.startDate);
       setEndDate(normalizedCut.endDate);
       setClientName(normalizedCut.clientName || CONTRACT_INFO.clientName);
       setActiveCut(normalizedCut);
-      setCustomCongelados(ensureCascadingIntegrity(normalizedCut.congeladosData, ratePounds));
-      setCustomPreparados(ensureCascadingIntegrity(normalizedCut.preparadosData, rateBaskets));
-      setCustomServices(normalizedCut.servicesData);
-      setIsLocked(Boolean(normalizedCut.isLocked));
+      // Nunca ejecutar ensureCascadingIntegrity en cortes bloqueados: preservar instantánea congelada verbatim
+      setCustomCongelados(
+        cutIsLocked
+          ? (Array.isArray(normalizedCut.congeladosData) ? normalizedCut.congeladosData : [])
+          : ensureCascadingIntegrity(normalizedCut.congeladosData, ratePounds)
+      );
+      setCustomPreparados(
+        cutIsLocked
+          ? (Array.isArray(normalizedCut.preparadosData) ? normalizedCut.preparadosData : [])
+          : ensureCascadingIntegrity(normalizedCut.preparadosData, rateBaskets)
+      );
+      setCustomServices(attachServiceUids(normalizedCut.servicesData));
+      setIsLocked(cutIsLocked);
       setSaveStatus(null);
       toast.success(`Corte '${normalizedCut.title}' cargado.`);
       setSelectedCutForSummary(null);
@@ -1253,6 +1318,8 @@ const Summary2 = ({ openHistoryOnLoad }) => {
         endDate,
         congeladosRows: showCongelados ? congeladosRows : [],
         preparadosRows: showPreparados ? preparadosRows : [],
+        showCongelados,
+        showPreparados,
         extraServices: servicesData,
         totals: {
           totalAlmacenaje: reportTotalAlmacenaje,
@@ -1279,6 +1346,8 @@ const Summary2 = ({ openHistoryOnLoad }) => {
         endDate,
         congeladosRows: showCongelados ? congeladosRows : [],
         preparadosRows: showPreparados ? preparadosRows : [],
+        showCongelados,
+        showPreparados,
         extraServices: servicesData,
         totals: {
           totalAlmacenaje: reportTotalAlmacenaje,
@@ -1371,6 +1440,8 @@ const Summary2 = ({ openHistoryOnLoad }) => {
       endDate,
       congeladosRows: showCongelados ? congeladosRows : [],
       preparadosRows: showPreparados ? preparadosRows : [],
+      showCongelados,
+      showPreparados,
       extraServices: servicesData,
       totals: {
         totalAlmacenaje: reportTotalAlmacenaje,
@@ -1520,6 +1591,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
           {!activeCut ? (
             allowCreateCut && (
               <button 
+                type="button"
                 className="btn btn-primary" 
                 onClick={handleOpenFreezeModal}
                 title="Congelar y guardar el estado de este período en la base de datos"
@@ -1531,6 +1603,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
             <>
               {allowEditCut && (
                 <button 
+                  type="button"
                   className={`btn ${isLocked ? 'btn-outline' : 'btn-primary'}`}
                   onClick={handleToggleLock}
                   title={isLocked ? 'Desbloquear corte para editar fechas o lecturas' : 'Bloquear y cerrar corte guardando fechas y datos'}
@@ -1548,16 +1621,27 @@ const Summary2 = ({ openHistoryOnLoad }) => {
                   activeCut.dte_numero_control
                 );
                 if (!isBilled && !allowEditCut) return null;
+                const billingDisabled = !isBilled && (!isLocked || saveStatus === 'saving');
+                const billingTooltip = isBilled
+                  ? 'Consultar comprobante DTE-03 emitido en SIPE'
+                  : saveStatus === 'saving'
+                    ? 'Espera a que finalice el autoguardado antes de facturar en SIPE'
+                    : !isLocked
+                      ? 'Debes bloquear y cerrar el corte antes de emitir el DTE en SIPE'
+                      : 'Emitir Comprobante de Crédito Fiscal (DTE-03) en SIPE como Inversiones LIL';
                 return (
                   <button
+                    type="button"
                     className="btn btn-primary"
+                    disabled={billingDisabled}
                     style={{
-                      backgroundColor: isBilled ? '#059669' : '#10b981',
-                      borderColor: isBilled ? '#059669' : '#10b981',
-                      color: '#ffffff'
+                      backgroundColor: billingDisabled ? '#64748b' : (isBilled ? '#059669' : '#10b981'),
+                      borderColor: billingDisabled ? '#64748b' : (isBilled ? '#059669' : '#10b981'),
+                      color: '#ffffff',
+                      opacity: billingDisabled ? 0.65 : 1
                     }}
                     onClick={() => setBillingModalOpen(true)}
-                    title={isBilled ? 'Consultar comprobante DTE-03 emitido en SIPE' : 'Emitir Comprobante de Crédito Fiscal (DTE-03) en SIPE como Inversiones LIL'}
+                    title={billingTooltip}
                   >
                     <Receipt size={18} />
                     {isBilled ? 'Ver DTE Emitido' : 'Facturar en SIPE (LIL)'}
@@ -1569,6 +1653,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
 
           {/* Botón Historial de Cortes */}
           <button 
+            type="button"
             className="btn btn-outline" 
             onClick={openCutHistoryModal}
             title="Ver historial de cortes diarios congelados"
@@ -1578,16 +1663,16 @@ const Summary2 = ({ openHistoryOnLoad }) => {
 
           {allowExport && (
             <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-              <button className="btn btn-outline" onClick={handleExportXLSX} title="Descargar en Excel (.xlsx)">
+              <button type="button" className="btn btn-outline" onClick={handleExportXLSX} title="Descargar en Excel (.xlsx)">
                 <FileSpreadsheet size={16} /> Excel
               </button>
-              <button className="btn btn-outline" onClick={handleExportCSV} title="Descargar en CSV">
+              <button type="button" className="btn btn-outline" onClick={handleExportCSV} title="Descargar en CSV">
                 <Download size={16} /> CSV
               </button>
-              <button className="btn btn-outline" onClick={handleExportPDF} title="Descargar reporte en PDF">
+              <button type="button" className="btn btn-outline" onClick={handleExportPDF} title="Descargar reporte en PDF">
                 <FileOutput size={16} /> PDF
               </button>
-              <button className="btn btn-outline" onClick={handleExportWord} title="Descargar reporte en Word">
+              <button type="button" className="btn btn-outline" onClick={handleExportWord} title="Descargar reporte en Word">
                 <FileText size={16} /> Word
               </button>
               <button
@@ -1622,14 +1707,16 @@ const Summary2 = ({ openHistoryOnLoad }) => {
               >
                 <ClipboardCopy size={16} /> Copiar Datos
               </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => setEmailModalOpen(true)}
-                title="Enviar corte diario por correo electrónico (SMTP)"
-              >
-                <Mail size={16} /> Enviar Correo
-              </button>
+              {canSendEmail && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => setEmailModalOpen(true)}
+                  title="Enviar corte diario por correo electrónico (SMTP)"
+                >
+                  <Mail size={16} /> Enviar Correo
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1675,7 +1762,8 @@ const Summary2 = ({ openHistoryOnLoad }) => {
                   (activeCut.dte_status && activeCut.dte_status !== 'UNBILLED') ||
                   activeCut.dteNumeroControl ||
                   activeCut.dte_numero_control) && (
-                  <span
+                  <button
+                    type="button"
                     onClick={() => setBillingModalOpen(true)}
                     style={{
                       fontSize: '0.7rem',
@@ -1694,7 +1782,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
                   >
                     <CheckCircle2 size={12} />
                     Facturado DTE: {activeCut.dteNumeroControl || activeCut.dte_numero_control || activeCut.dteStatus || activeCut.dte_status}
-                  </span>
+                  </button>
                 )}
                 {saveStatus === 'saving' && (
                   <span className="badge badge-warning" style={{ fontSize: '0.7rem', display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
@@ -1716,6 +1804,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
           <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
             {!isLocked && allowEditCut && (
               <button
+                type="button"
                 className="btn btn-outline"
                 style={{
                   fontSize: '0.8rem',
@@ -1729,26 +1818,42 @@ const Summary2 = ({ openHistoryOnLoad }) => {
                 <RefreshCw size={14} /> Sincronizar con Movimientos
               </button>
             )}
-            {(allowEditCut ||
-              (activeCut.dteStatus && activeCut.dteStatus !== 'UNBILLED') ||
-              (activeCut.dte_status && activeCut.dte_status !== 'UNBILLED') ||
-              activeCut.dteNumeroControl ||
-              activeCut.dte_numero_control) && (
-              <button
-                className="btn btn-outline"
-                style={{
-                  fontSize: '0.8rem',
-                  padding: '0.4rem 0.75rem',
-                  borderColor: 'rgba(16, 185, 129, 0.45)',
-                  color: '#059669'
-                }}
-                onClick={() => setBillingModalOpen(true)}
-                title="Abrir módulo de Facturación Electrónica SIPE (DTE-03)"
-              >
-                <Receipt size={14} /> Facturación SIPE
-              </button>
-            )}
+            {(() => {
+              const isBilled = Boolean(
+                (activeCut.dteStatus && activeCut.dteStatus !== 'UNBILLED') ||
+                (activeCut.dte_status && activeCut.dte_status !== 'UNBILLED') ||
+                activeCut.dteNumeroControl ||
+                activeCut.dte_numero_control
+              );
+              if (!allowEditCut && !isBilled) return null;
+              const billingDisabled = !isBilled && (!isLocked || saveStatus === 'saving');
+              return (
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  disabled={billingDisabled}
+                  style={{
+                    fontSize: '0.8rem',
+                    padding: '0.4rem 0.75rem',
+                    borderColor: billingDisabled ? 'var(--color-border)' : 'rgba(16, 185, 129, 0.45)',
+                    color: billingDisabled ? 'var(--color-text-muted)' : '#059669',
+                    opacity: billingDisabled ? 0.6 : 1
+                  }}
+                  onClick={() => setBillingModalOpen(true)}
+                  title={
+                    billingDisabled
+                      ? (saveStatus === 'saving'
+                          ? 'Espera a que finalice el autoguardado antes de facturar en SIPE'
+                          : 'Debes bloquear y cerrar el corte antes de emitir el DTE en SIPE')
+                      : 'Abrir módulo de Facturación Electrónica SIPE (DTE-03)'
+                  }
+                >
+                  <Receipt size={14} /> Facturación SIPE
+                </button>
+              );
+            })()}
             <button 
+              type="button"
               className="btn btn-outline" 
               style={{ fontSize: '0.8rem', padding: '0.4rem 0.75rem' }} 
               onClick={() => handleBackToLive(false)}
@@ -2482,7 +2587,7 @@ const Summary2 = ({ openHistoryOnLoad }) => {
                   </tr>
                 ) : (
                   servicesData.map((s, idx) => (
-                    <tr key={idx}>
+                    <tr key={s._uid || `srv-row-${idx}`}>
                       <td style={{ fontWeight: '500' }}>
                         {activeCut && !isLocked ? (
                           <div style={{ minWidth: '155px' }}>
@@ -3093,25 +3198,30 @@ const Summary2 = ({ openHistoryOnLoad }) => {
           MODAL: EDITAR MOVIMIENTO VINCULADO (LAPICITO EN EL VISOR)
           ========================================================================= */}
       {editingMovement && (
-        <div className="modal-overlay" style={{ zIndex: 1300 }}>
+        <div
+          className="modal-overlay"
+          style={{ zIndex: 1300 }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditingMovement(null);
+          }}
+        >
           <div 
-            className="modal-content"
+            className="modal-content large modal-shell-flex"
             role="dialog"
             aria-modal="true"
             aria-label="Editar movimiento vinculado" 
             style={{ 
               maxWidth: '1050px', 
               width: '95%', 
-              maxHeight: '92vh', 
-              overflowY: 'auto', 
-              padding: '1.75rem',
               backgroundColor: 'var(--color-bg)'
             }}
           >
-            <MovementForm
-              initialData={editingMovement}
-              onCancel={() => setEditingMovement(null)}
-            />
+            <div className="modal-scroll-body" style={{ padding: '1.25rem 1.5rem' }}>
+              <MovementForm
+                initialData={editingMovement}
+                onCancel={() => setEditingMovement(null)}
+              />
+            </div>
           </div>
         </div>
       )}
