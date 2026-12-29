@@ -1,5 +1,41 @@
 [
   {
+    "id": "957dc73",
+    "version": "v2.7.203",
+    "commit": "957dc73",
+    "fullCommit": "957dc7346be00e1927c9d3f8c8bef3eaa2a4c36c",
+    "description": "Blindar visor anti-XSS SVG/CSP, deduplicar envios fallidos y corregir fugas de notificaciones",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-29",
+    "time": "10:46",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "fix",
+        "text": "Blindar visor anti-XSS SVG/CSP, deduplicar envios fallidos y corregir fugas de notificaciones"
+      }
+    ]
+  },
+  {
+    "id": "a9f1a26",
+    "version": "v2.7.202",
+    "commit": "a9f1a26",
+    "fullCommit": "a9f1a262dd0791657f379927d2f85c8ab9697996",
+    "description": "Bump version to v2.7.201",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-29",
+    "time": "10:36",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "improvement",
+        "text": "Bump version to v2.7.201"
+      }
+    ]
+  },
+  {
     "id": "047eb9b",
     "version": "v2.7.201",
     "commit": "047eb9b",
@@ -152,7 +188,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-12-29",
     "time": "08:55",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -170,7 +206,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-12-25",
     "time": "12:12",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -2664,42 +2700,6 @@
       {
         "type": "improvement",
         "text": "Agrega endpoint transaccional de inventario"
-      }
-    ]
-  },
-  {
-    "id": "4ec4a5b",
-    "version": "v2.7.53",
-    "commit": "4ec4a5b",
-    "fullCommit": "4ec4a5b0f3b6418846e42c7301af2c63e896d478",
-    "description": "Agrega auditoría de ajustes de inventario",
-    "author": "Ing. Raúl Sosa",
-    "date": "2026-08-11",
-    "time": "23:02",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Agrega auditoría de ajustes de inventario"
-      }
-    ]
-  },
-  {
-    "id": "e5de137",
-    "version": "v2.7.52",
-    "commit": "e5de137",
-    "fullCommit": "e5de137cb0712fc72aaad8df92aa903a89723bbe",
-    "description": "Agrega pantalla de toma de inventario",
-    "author": "Ing. Raúl Sosa",
-    "date": "2026-08-11",
-    "time": "23:01",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Agrega pantalla de toma de inventario"
       }
     ]
   }
