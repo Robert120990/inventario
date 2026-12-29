@@ -3,7 +3,7 @@ import DOMPurify from 'dompurify';
 import {
   Bold, Italic, Underline, Strikethrough, List, ListOrdered,
   AlignLeft, AlignCenter, AlignRight, AlignJustify, Palette, Highlighter,
-  Table2, Image as ImageIcon, Link2, RemoveFormatting,
+  Table2, Image as ImageIcon, Link2, RemoveFormatting, Quote, Code2, FileCode2,
   FileSpreadsheet, Check, X, Indent, Outdent, Minus, Undo2, Redo2
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
@@ -13,10 +13,19 @@ import {
   EMAIL_FONT_FAMILIES,
   convertLegacyFontTagsToSpans,
   escapeHtml,
+  plainTextToHtml,
+  htmlToPlainText,
   buildEditableTableHtml,
   normalizeEmailTableHtml,
   tsvTextToHtmlTable
 } from '../../utils/emailHtmlUtils';
+
+const SPECIAL_SYMBOLS = [
+  '°C', '°F', 'N°', '±', '$', '€', '£', '¢',
+  '✓', '✗', '•', '—', '–', '→', '←', '↑',
+  '↓', '×', '÷', '≤', '≥', '≠', '½', '¼',
+  '¾', '©', '®', '™', '§', '¿', '¡', '«', '»'
+];
 
 const TEXT_COLORS = [
   { label: 'Texto base', value: '#1e293b' },
@@ -49,6 +58,19 @@ const BLOCK_FORMATS = [
   { label: 'Cita', value: 'BLOCKQUOTE' },
   { label: 'Monoespaciado', value: 'PRE' }
 ];
+
+const EMPTY_ACTIVE_FORMATS = {
+  bold: false,
+  italic: false,
+  underline: false,
+  strikeThrough: false,
+  insertUnorderedList: false,
+  insertOrderedList: false,
+  justifyLeft: false,
+  justifyCenter: false,
+  justifyRight: false,
+  justifyFull: false
+};
 
 const PURIFY_CONFIG = {
   ALLOWED_TAGS: [
@@ -131,7 +153,9 @@ const RichEmailEditor = ({
   resetKey = 0,
   onChange,
   onFilesAdded,
+  onShortcutSend = null,
   documentTableHtml = '',
+  variant = 'default',
   ref = null,
   placeholder = 'Escribe tu mensaje, pega tablas desde Excel/Word o capturas de pantalla (Ctrl+V)...',
   minHeight = 190
@@ -142,7 +166,11 @@ const RichEmailEditor = ({
   const lastResetKeyRef = useRef(null);
 
   const [isDragging, setIsDragging] = useState(false);
-  const [openPopover, setOpenPopover] = useState(null); // 'color' | 'highlight' | 'table' | 'link' | null
+  const [openPopover, setOpenPopover] = useState(null); // 'color' | 'highlight' | 'table' | 'link' | 'symbols' | null
+  const [editorMode, setEditorMode] = useState('wysiwyg'); // 'wysiwyg' | 'source' | 'plain'
+  const [sourceCode, setSourceCode] = useState('');
+  const [plainTextCode, setPlainTextCode] = useState('');
+  const [activeFormats, setActiveFormats] = useState(EMPTY_ACTIVE_FORMATS);
   const [fontSize, setFontSize] = useState('14px');
   const [fontFamily, setFontFamily] = useState(EMAIL_FONT_FAMILIES[0].value);
   const [blockFormat, setBlockFormat] = useState('P');
@@ -150,8 +178,33 @@ const RichEmailEditor = ({
   const [customHighlightColor, setCustomHighlightColor] = useState('#fef08a');
   const [tableRows, setTableRows] = useState(3);
   const [tableCols, setTableCols] = useState(3);
+  const [tableHover, setTableHover] = useState({ r: 0, c: 0 });
   const [linkUrl, setLinkUrl] = useState('https://');
   const [linkText, setLinkText] = useState('');
+
+  const syncActiveFormats = useCallback(() => {
+    if (typeof document === 'undefined' || typeof document.queryCommandState !== 'function') return;
+    if (editorMode !== 'wysiwyg') {
+      setActiveFormats(EMPTY_ACTIVE_FORMATS);
+      return;
+    }
+    try {
+      setActiveFormats({
+        bold: Boolean(document.queryCommandState('bold')),
+        italic: Boolean(document.queryCommandState('italic')),
+        underline: Boolean(document.queryCommandState('underline')),
+        strikeThrough: Boolean(document.queryCommandState('strikeThrough')),
+        insertUnorderedList: Boolean(document.queryCommandState('insertUnorderedList')),
+        insertOrderedList: Boolean(document.queryCommandState('insertOrderedList')),
+        justifyLeft: Boolean(document.queryCommandState('justifyLeft')),
+        justifyCenter: Boolean(document.queryCommandState('justifyCenter')),
+        justifyRight: Boolean(document.queryCommandState('justifyRight')),
+        justifyFull: Boolean(document.queryCommandState('justifyFull'))
+      });
+    } catch {
+      // Algunos navegadores lanzan excepciones si la selección está fuera del contentEditable
+    }
+  }, [editorMode]);
 
   const emitChange = useCallback(() => {
     if (typeof onChange === 'function' && editorRef.current) {
@@ -168,7 +221,8 @@ const RichEmailEditor = ({
         savedRangeRef.current = range.cloneRange();
       }
     }
-  }, []);
+    syncActiveFormats();
+  }, [syncActiveFormats]);
 
   const restoreSelection = useCallback(() => {
     if (!editorRef.current) return;
@@ -238,11 +292,68 @@ const RichEmailEditor = ({
     lastResetKeyRef.current = resetKey;
     const sanitized = initialHtml ? sanitizeEditorHtml(initialHtml) : '';
     editorRef.current.innerHTML = sanitized;
+    setSourceCode(sanitized);
+    setPlainTextCode(htmlToPlainText(sanitized));
+    setEditorMode('wysiwyg');
+    setOpenPopover(null);
     savedRangeRef.current = null;
     if (typeof onChange === 'function') {
       onChange(sanitized);
     }
   }, [resetKey, initialHtml, onChange]);
+
+  const switchEditorMode = (nextMode) => {
+    if (nextMode === editorMode) return;
+    setOpenPopover(null);
+
+    // Sincronizar hacia el DOM visual primero si venimos de source o plain
+    if (editorMode === 'source' && editorRef.current) {
+      const cleaned = sanitizeEditorHtml(sourceCode);
+      editorRef.current.innerHTML = cleaned;
+      if (typeof onChange === 'function') onChange(cleaned);
+    } else if (editorMode === 'plain' && editorRef.current) {
+      const htmlFromPlain = plainTextToHtml(plainTextCode);
+      editorRef.current.innerHTML = htmlFromPlain;
+      if (typeof onChange === 'function') onChange(htmlFromPlain);
+    }
+
+    const currentHtml = editorRef.current?.innerHTML || '';
+    if (nextMode === 'source') {
+      setSourceCode(currentHtml);
+    } else if (nextMode === 'plain') {
+      setPlainTextCode(htmlToPlainText(currentHtml));
+    }
+    setEditorMode(nextMode);
+  };
+
+  const handleSourceChange = (val) => {
+    setSourceCode(val);
+    const cleaned = sanitizeEditorHtml(val);
+    if (editorRef.current) {
+      editorRef.current.innerHTML = cleaned;
+    }
+    if (typeof onChange === 'function') {
+      onChange(cleaned);
+    }
+  };
+
+  const handlePlainTextChange = (val) => {
+    setPlainTextCode(val);
+    const converted = plainTextToHtml(val);
+    if (editorRef.current) {
+      editorRef.current.innerHTML = converted;
+    }
+    if (typeof onChange === 'function') {
+      onChange(converted);
+    }
+  };
+
+  const handleEditorKeyDown = (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && typeof onShortcutSend === 'function') {
+      e.preventDefault();
+      onShortcutSend();
+    }
+  };
 
   const execCommand = (command, value = null) => {
     restoreSelection();
@@ -361,10 +472,15 @@ const RichEmailEditor = ({
   };
 
   useImperativeHandle(ref, () => ({
-    insertHtml: (html, opts) => insertHtmlAtCursor(html, opts),
+    insertHtml: (html, opts) => {
+      if (editorMode !== 'wysiwyg') {
+        setEditorMode('wysiwyg');
+      }
+      insertHtmlAtCursor(html, opts);
+    },
     getHtml: () => editorRef.current?.innerHTML || '',
     focus: () => editorRef.current?.focus()
-  }), [insertHtmlAtCursor]);
+  }), [insertHtmlAtCursor, editorMode]);
 
   const handleInsertInlineImages = async (imageFiles) => {
     for (const file of imageFiles) {
@@ -472,8 +588,21 @@ const RichEmailEditor = ({
     }
   };
 
-  const handleInsertTable = () => {
-    insertHtmlAtCursor(buildEditableTableHtml(tableRows, tableCols));
+  const handleInsertTable = (rowsOverride = tableRows, colsOverride = tableCols) => {
+    if (editorMode !== 'wysiwyg') switchEditorMode('wysiwyg');
+    insertHtmlAtCursor(buildEditableTableHtml(rowsOverride, colsOverride));
+    setTableHover({ r: 0, c: 0 });
+    setOpenPopover(null);
+  };
+
+  const handleInsertSymbol = (sym) => {
+    if (editorMode === 'plain') {
+      handlePlainTextChange(`${plainTextCode}${sym}`);
+    } else if (editorMode === 'source') {
+      handleSourceChange(`${sourceCode}${escapeHtml(sym)}`);
+    } else {
+      insertHtmlAtCursor(escapeHtml(sym));
+    }
     setOpenPopover(null);
   };
 
@@ -484,6 +613,7 @@ const RichEmailEditor = ({
       return;
     }
     const label = linkText.trim() || trimmed;
+    if (editorMode !== 'wysiwyg') switchEditorMode('wysiwyg');
     insertHtmlAtCursor(`<a href="${escapeHtml(trimmed)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>&nbsp;`);
     setLinkUrl('https://');
     setLinkText('');
@@ -492,6 +622,7 @@ const RichEmailEditor = ({
 
   const handleInsertDocumentTable = () => {
     if (!documentTableHtml) return;
+    if (editorMode !== 'wysiwyg') switchEditorMode('wysiwyg');
     insertHtmlAtCursor(documentTableHtml, { appendAtEnd: true });
     toast.success('Tabla resumen del documento insertada.');
   };
@@ -501,215 +632,260 @@ const RichEmailEditor = ({
     setOpenPopover((prev) => (prev === name ? null : name));
   };
 
+  const isRichMode = editorMode === 'wysiwyg';
+
   return (
-    <div className="rich-email-editor">
-      {/* Barra de herramientas completa */}
+    <div className={`rich-email-editor${variant === 'minimal' ? ' is-minimal' : ''}`}>
+      {/* Barra de herramientas enriquecida estilo Constructia */}
       <div className="rich-email-toolbar" role="toolbar" aria-label="Formato del mensaje">
-        {/* Tipo de fuente */}
-        <select
-          className="rich-email-select"
-          aria-label="Tipo de letra"
-          title="Tipo de letra"
-          value={fontFamily}
-          onMouseDown={saveSelection}
-          onChange={(e) => applyFontFamily(e.target.value)}
-        >
-          {EMAIL_FONT_FAMILIES.map((f) => (
-            <option key={f.label} value={f.value}>{f.label}</option>
-          ))}
-        </select>
+        {isRichMode && (
+          <>
+            <button type="button" className={`rich-email-tool-btn${activeFormats.bold ? ' active' : ''}`} onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('bold')} title="Negrita (Ctrl+B)" aria-label="Negrita">
+              <Bold size={15} />
+            </button>
+            <button type="button" className={`rich-email-tool-btn${activeFormats.italic ? ' active' : ''}`} onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('italic')} title="Cursiva (Ctrl+I)" aria-label="Cursiva">
+              <Italic size={15} />
+            </button>
+            <button type="button" className={`rich-email-tool-btn${activeFormats.underline ? ' active' : ''}`} onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('underline')} title="Subrayado (Ctrl+U)" aria-label="Subrayado">
+              <Underline size={15} />
+            </button>
+            <button type="button" className={`rich-email-tool-btn${activeFormats.strikeThrough ? ' active' : ''}`} onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('strikeThrough')} title="Tachado" aria-label="Tachado">
+              <Strikethrough size={15} />
+            </button>
 
-        {/* Tamaño de letra + botones A- / A+ */}
-        <select
-          className="rich-email-select rich-email-select-size"
-          aria-label="Tamaño de letra"
-          title="Tamaño de letra"
-          value={fontSize}
-          onMouseDown={saveSelection}
-          onChange={(e) => applyFontSize(e.target.value)}
-        >
-          {EMAIL_FONT_SIZES.map((s) => (
-            <option key={s.value} value={s.value}>{s.label}</option>
-          ))}
-        </select>
+            <button
+              type="button"
+              className={`rich-email-tool-btn${openPopover === 'color' ? ' active' : ''}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => togglePopover('color')}
+              title="Color de letra"
+              aria-label="Color de letra"
+            >
+              <Palette size={15} />
+            </button>
+
+            <button
+              type="button"
+              className={`rich-email-tool-btn${openPopover === 'highlight' ? ' active' : ''}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => togglePopover('highlight')}
+              title="Color de resaltado / fondo"
+              aria-label="Color de resaltado"
+            >
+              <Highlighter size={15} />
+            </button>
+
+            <span className="rich-email-toolbar-sep" aria-hidden="true" />
+
+            {/* Tipo de fuente, tamaño y estilo de párrafo */}
+            <select
+              className="rich-email-select"
+              aria-label="Tipo de letra"
+              title="Tipo de letra"
+              value={fontFamily}
+              onMouseDown={saveSelection}
+              onChange={(e) => applyFontFamily(e.target.value)}
+            >
+              {EMAIL_FONT_FAMILIES.map((f) => (
+                <option key={f.label} value={f.value}>{f.label}</option>
+              ))}
+            </select>
+
+            <select
+              className="rich-email-select rich-email-select-size"
+              aria-label="Tamaño de letra"
+              title="Tamaño de letra"
+              value={fontSize}
+              onMouseDown={saveSelection}
+              onChange={(e) => applyFontSize(e.target.value)}
+            >
+              {EMAIL_FONT_SIZES.map((s) => (
+                <option key={s.value} value={s.value}>{s.label}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="rich-email-tool-btn"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => stepFontSize(-1)}
+              title="Disminuir tamaño de letra (A-)"
+              aria-label="Disminuir tamaño de letra"
+              style={{ fontSize: '0.72rem', fontWeight: 700 }}
+            >
+              A-
+            </button>
+            <button
+              type="button"
+              className="rich-email-tool-btn"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => stepFontSize(1)}
+              title="Aumentar tamaño de letra (A+)"
+              aria-label="Aumentar tamaño de letra"
+              style={{ fontSize: '0.76rem', fontWeight: 700 }}
+            >
+              A+
+            </button>
+
+            <select
+              className="rich-email-select"
+              aria-label="Estilo de párrafo"
+              title="Estilo de párrafo o título"
+              value={blockFormat}
+              onMouseDown={saveSelection}
+              onChange={(e) => applyBlockFormat(e.target.value)}
+            >
+              {BLOCK_FORMATS.map((b) => (
+                <option key={b.value} value={b.value}>{b.label}</option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              className="rich-email-tool-btn"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => execCommand('removeFormat')}
+              title="Limpiar formato"
+              aria-label="Limpiar formato"
+            >
+              <RemoveFormatting size={15} />
+            </button>
+
+            <span className="rich-email-toolbar-sep" aria-hidden="true" />
+
+            <button type="button" className={`rich-email-tool-btn${activeFormats.insertOrderedList ? ' active' : ''}`} onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('insertOrderedList')} title="Lista numerada" aria-label="Lista numerada">
+              <ListOrdered size={15} />
+            </button>
+            <button type="button" className={`rich-email-tool-btn${activeFormats.insertUnorderedList ? ' active' : ''}`} onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('insertUnorderedList')} title="Lista con viñetas" aria-label="Lista con viñetas">
+              <List size={15} />
+            </button>
+            <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('outdent')} title="Disminuir sangría" aria-label="Disminuir sangría">
+              <Outdent size={15} />
+            </button>
+            <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('indent')} title="Aumentar sangría" aria-label="Aumentar sangría">
+              <Indent size={15} />
+            </button>
+            <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => applyBlockFormat('BLOCKQUOTE')} title="Insertar cita" aria-label="Insertar cita">
+              <Quote size={15} />
+            </button>
+
+            <span className="rich-email-toolbar-sep" aria-hidden="true" />
+
+            <button type="button" className={`rich-email-tool-btn${activeFormats.justifyLeft ? ' active' : ''}`} onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('justifyLeft')} title="Alinear a la izquierda" aria-label="Alinear a la izquierda">
+              <AlignLeft size={15} />
+            </button>
+            <button type="button" className={`rich-email-tool-btn${activeFormats.justifyCenter ? ' active' : ''}`} onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('justifyCenter')} title="Centrar" aria-label="Centrar">
+              <AlignCenter size={15} />
+            </button>
+            <button type="button" className={`rich-email-tool-btn${activeFormats.justifyRight ? ' active' : ''}`} onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('justifyRight')} title="Alinear a la derecha" aria-label="Alinear a la derecha">
+              <AlignRight size={15} />
+            </button>
+            <button type="button" className={`rich-email-tool-btn${activeFormats.justifyFull ? ' active' : ''}`} onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('justifyFull')} title="Justificar texto" aria-label="Justificar texto">
+              <AlignJustify size={15} />
+            </button>
+
+            <span className="rich-email-toolbar-sep" aria-hidden="true" />
+
+            <button
+              type="button"
+              className={`rich-email-tool-btn${openPopover === 'link' ? ' active' : ''}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => togglePopover('link')}
+              title="Insertar enlace"
+              aria-label="Insertar enlace"
+            >
+              <Link2 size={15} />
+            </button>
+
+            <button
+              type="button"
+              className={`rich-email-tool-btn${openPopover === 'table' ? ' active' : ''}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => togglePopover('table')}
+              title="Insertar tabla editable"
+              aria-label="Insertar tabla editable"
+            >
+              <Table2 size={15} />
+            </button>
+
+            <button
+              type="button"
+              className={`rich-email-tool-btn${openPopover === 'symbols' ? ' active' : ''}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => togglePopover('symbols')}
+              title="Insertar símbolos especiales (°C, N°, ±, ✓...)"
+              aria-label="Insertar símbolos especiales"
+              style={{ fontSize: '0.88rem', fontWeight: 700 }}
+            >
+              Ω
+            </button>
+
+            <button
+              type="button"
+              className="rich-email-tool-btn"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                saveSelection();
+                imageInputRef.current?.click();
+              }}
+              title="Insertar imagen en el cuerpo"
+              aria-label="Insertar imagen en el cuerpo"
+            >
+              <ImageIcon size={15} />
+            </button>
+            <input
+              ref={imageInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              multiple
+              onChange={handleImageFileSelect}
+              style={{ display: 'none' }}
+            />
+
+            <button
+              type="button"
+              className="rich-email-tool-btn"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => insertHtmlAtCursor('<hr style="border: none; border-top: 1px solid #cbd5e1; margin: 12px 0;" />')}
+              title="Insertar línea divisoria"
+              aria-label="Insertar línea divisoria"
+            >
+              <Minus size={15} />
+            </button>
+
+            <span className="rich-email-toolbar-sep" aria-hidden="true" />
+
+            <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('undo')} title="Deshacer (Ctrl+Z)" aria-label="Deshacer">
+              <Undo2 size={15} />
+            </button>
+            <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('redo')} title="Rehacer (Ctrl+Y)" aria-label="Rehacer">
+              <Redo2 size={15} />
+            </button>
+
+            <span className="rich-email-toolbar-sep" aria-hidden="true" />
+          </>
+        )}
+
+        {/* Modos avanzados inspirados en Constructia: Código HTML y alternar HTML / Texto Plano */}
         <button
           type="button"
-          className="rich-email-tool-btn"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => stepFontSize(-1)}
-          title="Disminuir tamaño de letra (A-)"
-          aria-label="Disminuir tamaño de letra"
-          style={{ fontSize: '0.72rem', fontWeight: 700 }}
+          className={`rich-email-tool-btn${editorMode === 'source' ? ' active' : ''}`}
+          onClick={() => switchEditorMode(editorMode === 'source' ? 'wysiwyg' : 'source')}
+          title={editorMode === 'source' ? 'Volver al editor visual' : 'Ver / editar código fuente HTML'}
+          aria-label="Editar código fuente HTML"
+          style={{ padding: '0 0.45rem' }}
         >
-          A-
-        </button>
-        <button
-          type="button"
-          className="rich-email-tool-btn"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => stepFontSize(1)}
-          title="Aumentar tamaño de letra (A+)"
-          aria-label="Aumentar tamaño de letra"
-          style={{ fontSize: '0.76rem', fontWeight: 700 }}
-        >
-          A+
-        </button>
-
-        {/* Formato de párrafo / títulos */}
-        <select
-          className="rich-email-select"
-          aria-label="Estilo de párrafo"
-          title="Estilo de párrafo o título"
-          value={blockFormat}
-          onMouseDown={saveSelection}
-          onChange={(e) => applyBlockFormat(e.target.value)}
-        >
-          {BLOCK_FORMATS.map((b) => (
-            <option key={b.value} value={b.value}>{b.label}</option>
-          ))}
-        </select>
-
-        <span className="rich-email-toolbar-sep" aria-hidden="true" />
-
-        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('bold')} title="Negrita (Ctrl+B)" aria-label="Negrita">
-          <Bold size={15} />
-        </button>
-        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('italic')} title="Cursiva (Ctrl+I)" aria-label="Cursiva">
-          <Italic size={15} />
-        </button>
-        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('underline')} title="Subrayado (Ctrl+U)" aria-label="Subrayado">
-          <Underline size={15} />
-        </button>
-        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('strikeThrough')} title="Tachado" aria-label="Tachado">
-          <Strikethrough size={15} />
+          <Code2 size={14} /> <span>Código</span>
         </button>
 
         <button
           type="button"
-          className={`rich-email-tool-btn${openPopover === 'color' ? ' active' : ''}`}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => togglePopover('color')}
-          title="Color de letra"
-          aria-label="Color de letra"
+          className={`rich-email-tool-btn${editorMode === 'plain' ? ' active' : ''}`}
+          onClick={() => switchEditorMode(editorMode === 'plain' ? 'wysiwyg' : 'plain')}
+          title={editorMode === 'plain' ? 'Cambiar a correo enriquecido (HTML)' : 'Cambiar a modo texto plano'}
+          aria-label="Alternar HTML y texto plano"
+          style={{ padding: '0 0.45rem' }}
         >
-          <Palette size={15} />
-        </button>
-
-        <button
-          type="button"
-          className={`rich-email-tool-btn${openPopover === 'highlight' ? ' active' : ''}`}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => togglePopover('highlight')}
-          title="Color de resaltado / fondo"
-          aria-label="Color de resaltado"
-        >
-          <Highlighter size={15} />
-        </button>
-
-        <span className="rich-email-toolbar-sep" aria-hidden="true" />
-
-        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('justifyLeft')} title="Alinear a la izquierda" aria-label="Alinear a la izquierda">
-          <AlignLeft size={15} />
-        </button>
-        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('justifyCenter')} title="Centrar" aria-label="Centrar">
-          <AlignCenter size={15} />
-        </button>
-        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('justifyRight')} title="Alinear a la derecha" aria-label="Alinear a la derecha">
-          <AlignRight size={15} />
-        </button>
-        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('justifyFull')} title="Justificar texto" aria-label="Justificar texto">
-          <AlignJustify size={15} />
-        </button>
-
-        <span className="rich-email-toolbar-sep" aria-hidden="true" />
-
-        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('insertUnorderedList')} title="Lista con viñetas" aria-label="Lista con viñetas">
-          <List size={15} />
-        </button>
-        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('insertOrderedList')} title="Lista numerada" aria-label="Lista numerada">
-          <ListOrdered size={15} />
-        </button>
-        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('outdent')} title="Disminuir sangría" aria-label="Disminuir sangría">
-          <Outdent size={15} />
-        </button>
-        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('indent')} title="Aumentar sangría" aria-label="Aumentar sangría">
-          <Indent size={15} />
-        </button>
-
-        <span className="rich-email-toolbar-sep" aria-hidden="true" />
-
-        <button
-          type="button"
-          className={`rich-email-tool-btn${openPopover === 'table' ? ' active' : ''}`}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => togglePopover('table')}
-          title="Insertar tabla editable"
-          aria-label="Insertar tabla editable"
-        >
-          <Table2 size={15} />
-        </button>
-
-        <button
-          type="button"
-          className="rich-email-tool-btn"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => {
-            saveSelection();
-            imageInputRef.current?.click();
-          }}
-          title="Insertar imagen en el cuerpo"
-          aria-label="Insertar imagen en el cuerpo"
-        >
-          <ImageIcon size={15} />
-        </button>
-        <input
-          ref={imageInputRef}
-          type="file"
-          accept="image/png,image/jpeg,image/webp,image/gif"
-          multiple
-          onChange={handleImageFileSelect}
-          style={{ display: 'none' }}
-        />
-
-        <button
-          type="button"
-          className={`rich-email-tool-btn${openPopover === 'link' ? ' active' : ''}`}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => togglePopover('link')}
-          title="Insertar enlace"
-          aria-label="Insertar enlace"
-        >
-          <Link2 size={15} />
-        </button>
-
-        <button
-          type="button"
-          className="rich-email-tool-btn"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => insertHtmlAtCursor('<hr style="border: none; border-top: 1px solid #cbd5e1; margin: 12px 0;" />')}
-          title="Insertar línea divisoria"
-          aria-label="Insertar línea divisoria"
-        >
-          <Minus size={15} />
-        </button>
-
-        <span className="rich-email-toolbar-sep" aria-hidden="true" />
-
-        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('undo')} title="Deshacer (Ctrl+Z)" aria-label="Deshacer">
-          <Undo2 size={15} />
-        </button>
-        <button type="button" className="rich-email-tool-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => execCommand('redo')} title="Rehacer (Ctrl+Y)" aria-label="Rehacer">
-          <Redo2 size={15} />
-        </button>
-        <button
-          type="button"
-          className="rich-email-tool-btn"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => execCommand('removeFormat')}
-          title="Limpiar formato"
-          aria-label="Limpiar formato"
-        >
-          <RemoveFormatting size={15} />
+          <FileCode2 size={14} /> <span>{editorMode === 'plain' ? 'Texto' : 'HTML'}</span>
         </button>
 
         {documentTableHtml && (
@@ -725,7 +901,7 @@ const RichEmailEditor = ({
         )}
       </div>
 
-      {/* Paneles inline (Color, Resaltado, Tabla, Enlace) sin usar window.prompt */}
+      {/* Paneles inline (Color, Resaltado, Tabla visual, Símbolos, Enlace) sin usar window.prompt */}
       {openPopover === 'color' && (
         <div className="rich-email-popover">
           <span style={{ fontSize: '0.75rem', fontWeight: 600 }}>Color de letra:</span>
@@ -817,35 +993,94 @@ const RichEmailEditor = ({
       )}
 
       {openPopover === 'table' && (
-        <div className="rich-email-popover">
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.76rem' }}>
-            Filas:
-            <input
-              type="number"
-              min={1}
-              max={12}
-              value={tableRows}
-              onChange={(e) => setTableRows(Math.min(12, Math.max(1, Number(e.target.value) || 1)))}
-              className="form-input"
-              style={{ width: '58px', padding: '0.2rem 0.4rem', marginBottom: 0, minHeight: '30px' }}
-            />
-          </label>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.76rem' }}>
-            Columnas:
-            <input
-              type="number"
-              min={1}
-              max={8}
-              value={tableCols}
-              onChange={(e) => setTableCols(Math.min(8, Math.max(1, Number(e.target.value) || 1)))}
-              className="form-input"
-              style={{ width: '58px', padding: '0.2rem 0.4rem', marginBottom: 0, minHeight: '30px' }}
-            />
-          </label>
-          <button type="button" className="btn btn-primary" onClick={handleInsertTable} style={{ padding: '0.28rem 0.65rem', fontSize: '0.76rem', minHeight: '30px' }}>
-            <Check size={14} /> Insertar
-          </button>
-          <button type="button" className="rich-email-tool-btn" onClick={() => setOpenPopover(null)} aria-label="Cerrar selector de tabla">
+        <div className="rich-email-popover" style={{ alignItems: 'center', gap: '0.75rem' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+            <div
+              className="rich-email-table-grid"
+              onMouseLeave={() => setTableHover({ r: 0, c: 0 })}
+              role="grid"
+              aria-label="Seleccionar tamaño de tabla"
+            >
+              {Array.from({ length: 6 }, (_, rIdx) => (
+                Array.from({ length: 6 }, (_, cIdx) => {
+                  const r = rIdx + 1;
+                  const c = cIdx + 1;
+                  const highlighted = r <= tableHover.r && c <= tableHover.c;
+                  return (
+                    <button
+                      key={`${r}-${c}`}
+                      type="button"
+                      className={`rich-email-table-cell${highlighted ? ' is-highlighted' : ''}`}
+                      onMouseEnter={() => setTableHover({ r, c })}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => handleInsertTable(r, c)}
+                      title={`Insertar tabla de ${r} × ${c}`}
+                      aria-label={`Tabla ${r} filas por ${c} columnas`}
+                    />
+                  );
+                })
+              ))}
+            </div>
+            <span style={{ fontSize: '0.7rem', color: 'var(--color-text-muted)', textAlign: 'center', fontWeight: 600 }}>
+              {tableHover.r > 0 ? `${tableHover.r} × ${tableHover.c}` : 'Selecciona cuadrícula'}
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.45rem' }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.76rem' }}>
+              Filas:
+              <input
+                type="number"
+                min={1}
+                max={12}
+                value={tableRows}
+                onChange={(e) => setTableRows(Math.min(12, Math.max(1, Number(e.target.value) || 1)))}
+                className="form-input"
+                style={{ width: '58px', padding: '0.2rem 0.4rem', marginBottom: 0, minHeight: '30px' }}
+              />
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.76rem' }}>
+              Columnas:
+              <input
+                type="number"
+                min={1}
+                max={8}
+                value={tableCols}
+                onChange={(e) => setTableCols(Math.min(8, Math.max(1, Number(e.target.value) || 1)))}
+                className="form-input"
+                style={{ width: '58px', padding: '0.2rem 0.4rem', marginBottom: 0, minHeight: '30px' }}
+              />
+            </label>
+            <button type="button" className="btn btn-primary" onClick={() => handleInsertTable(tableRows, tableCols)} style={{ padding: '0.28rem 0.65rem', fontSize: '0.76rem', minHeight: '30px' }}>
+              <Check size={14} /> Insertar
+            </button>
+            <button type="button" className="rich-email-tool-btn" onClick={() => setOpenPopover(null)} aria-label="Cerrar selector de tabla">
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {openPopover === 'symbols' && (
+        <div className="rich-email-popover" style={{ justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', flex: 1, minWidth: 0 }}>
+            <span style={{ fontSize: '0.74rem', fontWeight: 600 }}>Insertar símbolo especial:</span>
+            <div className="rich-email-symbol-grid">
+              {SPECIAL_SYMBOLS.map((sym) => (
+                <button
+                  key={sym}
+                  type="button"
+                  className="rich-email-symbol-btn"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => handleInsertSymbol(sym)}
+                  title={`Insertar ${sym}`}
+                >
+                  {sym}
+                </button>
+              ))}
+            </div>
+          </div>
+          <button type="button" className="rich-email-tool-btn" onClick={() => setOpenPopover(null)} aria-label="Cerrar símbolos especiales" style={{ alignSelf: 'flex-start' }}>
             <X size={14} />
           </button>
         </div>
@@ -880,7 +1115,7 @@ const RichEmailEditor = ({
         </div>
       )}
 
-      {/* Área editable */}
+      {/* Área editable visual (siempre montada para conservar ref e historial) */}
       <div
         ref={editorRef}
         className={`rich-email-content${isDragging ? ' dragging' : ''}`}
@@ -890,9 +1125,13 @@ const RichEmailEditor = ({
         aria-multiline="true"
         aria-label="Cuerpo del mensaje"
         data-placeholder={placeholder}
-        style={{ minHeight: `${minHeight}px` }}
+        style={{
+          minHeight: `${minHeight}px`,
+          display: editorMode === 'wysiwyg' ? 'block' : 'none'
+        }}
         onInput={emitChange}
         onBlur={saveSelection}
+        onKeyDown={handleEditorKeyDown}
         onKeyUp={saveSelection}
         onMouseUp={saveSelection}
         onPaste={handlePaste}
@@ -901,8 +1140,44 @@ const RichEmailEditor = ({
         onDrop={handleDrop}
       />
 
+      {/* Vista Código Fuente HTML */}
+      {editorMode === 'source' && (
+        <textarea
+          className="rich-email-source-textarea"
+          aria-label="Código fuente HTML del correo"
+          value={sourceCode}
+          onChange={(e) => handleSourceChange(e.target.value)}
+          onKeyDown={handleEditorKeyDown}
+          style={{ minHeight: `${minHeight}px` }}
+          spellCheck={false}
+          placeholder="<p>Escribe o pega HTML sanitizado...</p>"
+        />
+      )}
+
+      {/* Vista Texto Plano */}
+      {editorMode === 'plain' && (
+        <textarea
+          className="rich-email-plain-textarea"
+          aria-label="Cuerpo del mensaje en texto plano"
+          value={plainTextCode}
+          onChange={(e) => handlePlainTextChange(e.target.value)}
+          onKeyDown={handleEditorKeyDown}
+          style={{ minHeight: `${minHeight}px` }}
+          placeholder="Escribe tu mensaje en texto plano..."
+        />
+      )}
+
       <div className="rich-email-hint">
-        Puedes pegar tablas directo desde Excel, Sheets o Word, pegar capturas con Ctrl+V o soltar archivos aquí.
+        <span>
+          {editorMode === 'source'
+            ? 'Modo Código HTML: el contenido se sanitiza automáticamente al guardar o volver al editor visual.'
+            : (editorMode === 'plain'
+              ? 'Modo Texto Plano: se enviará sin estilos complejos.'
+              : 'Pega tablas directo desde Excel/Word, capturas con Ctrl+V o suelta archivos aquí.')}
+        </span>
+        {typeof onShortcutSend === 'function' && (
+          <span style={{ opacity: 0.85, fontWeight: 600 }}>Ctrl + Enter para enviar</span>
+        )}
       </div>
     </div>
   );

@@ -1,7 +1,7 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useImperativeHandle } from 'react';
 import {
   Paperclip, UploadCloud, Trash2, FileSpreadsheet,
-  FileText, File, Image as ImageIcon, Eye, Download
+  FileText, File, Image as ImageIcon, Eye, Download, X
 } from 'lucide-react';
 import { MAX_EMAIL_ATTACHMENTS, MAX_EMAIL_TOTAL_BYTES } from '../../utils/emailHtmlUtils';
 import { base64ToUint8Array, triggerBrowserDownload } from '../../utils/attachmentPreviewUtils';
@@ -14,10 +14,10 @@ const formatFileSize = (bytes) => {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 };
 
-const renderFileIcon = (file) => {
+const renderFileIcon = (file, compact = false) => {
   const name = String(file?.filename || '').toLowerCase();
   const type = String(file?.contentType || '').toLowerCase();
-  if (type.startsWith('image/') && file?.contentBase64) {
+  if (type.startsWith('image/') && file?.contentBase64 && !compact) {
     return (
       <img
         src={`data:${file.contentType};base64,${file.contentBase64}`}
@@ -26,10 +26,10 @@ const renderFileIcon = (file) => {
       />
     );
   }
-  if (type.startsWith('image/')) return <ImageIcon size={16} style={{ color: '#8b5cf6', flexShrink: 0 }} />;
-  if (/\.(xlsx|xls|csv)$/i.test(name)) return <FileSpreadsheet size={16} style={{ color: '#10b981', flexShrink: 0 }} />;
-  if (/\.(pdf|doc|docx|txt)$/i.test(name)) return <FileText size={16} style={{ color: 'var(--color-primary)', flexShrink: 0 }} />;
-  return <File size={16} style={{ color: 'var(--color-text-light)', flexShrink: 0 }} />;
+  if (type.startsWith('image/')) return <ImageIcon size={15} style={{ color: '#8b5cf6', flexShrink: 0 }} />;
+  if (/\.(xlsx|xls|csv)$/i.test(name)) return <FileSpreadsheet size={15} style={{ color: '#10b981', flexShrink: 0 }} />;
+  if (/\.(pdf|doc|docx|txt)$/i.test(name)) return <FileText size={15} style={{ color: 'var(--color-primary)', flexShrink: 0 }} />;
+  return <File size={15} style={{ color: 'var(--color-text-light)', flexShrink: 0 }} />;
 };
 
 const EmailAttachmentsBox = ({
@@ -41,11 +41,17 @@ const EmailAttachmentsBox = ({
   inlineImageBytes = 0,
   maxFiles = MAX_EMAIL_ATTACHMENTS,
   maxTotalBytes = MAX_EMAIL_TOTAL_BYTES,
-  label = 'Adjuntar archivos (arrastra, pega o selecciona)'
+  label = 'Adjuntar archivos (arrastra, pega o selecciona)',
+  compact = false,
+  ref = null
 }) => {
   const [isDragging, setIsDragging] = useState(false);
   const [previewIdx, setPreviewIdx] = useState(null);
   const inputRef = useRef(null);
+
+  useImperativeHandle(ref, () => ({
+    openPicker: () => inputRef.current?.click()
+  }), []);
 
   const attachedBytes = files.reduce((acc, f) => acc + Number(f?.size || 0), 0);
   const totalBytes = attachedBytes + Number(reservedBytes || 0) + Number(inlineImageBytes || 0);
@@ -54,7 +60,7 @@ const EmailAttachmentsBox = ({
   const quotaColor = totalBytes > maxTotalBytes
     ? 'var(--color-danger)'
     : (pct >= 80 ? 'var(--color-warning)' : 'var(--color-primary)');
-  const maxMbLabel = (maxTotalBytes / (1024 * 1024)).toFixed(2);
+  const maxMbLabel = (maxTotalBytes / (1024 * 1024)).toFixed(0);
 
   const handleSelectFiles = (e) => {
     const picked = Array.from(e.target.files || []);
@@ -87,6 +93,110 @@ const EmailAttachmentsBox = ({
       onAddFiles(dropped);
     }
   };
+
+  if (compact) {
+    return (
+      <>
+        <input
+          ref={inputRef}
+          type="file"
+          multiple
+          onChange={handleSelectFiles}
+          style={{ display: 'none' }}
+        />
+
+        {files.length > 0 && (
+          <div className="email-compose-attach-tray">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', color: 'var(--color-text-light)', flexWrap: 'wrap', gap: '0.35rem' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontWeight: 700, color: 'var(--color-text)' }}>
+                <Paperclip size={13} style={{ color: 'var(--color-primary)' }} />
+                Adjuntos ({totalCount}/{maxFiles})
+              </span>
+              <span>
+                <strong style={{ color: quotaColor }}>{formatFileSize(totalBytes)} / {maxMbLabel} MB</strong>
+                {inlineImageBytes > 0 ? ` (incl. ${formatFileSize(inlineImageBytes)} img)` : ''}
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+              {files.map((f, idx) => (
+                <div key={`${f.filename}-${idx}`} className="rich-email-att-chip">
+                  {renderFileIcon(f, true)}
+                  <button
+                    type="button"
+                    onClick={() => setPreviewIdx(idx)}
+                    title={`Visualizar ${f.filename}`}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      padding: 0,
+                      color: 'var(--color-text)',
+                      fontWeight: 600,
+                      fontSize: '0.75rem',
+                      cursor: 'pointer',
+                      maxWidth: '185px',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    {f.filename}
+                  </button>
+                  <span style={{ fontSize: '0.69rem', color: 'var(--color-text-muted)', flexShrink: 0 }}>
+                    {formatFileSize(f.size)}
+                  </span>
+                  {f.contentBase64 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewIdx(idx)}
+                        title="Previsualizar archivo"
+                        aria-label={`Visualizar ${f.filename}`}
+                        style={{ background: 'none', border: 'none', padding: '2px', color: 'var(--color-primary)', cursor: 'pointer', display: 'inline-flex' }}
+                      >
+                        <Eye size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => triggerBrowserDownload(base64ToUint8Array(f.contentBase64), f.filename, f.contentType)}
+                        title="Descargar archivo"
+                        aria-label={`Descargar ${f.filename}`}
+                        style={{ background: 'none', border: 'none', padding: '2px', color: 'var(--color-text-light)', cursor: 'pointer', display: 'inline-flex' }}
+                      >
+                        <Download size={13} />
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onRemoveFile?.(idx)}
+                    title="Quitar adjunto"
+                    aria-label={`Quitar ${f.filename}`}
+                    style={{ background: 'none', border: 'none', padding: '2px', color: 'var(--color-danger)', cursor: 'pointer', display: 'inline-flex' }}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div style={{ width: '100%', height: '3px', borderRadius: '999px', backgroundColor: 'var(--color-border)', overflow: 'hidden' }}>
+              <div style={{ width: `${pct}%`, height: '100%', backgroundColor: quotaColor, transition: 'width 0.2s ease' }} />
+            </div>
+          </div>
+        )}
+
+        <EmailAttachmentPreviewModal
+          isOpen={previewIdx !== null && Boolean(files[previewIdx])}
+          onClose={() => setPreviewIdx(null)}
+          attachment={previewIdx !== null ? files[previewIdx] : null}
+          attachmentIndex={previewIdx ?? 0}
+          allAttachments={files}
+          onSelectAttachment={(nextIdx) => setPreviewIdx(nextIdx)}
+        />
+      </>
+    );
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>

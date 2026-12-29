@@ -2,8 +2,9 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { createPortal } from 'react-dom';
 import DOMPurify from 'dompurify';
 import {
-  Send, X, RefreshCw, Mail, FileSpreadsheet, FileOutput, FileText,
-  ClipboardCopy, Database, ChevronDown, ChevronUp, Table2
+  Send, X, RefreshCw, FileSpreadsheet, FileOutput, FileText,
+  ClipboardCopy, Database, ChevronDown, ChevronUp, Table2,
+  Maximize2, Minimize2, Save, Paperclip, MoreVertical, User, Check, UploadCloud, Users, Trash2
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { useInventory } from '../../context/InventoryContext';
@@ -100,11 +101,22 @@ const ComposeEmailModal = ({
   } = useInventory();
 
   const editorApiRef = useRef(null);
+  const attachBoxRef = useRef(null);
+  const overflowMenuRef = useRef(null);
   const lastInitKeyRef = useRef(null);
   const fetchedSourcesRef = useRef({ movements: false, daily_cuts: false, insurance_cuts: false });
   const defaultTemplateRef = useRef({ to: '', cc: '', bcc: '', bodyHtml: '' });
   const draftOwnerId = currentUser?.id || 'anon';
   const [restoredDraftAt, setRestoredDraftAt] = useState(null);
+  const [draftSavedAt, setDraftSavedAt] = useState(null);
+
+  const [isExpanded, setIsExpanded] = useState(false);
+  const [showCcField, setShowCcField] = useState(false);
+  const [showBccField, setShowBccField] = useState(false);
+  const [showQuickContacts, setShowQuickContacts] = useState(false);
+  const [showOverflowMenu, setShowOverflowMenu] = useState(false);
+  const [subjectFocused, setSubjectFocused] = useState(false);
+  const [isModalDragging, setIsModalDragging] = useState(false);
 
   const [to, setTo] = useState('');
   const [cc, setCc] = useState('');
@@ -204,6 +216,10 @@ const ComposeEmailModal = ({
     setPendingCc('');
     setPendingBcc('');
     setShowSystemPicker(false);
+    setShowOverflowMenu(false);
+    setShowQuickContacts(false);
+    setIsModalDragging(false);
+    setDraftSavedAt(null);
     setMovementSearch('');
     setDailyCutSearch('');
     setInsuranceCutSearch('');
@@ -211,12 +227,16 @@ const ComposeEmailModal = ({
 
     let nextInitialHtml = '';
     let nextAttachments = [];
+    let nextCc = '';
+    let nextBcc = '';
 
     if (forwardFrom) {
       const origSubj = forwardFrom.subject || '';
+      nextCc = emailConfig?.default_cc || '';
+      nextBcc = emailConfig?.default_bcc || '';
       setTo('');
-      setCc(emailConfig?.default_cc || '');
-      setBcc(emailConfig?.default_bcc || '');
+      setCc(nextCc);
+      setBcc(nextBcc);
       setSubject(/^fwd?:/i.test(origSubj) ? origSubj : `Fwd: ${origSubj}`);
       setSubjectIsAuto(false);
 
@@ -252,9 +272,11 @@ const ComposeEmailModal = ({
         replyAll
       });
       const origSubj = replyTo.subject || '';
+      nextCc = resolvedReply.cc;
+      nextBcc = emailConfig?.default_bcc || '';
       setTo(resolvedReply.to);
-      setCc(resolvedReply.cc);
-      setBcc(emailConfig?.default_bcc || '');
+      setCc(nextCc);
+      setBcc(nextBcc);
       setSubject(/^re:/i.test(origSubj) ? origSubj : `Re: ${origSubj}`);
       setSubjectIsAuto(false);
 
@@ -288,22 +310,28 @@ const ComposeEmailModal = ({
       const savedDraft = loadEmailDraft(draftOwnerId);
       if (savedDraft) {
         const restoredSubj = savedDraft.subject || '';
+        nextCc = savedDraft.cc || emailConfig?.default_cc || '';
+        nextBcc = savedDraft.bcc || emailConfig?.default_bcc || '';
         setTo(savedDraft.to || emailConfig?.default_to || '');
-        setCc(savedDraft.cc || emailConfig?.default_cc || '');
-        setBcc(savedDraft.bcc || emailConfig?.default_bcc || '');
+        setCc(nextCc);
+        setBcc(nextBcc);
         setSubject(restoredSubj);
         setSubjectIsAuto(!restoredSubj.trim() || AUTO_SUBJECT_PATTERN.test(restoredSubj.trim()));
         nextInitialHtml = savedDraft.bodyHtml || defaultTemplateHtml;
         setRestoredDraftAt(savedDraft.updatedAt || new Date().toISOString());
       } else {
+        nextCc = emailConfig?.default_cc || '';
+        nextBcc = emailConfig?.default_bcc || '';
         setTo(emailConfig?.default_to || '');
-        setCc(emailConfig?.default_cc || '');
-        setBcc(emailConfig?.default_bcc || '');
+        setCc(nextCc);
+        setBcc(nextBcc);
         setSubject('');
         setSubjectIsAuto(true);
         nextInitialHtml = defaultTemplateHtml;
       }
     }
+    setShowCcField(Boolean(String(nextCc || '').trim()));
+    setShowBccField(Boolean(String(nextBcc || '').trim()));
     setInitialHtml(nextInitialHtml);
     setBodyHtml(nextInitialHtml);
     setEditorResetKey((k) => k + 1);
@@ -546,13 +574,30 @@ const ComposeEmailModal = ({
   }, [isOpen, showSystemPicker, replyTo, forwardFrom, suggestedSystemSubject, subjectIsAuto, subject]);
 
   useEffect(() => {
+    if (!showOverflowMenu) return undefined;
+    const handleOutside = (e) => {
+      if (overflowMenuRef.current && !overflowMenuRef.current.contains(e.target)) {
+        setShowOverflowMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [showOverflowMenu]);
+
+  useEffect(() => {
     if (!isOpen) return undefined;
     const onKey = (e) => {
-      if (e.key === 'Escape' && !sending) onClose?.();
+      if (e.key === 'Escape' && !sending) {
+        if (showOverflowMenu) {
+          setShowOverflowMenu(false);
+        } else {
+          onClose?.();
+        }
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, sending, onClose]);
+  }, [isOpen, sending, showOverflowMenu, onClose]);
 
   const inlineImageBytes = useMemo(() => estimateInlineDataImagesBytes(bodyHtml), [bodyHtml]);
 
@@ -764,8 +809,77 @@ const ComposeEmailModal = ({
 
   if (!isOpen) return null;
 
-  const handleSubmit = async (e) => {
+  const senderIdentityLabel = emailConfig?.display_name && emailConfig?.email
+    ? `${emailConfig.display_name} <${emailConfig.email}>`
+    : (emailConfig?.email || currentUser?.email || currentUser?.username || 'Correo Corporativo');
+
+  const composeModeTitle = forwardFrom
+    ? 'Reenviar Correo'
+    : (replyTo ? (replyAll ? 'Responder a Todos' : 'Responder Correo') : 'Nuevo Correo');
+
+  const handleManualSaveDraft = () => {
+    const effTo = mergeRecipientEmail(to, pendingTo) || to;
+    const effCc = mergeRecipientEmail(cc, pendingCc) || cc;
+    const effBcc = mergeRecipientEmail(bcc, pendingBcc) || bcc;
+    const saved = saveEmailDraft(draftOwnerId, {
+      to: effTo,
+      cc: effCc,
+      bcc: effBcc,
+      subject,
+      bodyHtml
+    });
+    if (saved) {
+      const nowIso = new Date().toISOString();
+      setDraftSavedAt(nowIso);
+      toast.success('Borrador guardado en este dispositivo.');
+    } else {
+      toast('Escribe un destinatario, asunto o mensaje antes de guardar borrador.');
+    }
+  };
+
+  const handleDiscardDraft = () => {
+    const base = defaultTemplateRef.current;
+    clearEmailDraft(draftOwnerId);
+    setRestoredDraftAt(null);
+    setDraftSavedAt(null);
+    setTo(base.to || '');
+    setCc(base.cc || '');
+    setBcc(base.bcc || '');
+    setShowCcField(Boolean(String(base.cc || '').trim()));
+    setShowBccField(Boolean(String(base.bcc || '').trim()));
+    setSubject('');
+    setSubjectIsAuto(true);
+    setInitialHtml(base.bodyHtml || '');
+    setBodyHtml(base.bodyHtml || '');
+    setEditorResetKey((k) => k + 1);
+    setShowOverflowMenu(false);
+    toast.success('Borrador descartado.');
+  };
+
+  const handleModalDragOver = (e) => {
+    if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
+      e.preventDefault();
+      if (!isModalDragging) setIsModalDragging(true);
+    }
+  };
+
+  const handleModalDragLeave = (e) => {
+    if (e.currentTarget && !e.currentTarget.contains(e.relatedTarget)) {
+      setIsModalDragging(false);
+    }
+  };
+
+  const handleModalDrop = (e) => {
+    const dropped = Array.from(e.dataTransfer?.files || []);
+    setIsModalDragging(false);
+    if (dropped.length === 0) return;
     e.preventDefault();
+    handleAddFiles(dropped);
+  };
+
+  const handleSubmit = async (e) => {
+    e?.preventDefault?.();
+    if (sending) return;
 
     const pendingToParsed = splitRecipientTokens(pendingTo);
     const pendingCcParsed = splitRecipientTokens(pendingCc);
@@ -848,52 +962,83 @@ const ComposeEmailModal = ({
       style={{ zIndex: 1300 }}
     >
       <div
-        className="modal-content modal-shell-flex"
+        className={`modal-content modal-shell-flex email-compose-modal${isExpanded ? ' is-expanded' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby="compose-email-title"
-        style={{
-          maxWidth: '860px',
-          width: '96%',
-          maxHeight: '94vh',
-          padding: 0,
-          backgroundColor: 'var(--color-card)',
-          borderRadius: 'var(--radius-xl)',
-          border: '1px solid var(--color-border)'
-        }}
         onClick={(e) => e.stopPropagation()}
+        onDragOver={handleModalDragOver}
+        onDragLeave={handleModalDragLeave}
+        onDrop={handleModalDrop}
       >
-        <div
-          className="modal-shell-header"
-          style={{
-            padding: '0.95rem 1.35rem',
-            borderBottom: '1px solid var(--color-border)',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: '0.75rem'
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-            <Mail size={19} style={{ color: 'var(--color-primary)' }} />
-            <h2 id="compose-email-title" style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>
-              {forwardFrom ? 'Reenviar Correo' : (replyTo ? (replyAll ? 'Responder a Todos' : 'Responder Correo') : 'Redactar Nuevo Correo')}
-            </h2>
+        {isModalDragging && (
+          <div className="email-compose-drag-overlay">
+            <UploadCloud size={38} />
+            <span>Suelta aquí tus archivos para adjuntarlos</span>
           </div>
-          <button
-            type="button"
-            className="btn btn-outline"
-            onClick={onClose}
-            disabled={sending}
-            aria-label="Cerrar redacción"
-            style={{ padding: '0.38rem', minWidth: '36px', minHeight: '36px' }}
-          >
-            <X size={18} />
-          </button>
+        )}
+
+        {/* Cabecera de acento estilo Constructia: ampliar, identidad remitente, enviar, guardar borrador, cerrar */}
+        <div className="email-compose-accent-header">
+          <div className="email-compose-header-left">
+            <button
+              type="button"
+              className="email-compose-header-btn"
+              onClick={() => setIsExpanded((prev) => !prev)}
+              title={isExpanded ? 'Restaurar tamaño de ventana' : 'Ampliar ventana de redacción'}
+              aria-label={isExpanded ? 'Restaurar tamaño de ventana' : 'Ampliar ventana de redacción'}
+            >
+              {isExpanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+            </button>
+
+            <div className="email-compose-sender-pill" title={`${composeModeTitle} · Remitente: ${senderIdentityLabel}`}>
+              <User size={15} style={{ flexShrink: 0 }} />
+              <span id="compose-email-title">{senderIdentityLabel}</span>
+            </div>
+          </div>
+
+          <div className="email-compose-header-actions">
+            <button
+              type="button"
+              className="email-compose-header-btn is-send"
+              onClick={handleSubmit}
+              disabled={sending}
+              title="Enviar correo (Ctrl+Enter)"
+              aria-label="Enviar correo"
+            >
+              {sending ? <RefreshCw size={15} className="spin" /> : <Send size={15} />}
+              <span className="email-action-label-sm">{sending ? 'Enviando...' : 'Enviar'}</span>
+            </button>
+
+            {!replyTo && !forwardFrom && (
+              <button
+                type="button"
+                className="email-compose-header-btn"
+                onClick={handleManualSaveDraft}
+                disabled={sending}
+                title="Guardar borrador ahora"
+                aria-label="Guardar borrador"
+              >
+                <Save size={16} />
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="email-compose-header-btn"
+              onClick={onClose}
+              disabled={sending}
+              title="Cerrar redacción"
+              aria-label="Cerrar redacción"
+            >
+              <X size={17} />
+            </button>
+          </div>
         </div>
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-          <div className="modal-scroll-body" style={{ padding: '1.1rem 1.35rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+          <div className="modal-scroll-body" style={{ padding: 0, display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+            {/* Banner sutil de borrador recuperado */}
             {restoredDraftAt && !replyTo && !forwardFrom && (
               <div
                 style={{
@@ -902,142 +1047,240 @@ const ComposeEmailModal = ({
                   justifyContent: 'space-between',
                   gap: '0.5rem',
                   flexWrap: 'wrap',
-                  padding: '0.45rem 0.75rem',
-                  borderRadius: 'var(--radius)',
+                  padding: '0.42rem 1.25rem',
                   backgroundColor: 'rgba(var(--color-primary-rgb, 0, 103, 192), 0.08)',
-                  border: '1px solid rgba(var(--color-primary-rgb, 0, 103, 192), 0.25)',
-                  fontSize: '0.76rem'
+                  borderBottom: '1px solid rgba(var(--color-primary-rgb, 0, 103, 192), 0.2)',
+                  fontSize: '0.75rem'
                 }}
               >
-                <span>Borrador recuperado automáticamente ({new Date(restoredDraftAt).toLocaleTimeString('es-SV', { hour: '2-digit', minute: '2-digit' })}).</span>
+                <span>
+                  Borrador recuperado automáticamente ({new Date(restoredDraftAt).toLocaleTimeString('es-SV', { hour: '2-digit', minute: '2-digit' })}).
+                </span>
                 <button
                   type="button"
                   className="btn btn-outline"
-                  onClick={() => {
-                    const base = defaultTemplateRef.current;
-                    clearEmailDraft(draftOwnerId);
-                    setRestoredDraftAt(null);
-                    setTo(base.to || '');
-                    setCc(base.cc || '');
-                    setBcc(base.bcc || '');
-                    setSubject('');
-                    setSubjectIsAuto(true);
-                    setInitialHtml(base.bodyHtml || '');
-                    setBodyHtml(base.bodyHtml || '');
-                    setEditorResetKey((k) => k + 1);
-                    toast.success('Borrador descartado.');
-                  }}
-                  style={{ fontSize: '0.72rem', padding: '0.18rem 0.5rem', minHeight: '26px' }}
+                  onClick={handleDiscardDraft}
+                  style={{ fontSize: '0.71rem', padding: '0.16rem 0.5rem', minHeight: '24px' }}
                 >
-                  Descartar borrador
+                  Descartar
                 </button>
               </div>
             )}
-            <EmailRecipientsInput
-              id="compose-to"
-              label="Para (uno o varios destinatarios)"
-              required
-              value={to}
-              onChange={setTo}
-              onPendingChange={setPendingTo}
-              contacts={combinedContacts}
-              disabled={sending}
-              placeholder="Escribe o pega varios correos (Enter, coma o punto y coma)..."
-            />
 
-            {combinedContacts.length > 0 && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center', fontSize: '0.74rem' }}>
-                <span style={{ color: 'var(--color-text-light)', fontWeight: 600 }}>Agregar rápido a:</span>
-                <select
-                  aria-label="Campo destino del contacto"
-                  className="form-select"
-                  value={contactTarget}
-                  onChange={(e) => setContactTarget(e.target.value)}
-                  style={{ width: 'auto', minHeight: '28px', padding: '0.15rem 0.45rem', fontSize: '0.74rem', marginBottom: 0 }}
-                >
-                  <option value="to">Para</option>
-                  <option value="cc">CC</option>
-                  <option value="bcc">CCO</option>
-                </select>
-                {combinedContacts.slice(0, 12).map((c) => (
-                  <button
-                    key={c.id || c.email}
-                    type="button"
-                    className="btn btn-outline"
-                    onClick={() => {
-                      if (contactTarget === 'cc') setCc((prev) => mergeRecipientEmail(prev, c.email));
-                      else if (contactTarget === 'bcc') setBcc((prev) => mergeRecipientEmail(prev, c.email));
-                      else setTo((prev) => mergeRecipientEmail(prev, c.email));
-                    }}
-                    title={c.email}
-                    style={{ padding: '0.15rem 0.5rem', fontSize: '0.72rem', minHeight: '26px' }}
-                  >
-                    + {c.name || c.email}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '0.75rem' }}>
+            {/* Campos subrayados limpios estilo Constructia: Para, CC, CCO, Asunto */}
+            <div className="email-compose-fields-wrap">
               <EmailRecipientsInput
-                id="compose-cc"
-                label="CC (Con Copia a varios)"
-                value={cc}
-                onChange={setCc}
-                onPendingChange={setPendingCc}
-                contacts={combinedContacts}
-                disabled={sending}
-                placeholder="copia1@empresa.com, copia2@empresa.com..."
-              />
-              <EmailRecipientsInput
-                id="compose-bcc"
-                label="CCO (Copia Oculta)"
-                value={bcc}
-                onChange={setBcc}
-                onPendingChange={setPendingBcc}
-                contacts={combinedContacts}
-                disabled={sending}
-                placeholder="respaldo@empresa.com..."
-              />
-            </div>
-
-            <div className="form-group" style={{ marginBottom: 0 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.35rem' }}>
-                <label className="form-label" htmlFor="compose-subject" style={{ marginBottom: 0 }}>Asunto *</label>
-                {showSystemPicker && suggestedSystemSubject && subject !== suggestedSystemSubject && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSubject(suggestedSystemSubject);
-                      setSubjectIsAuto(true);
-                    }}
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      padding: 0,
-                      color: 'var(--color-primary)',
-                      fontSize: '0.73rem',
-                      fontWeight: 600,
-                      cursor: 'pointer'
-                    }}
-                  >
-                    ↻ Usar asunto sugerido
-                  </button>
-                )}
-              </div>
-              <input
-                id="compose-subject"
-                type="text"
-                className="form-input"
-                value={subject}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setSubject(val);
-                  setSubjectIsAuto(val.trim() === '');
-                }}
+                id="compose-to"
+                label="Para"
                 required
-                style={{ marginBottom: 0 }}
+                variant="underline"
+                value={to}
+                onChange={setTo}
+                onPendingChange={setPendingTo}
+                contacts={combinedContacts}
+                disabled={sending}
+                placeholder="Agregar destinatario..."
+                rightAccessory={(
+                  <div className="email-compose-cc-triggers" ref={overflowMenuRef} style={{ position: 'relative' }}>
+                    <button
+                      type="button"
+                      className={`email-compose-mini-toggle${showCcField ? ' is-active' : ''}`}
+                      onClick={() => setShowCcField((prev) => !prev)}
+                      title="Mostrar u ocultar campo Con Copia (CC)"
+                    >
+                      CC
+                    </button>
+                    <button
+                      type="button"
+                      className={`email-compose-mini-toggle${showBccField ? ' is-active' : ''}`}
+                      onClick={() => setShowBccField((prev) => !prev)}
+                      title="Mostrar u ocultar campo Copia Oculta (CCO)"
+                    >
+                      CCO
+                    </button>
+                    <button
+                      type="button"
+                      className="rich-email-tool-btn"
+                      onClick={() => setShowOverflowMenu((prev) => !prev)}
+                      aria-label="Más opciones de redacción"
+                      title="Más opciones"
+                      style={{ width: '26px', height: '26px' }}
+                    >
+                      <MoreVertical size={15} />
+                    </button>
+
+                    {showOverflowMenu && (
+                      <div className="email-compose-overflow-menu" role="menu">
+                        {combinedContacts.length > 0 && (
+                          <button
+                            type="button"
+                            className="email-compose-overflow-item"
+                            onClick={() => {
+                              setShowQuickContacts((prev) => !prev);
+                              setShowOverflowMenu(false);
+                            }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+                              <Users size={14} /> Contactos rápidos
+                            </span>
+                            {showQuickContacts && <Check size={14} style={{ color: 'var(--color-primary)' }} />}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="email-compose-overflow-item"
+                          onClick={() => {
+                            setShowCcField((prev) => !prev);
+                            setShowBccField((prev) => !prev);
+                            setShowOverflowMenu(false);
+                          }}
+                        >
+                          <span>Mostrar / ocultar CC y CCO</span>
+                          {(showCcField || showBccField) && <Check size={14} style={{ color: 'var(--color-primary)' }} />}
+                        </button>
+                        <button
+                          type="button"
+                          className="email-compose-overflow-item"
+                          onClick={() => setSaveToSent((prev) => !prev)}
+                        >
+                          <span>Guardar en Enviados (IMAP)</span>
+                          {saveToSent && <Check size={14} style={{ color: 'var(--color-primary)' }} />}
+                        </button>
+                        {!replyTo && !forwardFrom && (
+                          <button
+                            type="button"
+                            className="email-compose-overflow-item"
+                            onClick={handleDiscardDraft}
+                            style={{ color: 'var(--color-danger)' }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+                              <Trash2 size={14} /> Limpiar borrador
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               />
+
+              {showQuickContacts && combinedContacts.length > 0 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: '0.35rem',
+                    alignItems: 'center',
+                    fontSize: '0.73rem',
+                    padding: '0.45rem 0',
+                    borderBottom: '1px solid var(--color-border)'
+                  }}
+                >
+                  <span style={{ color: 'var(--color-text-light)', fontWeight: 600 }}>Agregar a:</span>
+                  <select
+                    aria-label="Campo destino del contacto"
+                    className="form-select"
+                    value={contactTarget}
+                    onChange={(e) => setContactTarget(e.target.value)}
+                    style={{ width: 'auto', minHeight: '26px', padding: '0.1rem 0.4rem', fontSize: '0.73rem', marginBottom: 0 }}
+                  >
+                    <option value="to">Para</option>
+                    <option value="cc">CC</option>
+                    <option value="bcc">CCO</option>
+                  </select>
+                  {combinedContacts.slice(0, 12).map((c) => (
+                    <button
+                      key={c.id || c.email}
+                      type="button"
+                      className="btn btn-outline"
+                      onClick={() => {
+                        if (contactTarget === 'cc') {
+                          setShowCcField(true);
+                          setCc((prev) => mergeRecipientEmail(prev, c.email));
+                        } else if (contactTarget === 'bcc') {
+                          setShowBccField(true);
+                          setBcc((prev) => mergeRecipientEmail(prev, c.email));
+                        } else {
+                          setTo((prev) => mergeRecipientEmail(prev, c.email));
+                        }
+                      }}
+                      title={c.email}
+                      style={{ padding: '0.12rem 0.48rem', fontSize: '0.71rem', minHeight: '24px' }}
+                    >
+                      + {c.name || c.email}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {showCcField && (
+                <EmailRecipientsInput
+                  id="compose-cc"
+                  label="CC"
+                  variant="underline"
+                  value={cc}
+                  onChange={setCc}
+                  onPendingChange={setPendingCc}
+                  contacts={combinedContacts}
+                  disabled={sending}
+                  placeholder="Agregar destinatario en copia..."
+                />
+              )}
+
+              {showBccField && (
+                <EmailRecipientsInput
+                  id="compose-bcc"
+                  label="CCO"
+                  variant="underline"
+                  value={bcc}
+                  onChange={setBcc}
+                  onPendingChange={setPendingBcc}
+                  contacts={combinedContacts}
+                  disabled={sending}
+                  placeholder="Agregar copia oculta..."
+                />
+              )}
+
+              <div className={`email-underline-row${subjectFocused ? ' is-focused' : ''}`} style={{ borderBottom: 'none' }}>
+                <div className="email-underline-row-head">
+                  <label className="email-underline-label" htmlFor="compose-subject">Asunto *</label>
+                  {showSystemPicker && suggestedSystemSubject && subject !== suggestedSystemSubject && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSubject(suggestedSystemSubject);
+                        setSubjectIsAuto(true);
+                      }}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        padding: 0,
+                        color: 'var(--color-primary)',
+                        fontSize: '0.72rem',
+                        fontWeight: 600,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      ↻ Usar asunto sugerido
+                    </button>
+                  )}
+                </div>
+                <input
+                  id="compose-subject"
+                  type="text"
+                  className="email-underline-subject-input"
+                  value={subject}
+                  placeholder="Asunto del mensaje..."
+                  onFocus={() => setSubjectFocused(true)}
+                  onBlur={() => setSubjectFocused(false)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSubject(val);
+                    setSubjectIsAuto(val.trim() === '');
+                  }}
+                  required
+                />
+              </div>
             </div>
 
             {/* Selector integrado de Datos / Excel / PDF desde Movimientos y Cortes del sistema */}
@@ -1045,7 +1288,8 @@ const ComposeEmailModal = ({
               <div
                 style={{
                   flexShrink: 0,
-                  border: `1px solid ${showSystemPicker ? 'var(--color-primary)' : 'rgba(var(--color-primary-rgb, 0, 103, 192), 0.35)'}`,
+                  margin: '0 1.25rem 0.45rem',
+                  border: `1px solid ${showSystemPicker ? 'var(--color-primary)' : 'var(--color-border)'}`,
                   borderRadius: 'var(--radius)',
                   backgroundColor: 'var(--color-surface)'
                 }}
@@ -1060,25 +1304,25 @@ const ComposeEmailModal = ({
                     justifyContent: 'space-between',
                     alignItems: 'center',
                     gap: '0.5rem',
-                    padding: '0.62rem 0.85rem',
-                    background: 'rgba(var(--color-primary-rgb, 0, 103, 192), 0.07)',
+                    padding: '0.48rem 0.75rem',
+                    background: 'rgba(var(--color-primary-rgb, 0, 103, 192), 0.06)',
                     border: 'none',
                     borderRadius: showSystemPicker ? 'calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0' : 'calc(var(--radius) - 1px)',
                     color: 'var(--color-text)',
                     cursor: 'pointer',
-                    fontSize: '0.82rem',
+                    fontSize: '0.79rem',
                     fontWeight: 700,
                     textAlign: 'left',
                     flexWrap: 'wrap'
                   }}
                 >
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', minWidth: 0 }}>
-                    <Database size={15} style={{ color: 'var(--color-primary)', flexShrink: 0 }} />
+                    <Database size={14} style={{ color: 'var(--color-primary)', flexShrink: 0 }} />
                     <span>Adjuntar o Insertar Movimientos / Cortes (Tabla, Excel, PDF)</span>
                   </span>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.73rem', color: 'var(--color-primary)', flexShrink: 0 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.72rem', color: 'var(--color-primary)', flexShrink: 0 }}>
                     <span>{showSystemPicker ? 'Ocultar' : 'Seleccionar'}</span>
-                    {showSystemPicker ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                    {showSystemPicker ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
                   </span>
                 </button>
 
@@ -1391,67 +1635,93 @@ const ComposeEmailModal = ({
               </div>
             )}
 
-            <div className="form-group" style={{ marginBottom: 0 }}>
-              <label className="form-label">Mensaje</label>
+            <div style={{ flex: '1 1 auto', display: 'flex', flexDirection: 'column', minHeight: isExpanded ? '340px' : '240px' }}>
               <RichEmailEditor
                 ref={editorApiRef}
+                variant="minimal"
                 initialHtml={initialHtml}
                 resetKey={editorResetKey}
                 onChange={setBodyHtml}
                 onFilesAdded={handleAddFiles}
-                minHeight={215}
+                onShortcutSend={handleSubmit}
+                minHeight={isExpanded ? 320 : 230}
               />
             </div>
-
-            <EmailAttachmentsBox
-              files={attachments}
-              onAddFiles={handleAddFiles}
-              onRemoveFile={(idx) => {
-                const next = attachments.filter((_, i) => i !== idx);
-                setAttachments(next);
-                if (!replyTo && !forwardFrom && (subjectIsAuto || /^Envío de /i.test(subject.trim()))) {
-                  if (next.length > 0 && /^Envío de /i.test(subject.trim())) {
-                    const updatedFileSubj = formatUploadedFilesEmailSubject(next);
-                    if (updatedFileSubj) setSubject(updatedFileSubj);
-                  } else if (showSystemPicker && suggestedSystemSubject) {
-                    setSubject(suggestedSystemSubject);
-                  }
-                }
-              }}
-              inlineImageBytes={inlineImageBytes}
-              maxFiles={maxFiles}
-              maxTotalBytes={maxTotalBytes}
-            />
-
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.78rem', cursor: 'pointer', alignSelf: 'flex-start' }}>
-              <input
-                type="checkbox"
-                checked={saveToSent}
-                onChange={(e) => setSaveToSent(e.target.checked)}
-              />
-              Guardar en Enviados (IMAP)
-            </label>
           </div>
 
-          <div
-            className="modal-shell-footer"
-            style={{
-              padding: '0.9rem 1.35rem',
-              borderTop: '1px solid var(--color-border)',
-              backgroundColor: 'var(--color-surface)',
-              display: 'flex',
-              justifyContent: 'flex-end',
-              gap: '0.55rem',
-              flexWrap: 'wrap'
+          {/* Bandeja compacta de adjuntos (se despliega al tener archivos, igual que Constructia) */}
+          <EmailAttachmentsBox
+            ref={attachBoxRef}
+            compact
+            files={attachments}
+            onAddFiles={handleAddFiles}
+            onRemoveFile={(idx) => {
+              const next = attachments.filter((_, i) => i !== idx);
+              setAttachments(next);
+              if (!replyTo && !forwardFrom && (subjectIsAuto || /^Envío de /i.test(subject.trim()))) {
+                if (next.length > 0 && /^Envío de /i.test(subject.trim())) {
+                  const updatedFileSubj = formatUploadedFilesEmailSubject(next);
+                  if (updatedFileSubj) setSubject(updatedFileSubj);
+                } else if (showSystemPicker && suggestedSystemSubject) {
+                  setSubject(suggestedSystemSubject);
+                }
+              }
             }}
-          >
-            <button type="button" className="btn btn-outline" onClick={onClose} disabled={sending}>
-              Cancelar
-            </button>
-            <button type="submit" className="btn btn-primary" disabled={sending}>
-              {sending ? <RefreshCw size={16} className="spin" /> : <Send size={16} />}
-              {sending ? 'Enviando...' : 'Enviar Correo'}
-            </button>
+            inlineImageBytes={inlineImageBytes}
+            maxFiles={maxFiles}
+            maxTotalBytes={maxTotalBytes}
+          />
+
+          {/* Barra inferior limpia estilo Constructia: enviar + estado guardado + clip adjuntar */}
+          <div className="email-compose-bottom-bar">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+              <button type="submit" className="btn btn-primary" disabled={sending} style={{ padding: '0.45rem 1.05rem', fontSize: '0.84rem' }}>
+                {sending ? <RefreshCw size={15} className="spin" /> : <Send size={15} />}
+                {sending ? 'Enviando...' : 'Enviar Correo'}
+              </button>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', color: 'var(--color-text-light)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={saveToSent}
+                  onChange={(e) => setSaveToSent(e.target.checked)}
+                />
+                Guardar en Enviados
+              </label>
+              {draftSavedAt && (
+                <span style={{ fontSize: '0.71rem', color: 'var(--color-success)', fontWeight: 600 }}>
+                  Guardado {new Date(draftSavedAt).toLocaleTimeString('es-SV', { hour: '2-digit', minute: '2-digit' })}
+                </span>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={onClose}
+                disabled={sending}
+                style={{ fontSize: '0.78rem', padding: '0.38rem 0.72rem' }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => attachBoxRef.current?.openPicker?.()}
+                disabled={sending}
+                title="Adjuntar archivos desde tu dispositivo (máx. 10 MB)"
+                aria-label="Adjuntar archivos"
+                style={{
+                  fontSize: '0.78rem',
+                  padding: '0.38rem 0.7rem',
+                  color: attachments.length > 0 ? 'var(--color-primary)' : undefined,
+                  borderColor: attachments.length > 0 ? 'var(--color-primary)' : undefined
+                }}
+              >
+                <Paperclip size={16} />
+                {attachments.length > 0 && <span>{attachments.length}</span>}
+              </button>
+            </div>
           </div>
         </form>
       </div>

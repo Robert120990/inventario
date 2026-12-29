@@ -780,3 +780,192 @@ export const clearEmailDraft = (userId) => {
     // noop
   }
 };
+
+const AVATAR_PALETTE = [
+  { bg: '#0f766e', fg: '#ffffff' }, // Teal Constructia
+  { bg: '#0369a1', fg: '#ffffff' }, // Ocean Blue
+  { bg: '#15803d', fg: '#ffffff' }, // Forest Green
+  { bg: '#4338ca', fg: '#ffffff' }, // Indigo
+  { bg: '#b45309', fg: '#ffffff' }, // Warm Amber
+  { bg: '#be123c', fg: '#ffffff' }, // Crimson Rose
+  { bg: '#6d28d9', fg: '#ffffff' }, // Royal Purple
+  { bg: '#0e7490', fg: '#ffffff' }  // Cyan Slate
+];
+
+/**
+ * Calcula iniciales (1-2 letras) y color determinista para el avatar circular de un remitente/destinatario.
+ */
+export const getEmailAvatarMeta = (partyOrLabel) => {
+  let rawName = '';
+  let rawAddr = '';
+  if (partyOrLabel && typeof partyOrLabel === 'object') {
+    rawName = String(partyOrLabel.name || '').trim();
+    rawAddr = String(partyOrLabel.address || partyOrLabel.email || '').trim();
+  } else {
+    rawName = String(partyOrLabel || '').trim();
+  }
+
+  const cleanLabel = rawName
+    .replace(/^(?:Para|CC|CCO|De):\s*/i, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/["'()]/g, '')
+    .trim();
+
+  const sourceForInitials = cleanLabel || rawAddr.split('@')[0] || '?';
+  const words = sourceForInitials
+    .split(/[\s._-]+/)
+    .map((w) => w.replace(/[^a-zA-Z0-9ÁÉÍÓÚáéíóúÑñ]/g, ''))
+    .filter(Boolean);
+
+  let initials = '?';
+  if (words.length >= 2) {
+    initials = `${words[0][0]}${words[1][0]}`.toUpperCase();
+  } else if (words.length === 1) {
+    initials = words[0].slice(0, 2).toUpperCase();
+  }
+
+  const hashSeed = (rawAddr || sourceForInitials).toLowerCase();
+  let hash = 0;
+  for (let i = 0; i < hashSeed.length; i += 1) {
+    hash = ((hash << 5) - hash) + hashSeed.charCodeAt(i);
+    hash |= 0;
+  }
+  const palette = AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length];
+
+  return {
+    initials,
+    bg: palette.bg,
+    fg: palette.fg
+  };
+};
+
+const SHORT_MONTHS_ES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+
+/**
+ * Formatea una fecha de correo de forma compacta y legible (Hoy -> hora, Ayer -> "Ayer", mismo año -> "24 dic", anterior -> "24/12/25").
+ */
+export const formatRelativeEmailDate = (iso, nowDate = new Date()) => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16);
+
+  const now = nowDate instanceof Date && !Number.isNaN(nowDate.getTime()) ? nowDate : new Date();
+  const sameDay = d.getFullYear() === now.getFullYear()
+    && d.getMonth() === now.getMonth()
+    && d.getDate() === now.getDate();
+
+  if (sameDay) {
+    return d.toLocaleTimeString('es-SV', { hour: '2-digit', minute: '2-digit' });
+  }
+
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const isYesterday = d.getFullYear() === yesterday.getFullYear()
+    && d.getMonth() === yesterday.getMonth()
+    && d.getDate() === yesterday.getDate();
+
+  if (isYesterday) {
+    return 'Ayer';
+  }
+
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${String(d.getDate()).padStart(2, '0')} ${SHORT_MONTHS_ES[d.getMonth()]}`;
+  }
+
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yy = String(d.getFullYear()).slice(-2);
+  return `${dd}/${mm}/${yy}`;
+};
+
+export const EMAIL_SORT_OPTIONS = [
+  { id: 'date_desc', label: 'Más recientes' },
+  { id: 'date_asc', label: 'Más antiguos' },
+  { id: 'unread_first', label: 'No leídos primero' },
+  { id: 'sender_asc', label: 'Remitente (A–Z)' },
+  { id: 'subject_asc', label: 'Asunto (A–Z)' },
+  { id: 'size_desc', label: 'Tamaño (mayor)' }
+];
+
+/**
+ * Ordena una lista de mensajes de bandeja sin mutar el arreglo original.
+ */
+export const sortEmailMessages = (messages = [], sortBy = 'date_desc', { isOutgoing = false } = {}) => {
+  if (!Array.isArray(messages) || messages.length <= 1) {
+    return Array.isArray(messages) ? [...messages] : [];
+  }
+  const getTime = (m) => {
+    const t = m?.date ? new Date(m.date).getTime() : 0;
+    return Number.isNaN(t) ? 0 : t;
+  };
+  const getPartySortKey = (m) => {
+    if (isOutgoing && Array.isArray(m?.to) && m.to.length > 0) {
+      return String(m.to[0]?.name || m.to[0]?.address || '').toLowerCase();
+    }
+    return String(m?.from?.name || m?.from?.address || '').toLowerCase();
+  };
+
+  return [...messages].sort((a, b) => {
+    switch (sortBy) {
+      case 'date_asc':
+        return getTime(a) - getTime(b);
+      case 'unread_first': {
+        const aUnread = a?.isSeen ? 1 : 0;
+        const bUnread = b?.isSeen ? 1 : 0;
+        if (aUnread !== bUnread) return aUnread - bUnread;
+        return getTime(b) - getTime(a);
+      }
+      case 'sender_asc': {
+        const cmp = getPartySortKey(a).localeCompare(getPartySortKey(b), 'es');
+        return cmp !== 0 ? cmp : getTime(b) - getTime(a);
+      }
+      case 'subject_asc': {
+        const cmp = String(a?.subject || '').toLowerCase().localeCompare(String(b?.subject || '').toLowerCase(), 'es');
+        return cmp !== 0 ? cmp : getTime(b) - getTime(a);
+      }
+      case 'size_desc': {
+        const diff = Number(b?.size || 0) - Number(a?.size || 0);
+        return diff !== 0 ? diff : getTime(b) - getTime(a);
+      }
+      case 'date_desc':
+      default:
+        return getTime(b) - getTime(a);
+    }
+  });
+};
+
+/**
+ * Extrae las carpetas principales (Recibidos, Enviados, Borradores, Papelera) para chips de acceso rápido en 1 clic.
+ */
+export const getQuickMailboxTabs = (mailboxes = []) => {
+  if (!Array.isArray(mailboxes) || mailboxes.length === 0) {
+    return [{ path: 'INBOX', label: 'Recibidos', kind: 'inbox', unseen: 0 }];
+  }
+
+  const findBy = (specialUse, regex) => (
+    mailboxes.find((mb) => mb?.specialUse === specialUse)
+    || mailboxes.find((mb) => regex.test(String(mb?.path || '')) || regex.test(String(mb?.name || '')))
+  );
+
+  const defs = [
+    { kind: 'inbox', label: 'Recibidos', box: findBy('\\Inbox', /^inbox$/i) || mailboxes[0] },
+    { kind: 'sent', label: 'Enviados', box: findBy('\\Sent', /(^|[./\s_-])(sent|enviados|sent items|sent mail)($|[./\s_-])/i) },
+    { kind: 'drafts', label: 'Borradores', box: findBy('\\Drafts', /(^|[./\s_-])(drafts|borradores)($|[./\s_-])/i) },
+    { kind: 'trash', label: 'Papelera', box: findBy('\\Trash', /(^|[./\s_-])(trash|papelera|deleted|bin)($|[./\s_-])/i) }
+  ];
+
+  const seen = new Set();
+  const out = [];
+  for (const def of defs) {
+    if (!def.box?.path) continue;
+    const key = String(def.box.path).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      path: def.box.path,
+      label: def.label,
+      kind: def.kind,
+      unseen: Number(def.box.unseen || 0)
+    });
+  }
+  return out;
+};

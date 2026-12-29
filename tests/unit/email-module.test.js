@@ -41,7 +41,11 @@ import {
     formatEmailParty,
     formatMessageListSummary,
     resolveReplyRecipients,
-    sortContactsByPriority
+    sortContactsByPriority,
+    getEmailAvatarMeta,
+    formatRelativeEmailDate,
+    sortEmailMessages,
+    getQuickMailboxTabs
 } from '../../src/utils/emailSettingsUtils.js';
 import {
     plainTextToHtml,
@@ -1631,5 +1635,75 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
         assert.match(settingsPanelSrc, /\/api\/email\/contacts\/sync/);
         assert.match(settingsPanelSrc, /@somoscmi\.com/);
         assert.match(settingsPanelSrc, /@sipesv\.com/);
+    });
+
+    it('Mejoras visuales y funcionales estilo Constructia: avatares, fechas relativas, ordenamiento, pestañas rápidas, editor y compose', () => {
+        // 1. Avatares con iniciales y color determinista
+        const av1 = getEmailAvatarMeta({ name: 'Corina Sosa', address: 'corina.sosah@sipesv.com' });
+        const av2 = getEmailAvatarMeta({ name: 'Corina Sosa', address: 'corina.sosah@sipesv.com' });
+        assert.equal(av1.initials, 'CS');
+        assert.equal(av1.bg, av2.bg);
+        assert.equal(getEmailAvatarMeta('Para: Almacenamiento <almacenamiento@sipesv.com>').initials, 'AL');
+        assert.equal(getEmailAvatarMeta({ name: '', address: 'admin@constructia.build' }).initials, 'AD');
+
+        // 2. Fechas relativas compactas
+        const refNow = new Date(2026, 11, 29, 14, 30, 0);
+        const todayIso = new Date(2026, 11, 29, 9, 15, 0).toISOString();
+        const yesterdayIso = new Date(2026, 11, 28, 18, 0, 0).toISOString();
+        const sameYearIso = new Date(2026, 10, 5, 12, 0, 0).toISOString();
+        const prevYearIso = new Date(2025, 4, 14, 12, 0, 0).toISOString();
+        assert.match(formatRelativeEmailDate(todayIso, refNow), /\d{1,2}:\d{2}/);
+        assert.equal(formatRelativeEmailDate(yesterdayIso, refNow), 'Ayer');
+        assert.equal(formatRelativeEmailDate(sameYearIso, refNow), '05 nov');
+        assert.equal(formatRelativeEmailDate(prevYearIso, refNow), '14/05/25');
+
+        // 3. Ordenamiento inmutable de mensajes
+        const sampleMsgs = [
+            { uid: 1, date: '2026-12-20T10:00:00Z', isSeen: true, size: 1000, subject: 'Zeta', from: { name: 'Carlos', address: 'c@x.com' } },
+            { uid: 2, date: '2026-12-25T10:00:00Z', isSeen: false, size: 500, subject: 'Alfa', from: { name: 'Ana', address: 'a@x.com' } },
+            { uid: 3, date: '2026-12-22T10:00:00Z', isSeen: true, size: 9000, subject: 'Medio', from: { name: 'Beto', address: 'b@x.com' } }
+        ];
+        assert.deepEqual(sortEmailMessages(sampleMsgs, 'date_desc').map((m) => m.uid), [2, 3, 1]);
+        assert.deepEqual(sortEmailMessages(sampleMsgs, 'date_asc').map((m) => m.uid), [1, 3, 2]);
+        assert.deepEqual(sortEmailMessages(sampleMsgs, 'unread_first').map((m) => m.uid), [2, 3, 1]);
+        assert.deepEqual(sortEmailMessages(sampleMsgs, 'sender_asc').map((m) => m.uid), [2, 3, 1]);
+        assert.deepEqual(sortEmailMessages(sampleMsgs, 'subject_asc').map((m) => m.uid), [2, 3, 1]);
+        assert.deepEqual(sortEmailMessages(sampleMsgs, 'size_desc').map((m) => m.uid), [3, 1, 2]);
+        assert.deepEqual(sampleMsgs.map((m) => m.uid), [1, 2, 3]);
+
+        // 4. Pestañas rápidas de carpetas IMAP
+        const quickTabs = getQuickMailboxTabs([
+            { path: 'INBOX', name: 'INBOX', specialUse: '\\Inbox', unseen: 4 },
+            { path: 'INBOX.Sent', name: 'Sent', specialUse: '\\Sent', unseen: 0 },
+            { path: 'INBOX.Drafts', name: 'Drafts', specialUse: '\\Drafts', unseen: 1 },
+            { path: 'INBOX.Trash', name: 'Trash', specialUse: '\\Trash', unseen: 0 }
+        ]);
+        assert.deepEqual(quickTabs.map((t) => `${t.kind}:${t.label}:${t.unseen}`), [
+            'inbox:Recibidos:4',
+            'sent:Enviados:0',
+            'drafts:Borradores:1',
+            'trash:Papelera:0'
+        ]);
+
+        // 5. Verificación estructural de la nueva UX en Compose, RichEmailEditor y EmailClient
+        const currentDir = path.dirname(fileURLToPath(import.meta.url));
+        const rootDir = path.resolve(currentDir, '../..');
+        const composeSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/ComposeEmailModal.jsx'), 'utf8');
+        const editorSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/RichEmailEditor.jsx'), 'utf8');
+        const clientSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/EmailClient.jsx'), 'utf8');
+
+        assert.match(composeSrc, /email-compose-accent-header/);
+        assert.match(composeSrc, /handleManualSaveDraft/);
+        assert.match(composeSrc, /email-compose-overflow-menu/);
+        assert.match(composeSrc, /email-compose-bottom-bar/);
+        assert.match(editorSrc, /SPECIAL_SYMBOLS/);
+        assert.match(editorSrc, /rich-email-table-grid/);
+        assert.match(editorSrc, /rich-email-source-textarea/);
+        assert.match(editorSrc, /rich-email-plain-textarea/);
+        assert.match(clientSrc, /email-folder-pills/);
+        assert.match(clientSrc, /email-list-subheader/);
+        assert.match(clientSrc, /email-fab-compose/);
+        assert.match(clientSrc, /email-empty-reader/);
+        assert.match(clientSrc, /email-reader-sender-card/);
     });
 });

@@ -5,7 +5,7 @@ import {
   Star, Trash2, Paperclip, Download, Reply, ReplyAll, Forward, MailOpen, History,
   ArrowLeft, CheckCircle2, AlertCircle, Plus, UserCheck, Eye,
   Maximize2, Minimize2, ChevronLeft, ChevronRight, ChevronDown, ChevronUp,
-  ArrowRightLeft, CheckSquare, Square, Filter
+  ArrowRightLeft, CheckSquare, Square, Filter, Pencil, FileText, ArrowUpDown, Check
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { useInventory } from '../../context/InventoryContext';
@@ -19,7 +19,12 @@ import {
   storeBoundedBytesCache,
   purgeBytesCacheForMessage,
   resolveInlineCidImages,
-  uint8ArrayToBase64
+  uint8ArrayToBase64,
+  getEmailAvatarMeta,
+  formatRelativeEmailDate,
+  sortEmailMessages,
+  EMAIL_SORT_OPTIONS,
+  getQuickMailboxTabs
 } from '../../utils/emailSettingsUtils';
 import {
   fetchEmailAttachmentBytes,
@@ -104,6 +109,7 @@ const EmailClient = ({ onPrefillMovement = null }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [serverSearchActive, setServerSearchActive] = useState('');
   const [quickFilter, setQuickFilter] = useState('all'); // 'all' | 'unread' | 'attachments' | 'flagged'
+  const [sortBy, setSortBy] = useState('date_desc');
   const [selectedBulkUids, setSelectedBulkUids] = useState([]);
   const [bulkBusy, setBulkBusy] = useState(false);
 
@@ -627,7 +633,7 @@ const EmailClient = ({ onPrefillMovement = null }) => {
 
   const filteredMessages = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return messages.filter((m) => {
+    const matched = messages.filter((m) => {
       if (quickFilter === 'unread' && m.isSeen) return false;
       if (quickFilter === 'flagged' && !m.isFlagged) return false;
       if (quickFilter === 'attachments' && !m.hasAttachments) return false;
@@ -642,7 +648,30 @@ const EmailClient = ({ onPrefillMovement = null }) => {
       ));
       return matchSubject || matchFrom || matchTo || matchCc;
     });
-  }, [messages, searchTerm, quickFilter, serverSearchActive]);
+    return sortEmailMessages(matched, sortBy, { isOutgoing: isOutgoingFolder });
+  }, [messages, searchTerm, quickFilter, serverSearchActive, sortBy, isOutgoingFolder]);
+
+  const quickMailboxTabs = useMemo(() => getQuickMailboxTabs(mailboxes), [mailboxes]);
+
+  const handleSelectFolder = useCallback((nextFolder) => {
+    if (!nextFolder || nextFolder === selectedFolder) return;
+    closeSelectedMessage();
+    setSelectedFolder(nextFolder);
+    setSearchTerm('');
+    setServerSearchActive('');
+    setQuickFilter('all');
+    setSelectedBulkUids([]);
+    loadMessages(nextFolder, undefined, { offset: 0, append: false, search: '', filter: 'all' });
+  }, [selectedFolder, closeSelectedMessage, loadMessages]);
+
+  const openNewCompose = useCallback(() => {
+    if (!allowCompose || !config?.isConfigured) return;
+    setReplyTarget(null);
+    setReplyAllMode(false);
+    setForwardTarget(null);
+    setForwardAttachments([]);
+    setShowComposeModal(true);
+  }, [allowCompose, config?.isConfigured]);
 
   const hasOpenEmail = Boolean(activeTab === 'inbox' && selectedUid && selectedDetailFolder === selectedFolder);
 
@@ -656,20 +685,64 @@ const EmailClient = ({ onPrefillMovement = null }) => {
     [hasOpenEmail, filteredMessages, selectedUid]
   );
 
+  // Atajos de teclado productivos en bandeja (Esc, J/K o ↑/↓, R responder, C redactar)
   useEffect(() => {
-    if (!hasOpenEmail) return undefined;
-    const handleEsc = (e) => {
-      if (e.key !== 'Escape') return;
+    if (activeTab !== 'inbox' || !config?.isConfigured) return undefined;
+    const handleKey = (e) => {
       if (showComposeModal || showConfigModal || previewAttachmentIdx !== null) return;
-      if (isFullscreenReader) {
-        setIsFullscreenReader(false);
-      } else {
-        closeSelectedMessage();
+      const target = e.target;
+      const tag = String(target?.tagName || '').toUpperCase();
+      const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target?.isContentEditable);
+
+      if (e.key === 'Escape' && hasOpenEmail) {
+        if (isFullscreenReader) setIsFullscreenReader(false);
+        else closeSelectedMessage();
+        return;
+      }
+      if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const lower = e.key.toLowerCase();
+      if (lower === 'c' && allowCompose) {
+        e.preventDefault();
+        openNewCompose();
+      } else if (lower === 'r' && hasOpenEmail && selectedDetail && allowCompose) {
+        e.preventDefault();
+        setForwardTarget(null);
+        setForwardAttachments([]);
+        setReplyTarget(selectedDetail);
+        setReplyAllMode(false);
+        setShowComposeModal(true);
+      } else if ((e.key === 'ArrowDown' || lower === 'j') && filteredMessages.length > 0) {
+        e.preventDefault();
+        const nextIdx = currentFilteredIndex < 0 ? 0 : Math.min(filteredMessages.length - 1, currentFilteredIndex + 1);
+        if (filteredMessages[nextIdx] && filteredMessages[nextIdx].uid !== selectedUid) {
+          handleOpenMessage(filteredMessages[nextIdx]);
+        }
+      } else if ((e.key === 'ArrowUp' || lower === 'k') && filteredMessages.length > 0 && currentFilteredIndex > 0) {
+        e.preventDefault();
+        const prevMsg = filteredMessages[currentFilteredIndex - 1];
+        if (prevMsg) handleOpenMessage(prevMsg);
       }
     };
-    window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
-  }, [hasOpenEmail, isFullscreenReader, showComposeModal, showConfigModal, previewAttachmentIdx, closeSelectedMessage]);
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [
+    activeTab,
+    config?.isConfigured,
+    hasOpenEmail,
+    isFullscreenReader,
+    showComposeModal,
+    showConfigModal,
+    previewAttachmentIdx,
+    allowCompose,
+    selectedDetail,
+    filteredMessages,
+    currentFilteredIndex,
+    selectedUid,
+    closeSelectedMessage,
+    openNewCompose,
+    handleOpenMessage
+  ]);
 
   const sanitizedSrcDoc = useMemo(() => {
     if (!selectedDetail) return '';
@@ -818,23 +891,42 @@ const EmailClient = ({ onPrefillMovement = null }) => {
           </div>
         ) : (
           <div className={`card card-flush email-card${hasOpenEmail ? ' has-open-email' : ''}`} style={{ padding: 0, overflow: 'hidden' }}>
-            {/* Barra de controles de bandeja + Búsqueda IMAP en servidor + Filtros rápidos */}
+            {/* Barra de controles de bandeja: carpetas rápidas en 1 clic + búsqueda IMAP + filtros */}
             <div className="email-inbox-toolbar" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '0.55rem' }}>
-              <form onSubmit={handleServerSearchSubmit} style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <div className="email-folder-pills" role="tablist" aria-label="Carpetas principales de correo">
+                  {quickMailboxTabs.map((tab) => {
+                    const isActiveFolder = String(selectedFolder || '').toLowerCase() === String(tab.path || '').toLowerCase();
+                    const TabIcon = tab.kind === 'sent'
+                      ? Send
+                      : (tab.kind === 'drafts'
+                        ? FileText
+                        : (tab.kind === 'trash' ? Trash2 : Inbox));
+                    return (
+                      <button
+                        key={tab.path}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActiveFolder}
+                        className={`email-folder-pill${isActiveFolder ? ' is-active' : ''}`}
+                        onClick={() => handleSelectFolder(tab.path)}
+                      >
+                        <TabIcon size={14} />
+                        <span>{tab.label}</span>
+                        {tab.unseen > 0 && (
+                          <span className="email-folder-pill-badge">{tab.unseen}</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
                 <select
                   className="form-select email-folder-select"
                   aria-label="Seleccionar carpeta IMAP"
                   value={selectedFolder}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    closeSelectedMessage();
-                    setSelectedFolder(next);
-                    setSearchTerm('');
-                    setServerSearchActive('');
-                    setQuickFilter('all');
-                    setSelectedBulkUids([]);
-                    loadMessages(next, undefined, { offset: 0, append: false, search: '', filter: 'all' });
-                  }}
+                  onChange={(e) => handleSelectFolder(e.target.value)}
+                  style={{ fontSize: '0.78rem', padding: '0.32rem 0.55rem', minHeight: '32px' }}
                 >
                   {mailboxes.length === 0 ? (
                     <option value="INBOX">INBOX</option>
@@ -846,7 +938,9 @@ const EmailClient = ({ onPrefillMovement = null }) => {
                     ))
                   )}
                 </select>
+              </div>
 
+              <form onSubmit={handleServerSearchSubmit} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <div className="email-search-wrap" style={{ display: 'flex', gap: '0.35rem', alignItems: 'center' }}>
                   <div style={{ position: 'relative', flex: 1, minWidth: 0 }}>
                     <Search size={15} style={{ position: 'absolute', left: '0.7rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-light)' }} />
@@ -993,121 +1087,236 @@ const EmailClient = ({ onPrefillMovement = null }) => {
               )}
             </div>
 
-            {/* Vista dividida en escritorio / Master-Detail a pantalla completa en móvil */}
+            {/* Vista dividida en escritorio (estilo Constructia) / Master-Detail a pantalla completa en móvil */}
             <div className={`email-workspace-grid${hasOpenEmail ? ' has-open-email' : ''}`}>
-              {/* Lista de correos */}
-              <div className="email-list-pane">
-                {loadingMessages ? (
-                  <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--color-text-light)' }}>
-                    <RefreshCw size={20} className="spin" /> Cargando correos...
-                  </div>
-                ) : filteredMessages.length === 0 ? (
-                  <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--color-text-light)', fontSize: '0.88rem' }}>
-                    No hay mensajes en esta carpeta.
-                  </div>
-                ) : (
-                  filteredMessages.map((msg) => {
-                    const isSelected = selectedUid === msg.uid && selectedDetailFolder === selectedFolder;
-                    const summary = formatMessageListSummary(msg, {
-                      isOutgoing: isOutgoingFolder,
-                      ownEmail: config?.email || ''
-                    });
-                    return (
-                      <div
-                        key={`${selectedFolder}-${msg.uid}`}
-                        onClick={() => handleOpenMessage(msg)}
-                        role="button"
-                        tabIndex={0}
-                        title={summary.tooltip}
-                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleOpenMessage(msg); } }}
-                        className={`email-list-item${isSelected ? ' is-selected' : ''}${!msg.isSeen ? ' is-unread' : ''}`}
+              {/* Lista de correos con subcabecera de conteo + ordenamiento + avatares + botón flotante FAB */}
+              <div className="email-list-pane-wrap">
+                <div className="email-list-subheader">
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+                    {(allowFlags || allowDelete) && filteredMessages.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const allSelected = selectedBulkUids.length === filteredMessages.length && filteredMessages.length > 0;
+                          setSelectedBulkUids(allSelected ? [] : filteredMessages.map((m) => m.uid));
+                        }}
+                        title={selectedBulkUids.length === filteredMessages.length ? 'Deseleccionar todos' : 'Seleccionar todos los visibles'}
+                        aria-label="Seleccionar todos los correos visibles"
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          padding: 0,
+                          color: selectedBulkUids.length > 0 ? 'var(--color-primary)' : 'var(--color-text-muted)',
+                          cursor: 'pointer',
+                          display: 'inline-flex'
+                        }}
                       >
-                        {(allowFlags || allowDelete) && (
+                        {selectedBulkUids.length === filteredMessages.length && filteredMessages.length > 0
+                          ? <CheckSquare size={15} />
+                          : <Square size={15} />}
+                      </button>
+                    )}
+                    <span style={{ fontWeight: 600 }}>
+                      {filteredMessages.length} {filteredMessages.length === 1 ? 'mensaje' : 'mensajes'}
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+                    <ArrowUpDown size={13} style={{ color: 'var(--color-text-muted)', flexShrink: 0 }} />
+                    <select
+                      aria-label="Ordenar correos por"
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value)}
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        color: 'var(--color-text)',
+                        fontSize: '0.74rem',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        outline: 'none'
+                      }}
+                    >
+                      {EMAIL_SORT_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>{opt.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="email-list-pane">
+                  {loadingMessages ? (
+                    <div style={{ padding: '2.25rem 1rem', textAlign: 'center', color: 'var(--color-text-light)' }}>
+                      <RefreshCw size={20} className="spin" /> Cargando correos...
+                    </div>
+                  ) : filteredMessages.length === 0 ? (
+                    <div style={{ padding: '2.5rem 1rem', textAlign: 'center', color: 'var(--color-text-light)', fontSize: '0.88rem' }}>
+                      No hay mensajes en esta carpeta.
+                    </div>
+                  ) : (
+                    filteredMessages.map((msg) => {
+                      const isSelected = selectedUid === msg.uid && selectedDetailFolder === selectedFolder;
+                      const isBulkChecked = selectedBulkUids.includes(msg.uid);
+                      const summary = formatMessageListSummary(msg, {
+                        isOutgoing: isOutgoingFolder,
+                        ownEmail: config?.email || ''
+                      });
+                      const avatarParty = isOutgoingFolder && Array.isArray(msg.to) && msg.to.length > 0
+                        ? msg.to[0]
+                        : (msg.from || summary.primaryLabel);
+                      const avatar = getEmailAvatarMeta(avatarParty);
+
+                      return (
+                        <div
+                          key={`${selectedFolder}-${msg.uid}`}
+                          onClick={() => handleOpenMessage(msg)}
+                          role="button"
+                          tabIndex={0}
+                          title={summary.tooltip}
+                          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleOpenMessage(msg); } }}
+                          className={`email-list-item${isSelected ? ' is-selected' : ''}${!msg.isSeen ? ' is-unread' : ''}`}
+                        >
+                          {/* Avatar circular interactivo (clic selecciona para acciones masivas) */}
                           <button
                             type="button"
-                            aria-label={selectedBulkUids.includes(msg.uid) ? 'Deseleccionar correo' : 'Seleccionar correo'}
-                            onClick={(e) => { e.stopPropagation(); handleToggleBulkUid(msg.uid); }}
-                            style={{
-                              background: 'none',
-                              border: 'none',
-                              cursor: 'pointer',
-                              padding: '4px 2px',
-                              color: selectedBulkUids.includes(msg.uid) ? 'var(--color-primary)' : 'var(--color-text-muted)',
-                              flexShrink: 0
+                            className={`email-avatar${(allowFlags || allowDelete) ? ' is-selectable' : ''}${isBulkChecked ? ' is-checked' : ''}`}
+                            style={isBulkChecked ? undefined : { backgroundColor: avatar.bg, color: avatar.fg }}
+                            aria-label={isBulkChecked ? 'Deseleccionar correo' : 'Seleccionar correo'}
+                            title={(allowFlags || allowDelete) ? 'Clic para seleccionar en bloque' : summary.primaryLabel}
+                            onClick={(e) => {
+                              if (!allowFlags && !allowDelete) return;
+                              e.stopPropagation();
+                              handleToggleBulkUid(msg.uid);
                             }}
                           >
-                            {selectedBulkUids.includes(msg.uid) ? <CheckSquare size={15} /> : <Square size={15} />}
+                            {isBulkChecked ? <Check size={16} /> : avatar.initials}
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          aria-label={msg.isFlagged ? 'Quitar destacado' : 'Destacar correo'}
-                          onClick={(e) => { e.stopPropagation(); handleToggleFlag(msg, '\\Flagged'); }}
-                          style={{
-                            background: 'none',
-                            border: 'none',
-                            cursor: allowFlags ? 'pointer' : 'default',
-                            padding: '4px 2px',
-                            color: msg.isFlagged ? '#eab308' : 'var(--color-text-muted)',
-                            flexShrink: 0
-                          }}
-                        >
-                          <Star size={15} fill={msg.isFlagged ? '#eab308' : 'none'} />
-                        </button>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', alignItems: 'baseline' }}>
-                            <span style={{ fontWeight: msg.isSeen ? 600 : 700, fontSize: '0.84rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {summary.primaryLabel}
-                            </span>
-                            <span style={{ fontSize: '0.72rem', color: 'var(--color-text-light)', whiteSpace: 'nowrap', flexShrink: 0 }}>
-                              {formatDateShort(msg.date)}
-                            </span>
-                          </div>
-                          {summary.secondaryLabel && (
-                            <div style={{ fontSize: '0.75rem', color: 'var(--color-text-light)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: '0.1rem' }}>
-                              {summary.secondaryLabel}
-                            </div>
-                          )}
-                          <div style={{ fontWeight: msg.isSeen ? 400 : 700, fontSize: '0.83rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: '0.15rem' }}>
-                            {msg.subject}
-                          </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'wrap', marginTop: '0.22rem', fontSize: '0.72rem', color: 'var(--color-text-light)' }}>
-                            <span>{formatSize(msg.size)}</span>
-                            {msg.hasAttachments && <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.2rem' }}><Paperclip size={11} /> Adjunto</span>}
-                            {summary.mailboxLabel && (
-                              <span style={{ opacity: 0.85, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }}>
-                                · De: {summary.mailboxLabel}
+
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.45rem', alignItems: 'center' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', minWidth: 0 }}>
+                                {!msg.isSeen && <span className="email-unread-dot" aria-label="No leído" />}
+                                <span style={{ fontWeight: msg.isSeen ? 600 : 700, fontSize: '0.84rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {summary.primaryLabel}
+                                </span>
+                              </div>
+                              <span
+                                title={formatDateShort(msg.date)}
+                                style={{ fontSize: '0.71rem', color: msg.isSeen ? 'var(--color-text-muted)' : 'var(--color-primary)', fontWeight: msg.isSeen ? 500 : 700, whiteSpace: 'nowrap', flexShrink: 0 }}
+                              >
+                                {formatRelativeEmailDate(msg.date)}
                               </span>
+                            </div>
+
+                            {summary.secondaryLabel && (
+                              <div style={{ fontSize: '0.73rem', color: 'var(--color-text-light)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: '0.08rem' }}>
+                                {summary.secondaryLabel}
+                              </div>
+                            )}
+
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem', marginTop: '0.16rem' }}>
+                              <div style={{ fontWeight: msg.isSeen ? 400 : 700, fontSize: '0.82rem', color: msg.isSeen ? 'var(--color-text-light)' : 'var(--color-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, flex: 1 }}>
+                                {msg.subject || '(Sin asunto)'}
+                              </div>
+                              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.28rem', flexShrink: 0 }}>
+                                {msg.hasAttachments && (
+                                  <span title="Incluye archivos adjuntos" style={{ color: 'var(--color-text-muted)', display: 'inline-flex' }}>
+                                    <Paperclip size={13} />
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  aria-label={msg.isFlagged ? 'Quitar destacado' : 'Destacar correo'}
+                                  onClick={(e) => { e.stopPropagation(); handleToggleFlag(msg, '\\Flagged'); }}
+                                  style={{
+                                    background: 'none',
+                                    border: 'none',
+                                    cursor: allowFlags ? 'pointer' : 'default',
+                                    padding: '2px',
+                                    color: msg.isFlagged ? '#eab308' : 'var(--color-text-muted)',
+                                    display: 'inline-flex'
+                                  }}
+                                >
+                                  <Star size={14} fill={msg.isFlagged ? '#eab308' : 'none'} />
+                                </button>
+                              </div>
+                            </div>
+
+                            {summary.mailboxLabel && (
+                              <div style={{ marginTop: '0.14rem', fontSize: '0.7rem', color: 'var(--color-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                De: {summary.mailboxLabel} · {formatSize(msg.size)}
+                              </div>
                             )}
                           </div>
                         </div>
-                      </div>
-                    );
-                  })
-                )}
-                {!loadingMessages && hasMoreMessages && (
-                  <div style={{ padding: '0.85rem', textAlign: 'center', borderTop: '1px solid var(--color-border)' }}>
-                    <button
-                      type="button"
-                      className="btn btn-outline"
-                      disabled={loadingMoreMessages}
-                      onClick={() => loadMessages(selectedFolder, undefined, {
-                        offset: nextOffset,
-                        append: true,
-                        search: serverSearchActive,
-                        filter: quickFilter
-                      })}
-                      style={{ fontSize: '0.8rem', padding: '0.42rem 1rem' }}
-                    >
-                      {loadingMoreMessages ? <RefreshCw size={14} className="spin" /> : null}
-                      {loadingMoreMessages ? 'Cargando más correos...' : `Cargar más correos antiguos (${messages.length} de ${totalInFolder.toLocaleString('es-SV')})`}
-                    </button>
-                  </div>
+                      );
+                    })
+                  )}
+                  {!loadingMessages && hasMoreMessages && (
+                    <div style={{ padding: '0.85rem', textAlign: 'center', borderTop: '1px solid var(--color-border)' }}>
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        disabled={loadingMoreMessages}
+                        onClick={() => loadMessages(selectedFolder, undefined, {
+                          offset: nextOffset,
+                          append: true,
+                          search: serverSearchActive,
+                          filter: quickFilter
+                        })}
+                        style={{ fontSize: '0.8rem', padding: '0.42rem 1rem' }}
+                      >
+                        {loadingMoreMessages ? <RefreshCw size={14} className="spin" /> : null}
+                        {loadingMoreMessages ? 'Cargando más correos...' : `Cargar más correos antiguos (${messages.length} de ${totalInFolder.toLocaleString('es-SV')})`}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Botón flotante (FAB) estilo Constructia para redactar correo en 1 clic */}
+                {allowCompose && config?.isConfigured && (
+                  <button
+                    type="button"
+                    className="email-fab-compose"
+                    onClick={openNewCompose}
+                    title="Redactar nuevo correo (Tecla C)"
+                    aria-label="Redactar nuevo correo"
+                  >
+                    <Pencil size={20} />
+                  </button>
                 )}
               </div>
 
-              {/* Visor de correo */}
-              {hasOpenEmail && (
+              {/* Visor de correo o estado vacío elegante en escritorio */}
+              {!hasOpenEmail ? (
+                <div className="email-empty-reader">
+                  <div className="email-empty-reader-icon">
+                    <Mail size={32} />
+                  </div>
+                  <div style={{ fontWeight: 700, fontSize: '1.02rem', color: 'var(--color-text)' }}>
+                    Selecciona un correo para leerlo
+                  </div>
+                  <div style={{ fontSize: '0.83rem', maxWidth: '340px', lineHeight: 1.5 }}>
+                    Explora tus mensajes a la izquierda, busca en todo el servidor IMAP o redacta un correo con reportes de cortes y movimientos.
+                  </div>
+                  {allowCompose && (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={openNewCompose}
+                      style={{ marginTop: '0.35rem', padding: '0.48rem 1.05rem', fontSize: '0.84rem' }}
+                    >
+                      <Pencil size={15} /> Redactar nuevo correo
+                    </button>
+                  )}
+                  <div className="email-shortcut-strip">
+                    <span className="email-shortcut-chip"><kbd>↑ / ↓</kbd> Navegar</span>
+                    <span className="email-shortcut-chip"><kbd>R</kbd> Responder</span>
+                    <span className="email-shortcut-chip"><kbd>C</kbd> Redactar</span>
+                    <span className="email-shortcut-chip"><kbd>Esc</kbd> Cerrar</span>
+                  </div>
+                </div>
+              ) : (
                 <div
                   ref={readerPaneRef}
                   className={`email-reader-pane${isFullscreenReader ? ' is-fullscreen' : ''}`}
@@ -1282,79 +1491,96 @@ const EmailClient = ({ onPrefillMovement = null }) => {
                     </div>
                   ) : selectedDetail ? (
                     <div className="email-reader-body">
-                      <div className="email-reader-meta">
-                        <h3 style={{ margin: '0 0 0.35rem', fontSize: '1.02rem', lineHeight: 1.3, wordBreak: 'break-word' }}>
-                          {selectedDetail.subject}
-                        </h3>
-                        <div style={{ fontSize: '0.78rem', color: 'var(--color-text-light)', display: 'flex', flexDirection: 'column', gap: '0.18rem', wordBreak: 'break-word' }}>
-                          <div>
-                            <strong>De:</strong> {selectedDetail.from?.map((f) => formatEmailParty(f)).filter(Boolean).join(', ')}
-                          </div>
-                          <div>
-                            <strong>Fecha:</strong> {formatDateShort(selectedDetail.date)}
-                          </div>
-
-                          {totalRecipientsCount > 2 ? (
-                            <>
-                              {!showAllRecipients ? (
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
-                                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }}>
-                                    <strong>Para:</strong> {toParties[0] || ccParties[0] || ''}
-                                    {totalRecipientsCount > 1 ? ` y ${totalRecipientsCount - 1} más` : ''}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => setShowAllRecipients(true)}
-                                    style={{
-                                      background: 'none',
-                                      border: 'none',
-                                      padding: 0,
-                                      color: 'var(--color-primary)',
-                                      fontSize: '0.75rem',
-                                      fontWeight: 600,
-                                      cursor: 'pointer',
-                                      display: 'inline-flex',
-                                      alignItems: 'center',
-                                      gap: '0.15rem'
-                                    }}
-                                  >
-                                    Ver todos ({totalRecipientsCount}) <ChevronDown size={13} />
-                                  </button>
+                      {(() => {
+                        const senderParty = selectedDetail.from?.[0] || null;
+                        const senderAvatar = getEmailAvatarMeta(senderParty || selectedDetail.subject);
+                        return (
+                          <div className="email-reader-sender-card">
+                            <div
+                              className="email-avatar"
+                              style={{ width: '40px', height: '40px', fontSize: '0.85rem', backgroundColor: senderAvatar.bg, color: senderAvatar.fg }}
+                              aria-hidden="true"
+                            >
+                              {senderAvatar.initials}
+                            </div>
+                            <div className="email-reader-meta" style={{ flex: 1, minWidth: 0 }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                <h3 style={{ margin: '0 0 0.25rem', fontSize: '1.04rem', lineHeight: 1.3, wordBreak: 'break-word' }}>
+                                  {selectedDetail.subject || '(Sin asunto)'}
+                                </h3>
+                                <span className="badge badge-gray" style={{ fontSize: '0.7rem', whiteSpace: 'nowrap' }}>
+                                  {formatDateShort(selectedDetail.date)}
+                                </span>
+                              </div>
+                              <div style={{ fontSize: '0.79rem', color: 'var(--color-text-light)', display: 'flex', flexDirection: 'column', gap: '0.18rem', wordBreak: 'break-word' }}>
+                                <div>
+                                  <strong style={{ color: 'var(--color-text)' }}>De:</strong> {selectedDetail.from?.map((f) => formatEmailParty(f)).filter(Boolean).join(', ')}
                                 </div>
-                              ) : (
-                                <>
-                                  {toParties.length > 0 && <div><strong>Para:</strong> {toParties.join(', ')}</div>}
-                                  {ccParties.length > 0 && <div><strong>CC:</strong> {ccParties.join(', ')}</div>}
-                                  <button
-                                    type="button"
-                                    onClick={() => setShowAllRecipients(false)}
-                                    style={{
-                                      alignSelf: 'flex-start',
-                                      background: 'none',
-                                      border: 'none',
-                                      padding: 0,
-                                      color: 'var(--color-primary)',
-                                      fontSize: '0.75rem',
-                                      fontWeight: 600,
-                                      cursor: 'pointer',
-                                      display: 'inline-flex',
-                                      alignItems: 'center',
-                                      gap: '0.15rem'
-                                    }}
-                                  >
-                                    Ocultar destinatarios <ChevronUp size={13} />
-                                  </button>
-                                </>
-                              )}
-                            </>
-                          ) : (
-                            <>
-                              {toParties.length > 0 && <div><strong>Para:</strong> {toParties.join(', ')}</div>}
-                              {ccParties.length > 0 && <div><strong>CC:</strong> {ccParties.join(', ')}</div>}
-                            </>
-                          )}
-                        </div>
-                      </div>
+
+                                {totalRecipientsCount > 2 ? (
+                                  <>
+                                    {!showAllRecipients ? (
+                                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }}>
+                                          <strong>Para:</strong> {toParties[0] || ccParties[0] || ''}
+                                          {totalRecipientsCount > 1 ? ` y ${totalRecipientsCount - 1} más` : ''}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => setShowAllRecipients(true)}
+                                          style={{
+                                            background: 'none',
+                                            border: 'none',
+                                            padding: 0,
+                                            color: 'var(--color-primary)',
+                                            fontSize: '0.75rem',
+                                            fontWeight: 600,
+                                            cursor: 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '0.15rem'
+                                          }}
+                                        >
+                                          Ver todos ({totalRecipientsCount}) <ChevronDown size={13} />
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <>
+                                        {toParties.length > 0 && <div><strong>Para:</strong> {toParties.join(', ')}</div>}
+                                        {ccParties.length > 0 && <div><strong>CC:</strong> {ccParties.join(', ')}</div>}
+                                        <button
+                                          type="button"
+                                          onClick={() => setShowAllRecipients(false)}
+                                          style={{
+                                            alignSelf: 'flex-start',
+                                            background: 'none',
+                                            border: 'none',
+                                            padding: 0,
+                                            color: 'var(--color-primary)',
+                                            fontSize: '0.75rem',
+                                            fontWeight: 600,
+                                            cursor: 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '0.15rem'
+                                          }}
+                                        >
+                                          Ocultar destinatarios <ChevronUp size={13} />
+                                        </button>
+                                      </>
+                                    )}
+                                  </>
+                                ) : (
+                                  <>
+                                    {toParties.length > 0 && <div><strong>Para:</strong> {toParties.join(', ')}</div>}
+                                    {ccParties.length > 0 && <div><strong>CC:</strong> {ccParties.join(', ')}</div>}
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       {selectedDetail.attachments?.length > 0 && (
                         <div className="email-attachments-strip">

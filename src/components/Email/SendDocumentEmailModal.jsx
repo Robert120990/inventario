@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Mail, Send, X, Paperclip, AlertCircle, CheckCircle2,
-  Settings as SettingsIcon, RefreshCw, WifiOff
+  Send, X, Paperclip, AlertCircle, CheckCircle2,
+  Settings as SettingsIcon, RefreshCw, WifiOff,
+  Maximize2, Minimize2, User, UploadCloud
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { useInventory } from '../../context/InventoryContext';
@@ -81,6 +82,13 @@ const SendDocumentEmailModal = ({
   const [sending, setSending] = useState(false);
   const [saveToSent, setSaveToSent] = useState(true);
   const [contactTarget, setContactTarget] = useState('to');
+  const [isExpanded, setIsExpanded] = useState(false);
+  const [showCcField, setShowCcField] = useState(false);
+  const [showBccField, setShowBccField] = useState(false);
+  const [showQuickContacts, setShowQuickContacts] = useState(false);
+  const [subjectFocused, setSubjectFocused] = useState(false);
+  const [isModalDragging, setIsModalDragging] = useState(false);
+  const attachBoxRef = useRef(null);
   const wasOpenRef = useRef(false);
   const latestInitPropsRef = useRef({
     entityType,
@@ -190,6 +198,8 @@ const SendDocumentEmailModal = ({
       setTo(resolved.to);
       setCc(resolved.cc);
       setBcc(resolved.bcc);
+      setShowCcField(Boolean(String(resolved.cc || '').trim()));
+      setShowBccField(Boolean(String(resolved.bcc || '').trim()));
       setSubject(resolved.subject);
       setSaveToSent(resolved.saveToSent);
       setSelectedIds(resolved.selectedIds);
@@ -263,7 +273,8 @@ const SendDocumentEmailModal = ({
   };
 
   const handleSend = async (e) => {
-    e.preventDefault();
+    e?.preventDefault?.();
+    if (sending) return;
     if (!isOnline) {
       toast.error('Necesitas conexión a internet para enviar correos SMTP.');
       return;
@@ -366,6 +377,31 @@ const SendDocumentEmailModal = ({
     }
   };
 
+  const senderLabel = config?.isConfigured
+    ? (config.display_name ? `${config.display_name} <${config.email}>` : config.email)
+    : title;
+
+  const handleModalDragOver = (e) => {
+    if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
+      e.preventDefault();
+      if (!isModalDragging) setIsModalDragging(true);
+    }
+  };
+
+  const handleModalDragLeave = (e) => {
+    if (e.currentTarget && !e.currentTarget.contains(e.relatedTarget)) {
+      setIsModalDragging(false);
+    }
+  };
+
+  const handleModalDrop = (e) => {
+    const dropped = Array.from(e.dataTransfer?.files || []);
+    setIsModalDragging(false);
+    if (dropped.length === 0) return;
+    e.preventDefault();
+    handleAddExtraFiles(dropped);
+  };
+
   return (
     <>
       {createPortal(
@@ -375,248 +411,276 @@ const SendDocumentEmailModal = ({
           style={{ zIndex: 1300 }}
         >
           <div
-            className="modal-content modal-shell-flex"
+            className={`modal-content modal-shell-flex email-compose-modal${isExpanded ? ' is-expanded' : ''}`}
             role="dialog"
             aria-modal="true"
             aria-labelledby="send-doc-email-title"
-            style={{
-              maxWidth: '780px',
-              width: '96%',
-              maxHeight: '92vh',
-              padding: 0,
-              backgroundColor: 'var(--color-card)',
-              borderRadius: 'var(--radius-xl)',
-              border: '1px solid var(--color-border)'
-            }}
             onClick={(e) => e.stopPropagation()}
+            onDragOver={handleModalDragOver}
+            onDragLeave={handleModalDragLeave}
+            onDrop={handleModalDrop}
           >
-            {/* Header */}
-            <div
-              className="modal-shell-header"
-              style={{
-                padding: '1rem 1.35rem',
-                borderBottom: '1px solid var(--color-border)',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: '0.75rem'
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', minWidth: 0 }}>
-                <div
-                  style={{
-                    width: '40px',
-                    height: '40px',
-                    borderRadius: 'var(--radius)',
-                    backgroundColor: 'var(--color-primary)',
-                    color: 'var(--color-on-primary, #fff)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    flexShrink: 0
-                  }}
-                >
-                  <Mail size={20} />
-                </div>
-                <div style={{ minWidth: 0 }}>
-                  <h2 id="send-doc-email-title" style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700 }}>
-                    {title}
-                  </h2>
-                  <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--color-text-light)' }}>
-                    {config?.isConfigured
-                      ? `Remitente: ${config.display_name ? `${config.display_name} <${config.email}>` : config.email}`
-                      : 'Envío directo vía SMTP con archivos adjuntos'}
-                  </p>
-                </div>
+            {isModalDragging && (
+              <div className="email-compose-drag-overlay">
+                <UploadCloud size={38} />
+                <span>Suelta aquí archivos adicionales para adjuntarlos</span>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+            )}
+
+            {/* Header de acento estilo Constructia */}
+            <div className="email-compose-accent-header">
+              <div className="email-compose-header-left">
                 <button
                   type="button"
-                  className="btn btn-outline"
+                  className="email-compose-header-btn"
+                  onClick={() => setIsExpanded((prev) => !prev)}
+                  title={isExpanded ? 'Restaurar tamaño' : 'Ampliar ventana'}
+                  aria-label={isExpanded ? 'Restaurar tamaño' : 'Ampliar ventana'}
+                >
+                  {isExpanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+                </button>
+                <div className="email-compose-sender-pill" title={`${title} · ${senderLabel}`}>
+                  <User size={15} style={{ flexShrink: 0 }} />
+                  <span id="send-doc-email-title">{title} · {senderLabel}</span>
+                </div>
+              </div>
+
+              <div className="email-compose-header-actions">
+                <button
+                  type="button"
+                  className="email-compose-header-btn is-send"
+                  onClick={handleSend}
+                  disabled={sending || !isOnline || !config?.isConfigured}
+                  title="Enviar documento por correo (Ctrl+Enter)"
+                >
+                  {sending ? <RefreshCw size={15} className="spin" /> : <Send size={15} />}
+                  <span className="email-action-label-sm">{sending ? 'Enviando...' : 'Enviar'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="email-compose-header-btn"
                   onClick={() => setShowConfigModal(true)}
                   title="Configurar correo IMAP/SMTP"
                   aria-label="Configurar correo IMAP/SMTP"
-                  style={{ padding: '0.4rem', minWidth: '36px', minHeight: '36px' }}
                 >
                   <SettingsIcon size={16} />
                 </button>
                 <button
                   type="button"
-                  className="btn btn-outline"
+                  className="email-compose-header-btn"
                   onClick={onClose}
                   disabled={sending}
                   aria-label="Cerrar ventana"
-                  style={{ padding: '0.4rem', minWidth: '36px', minHeight: '36px' }}
                 >
-                  <X size={18} />
+                  <X size={17} />
                 </button>
               </div>
             </div>
 
             <form onSubmit={handleSend} style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-              <div className="modal-scroll-body" style={{ padding: '1.1rem 1.35rem', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
-                {!isOnline && (
-                  <div style={{ padding: '0.7rem 0.9rem', borderRadius: 'var(--radius)', backgroundColor: 'var(--color-warning-bg)', border: '1px solid var(--color-warning)', fontSize: '0.82rem', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                    <WifiOff size={16} style={{ flexShrink: 0 }} />
-                    <span>Sin conexión a internet. El envío de correos SMTP requiere conexión activa.</span>
-                  </div>
-                )}
-
-                {loadingConfig ? (
-                  <div style={{ padding: '1rem', textAlign: 'center', color: 'var(--color-text-light)', fontSize: '0.85rem' }}>
-                    <RefreshCw size={18} className="spin" /> Verificando cuenta IMAP/SMTP...
-                  </div>
-                ) : !config?.isConfigured ? (
-                  <div
-                    style={{
-                      padding: '0.95rem 1rem',
-                      borderRadius: 'var(--radius)',
-                      backgroundColor: 'var(--color-surface)',
-                      border: '1px dashed var(--color-primary)',
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      flexWrap: 'wrap',
-                      gap: '0.75rem'
-                    }}
-                  >
-                    <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', minWidth: 0 }}>
-                      <AlertCircle size={18} style={{ color: 'var(--color-primary)', flexShrink: 0 }} />
-                      <div style={{ fontSize: '0.83rem' }}>
-                        <strong>Aún no has configurado tu correo IMAP/SMTP.</strong>
-                        <div style={{ color: 'var(--color-text-light)', fontSize: '0.76rem' }}>
-                          Configúralo una vez para enviar cortes y movimientos en un clic.
-                        </div>
+              <div className="modal-scroll-body" style={{ padding: 0, display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+                {(!isOnline || loadingConfig || !config?.isConfigured) && (
+                  <div style={{ padding: '0.65rem 1.25rem 0 1.25rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                    {!isOnline && (
+                      <div style={{ padding: '0.65rem 0.85rem', borderRadius: 'var(--radius)', backgroundColor: 'var(--color-warning-bg)', border: '1px solid var(--color-warning)', fontSize: '0.8rem', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                        <WifiOff size={15} style={{ flexShrink: 0 }} />
+                        <span>Sin conexión a internet. El envío de correos SMTP requiere conexión activa.</span>
                       </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => setShowConfigModal(true)}
-                      style={{ fontSize: '0.8rem', padding: '0.45rem 0.85rem' }}
-                    >
-                      <SettingsIcon size={15} /> Configurar Correo
-                    </button>
-                  </div>
-                ) : (
-                  <div style={{ fontSize: '0.76rem', color: 'var(--color-success)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                    <CheckCircle2 size={14} /> Cuenta lista: <strong>{config.email}</strong> ({config.smtp_host}:{config.smtp_port})
-                  </div>
-                )}
+                    )}
 
-                <EmailRecipientsInput
-                  id="send-doc-to"
-                  label="Para (uno o varios destinatarios)"
-                  required
-                  value={to}
-                  onChange={setTo}
-                  onPendingChange={setPendingTo}
-                  contacts={contacts}
-                  disabled={sending}
-                  placeholder="cliente@empresa.com, facturacion@empresa.com..."
-                />
-
-                {contacts.length > 0 && (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center', fontSize: '0.74rem' }}>
-                    <span style={{ color: 'var(--color-text-light)', fontWeight: 600 }}>Contactos rápidos:</span>
-                    <select
-                      aria-label="Campo destino del contacto"
-                      className="form-select"
-                      value={contactTarget}
-                      onChange={(e) => setContactTarget(e.target.value)}
-                      style={{ width: 'auto', minHeight: '28px', padding: '0.15rem 0.45rem', fontSize: '0.74rem', marginBottom: 0 }}
-                    >
-                      <option value="to">Para</option>
-                      <option value="cc">CC</option>
-                      <option value="bcc">CCO</option>
-                    </select>
-                    {contacts.slice(0, 12).map((c) => (
-                      <button
-                        key={c.id || c.email}
-                        type="button"
-                        className="btn btn-outline"
-                        onClick={() => {
-                          if (contactTarget === 'cc') setCc((prev) => mergeRecipientEmail(prev, c.email));
-                          else if (contactTarget === 'bcc') setBcc((prev) => mergeRecipientEmail(prev, c.email));
-                          else setTo((prev) => mergeRecipientEmail(prev, c.email));
+                    {loadingConfig ? (
+                      <div style={{ padding: '0.65rem', textAlign: 'center', color: 'var(--color-text-light)', fontSize: '0.82rem' }}>
+                        <RefreshCw size={16} className="spin" /> Verificando cuenta IMAP/SMTP...
+                      </div>
+                    ) : !config?.isConfigured ? (
+                      <div
+                        style={{
+                          padding: '0.8rem 0.95rem',
+                          borderRadius: 'var(--radius)',
+                          backgroundColor: 'var(--color-surface)',
+                          border: '1px dashed var(--color-primary)',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          flexWrap: 'wrap',
+                          gap: '0.65rem'
                         }}
-                        title={c.email}
-                        style={{ padding: '0.15rem 0.5rem', fontSize: '0.72rem', minHeight: '26px' }}
                       >
-                        + {c.name || c.email}
-                      </button>
-                    ))}
+                        <div style={{ display: 'flex', gap: '0.55rem', alignItems: 'center', minWidth: 0 }}>
+                          <AlertCircle size={17} style={{ color: 'var(--color-primary)', flexShrink: 0 }} />
+                          <div style={{ fontSize: '0.81rem' }}>
+                            <strong>Aún no has configurado tu correo IMAP/SMTP.</strong>
+                            <div style={{ color: 'var(--color-text-light)', fontSize: '0.74rem' }}>
+                              Configúralo una vez para enviar cortes y movimientos en un clic.
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={() => setShowConfigModal(true)}
+                          style={{ fontSize: '0.78rem', padding: '0.4rem 0.8rem' }}
+                        >
+                          <SettingsIcon size={14} /> Configurar Correo
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
                 )}
 
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '0.75rem' }}>
-                  <EmailRecipientsInput
-                    id="send-doc-cc"
-                    label="CC (Con Copia a varios)"
-                    value={cc}
-                    onChange={setCc}
-                    onPendingChange={setPendingCc}
-                    contacts={contacts}
-                    disabled={sending}
-                    placeholder="copia1@empresa.com, copia2@empresa.com..."
-                  />
-                  <EmailRecipientsInput
-                    id="send-doc-bcc"
-                    label="CCO (Copia Oculta)"
-                    value={bcc}
-                    onChange={setBcc}
-                    onPendingChange={setPendingBcc}
-                    contacts={contacts}
-                    disabled={sending}
-                    placeholder="respaldo@empresa.com..."
-                  />
-                </div>
+                <div className="email-compose-fields-wrap">
+                  {config?.isConfigured && (
+                    <div style={{ fontSize: '0.72rem', color: 'var(--color-success)', display: 'flex', alignItems: 'center', gap: '0.3rem', padding: '0.1rem 0 0.2rem 0' }}>
+                      <CheckCircle2 size={13} /> Cuenta lista: <strong>{config.email}</strong> ({config.smtp_host}:{config.smtp_port})
+                    </div>
+                  )}
 
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label className="form-label" htmlFor="send-doc-subject">Asunto *</label>
-                  <input
-                    id="send-doc-subject"
-                    type="text"
-                    className="form-input"
-                    value={subject}
-                    onChange={(e) => setSubject(e.target.value)}
+                  <EmailRecipientsInput
+                    id="send-doc-to"
+                    label="Para"
                     required
-                    style={{ marginBottom: 0 }}
+                    variant="underline"
+                    value={to}
+                    onChange={setTo}
+                    onPendingChange={setPendingTo}
+                    contacts={contacts}
+                    disabled={sending}
+                    placeholder="Agregar destinatario..."
+                    rightAccessory={(
+                      <div className="email-compose-cc-triggers">
+                        {contacts.length > 0 && (
+                          <button
+                            type="button"
+                            className={`email-compose-mini-toggle${showQuickContacts ? ' is-active' : ''}`}
+                            onClick={() => setShowQuickContacts((prev) => !prev)}
+                            title="Mostrar contactos rápidos"
+                          >
+                            Rápidos
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className={`email-compose-mini-toggle${showCcField ? ' is-active' : ''}`}
+                          onClick={() => setShowCcField((prev) => !prev)}
+                        >
+                          CC
+                        </button>
+                        <button
+                          type="button"
+                          className={`email-compose-mini-toggle${showBccField ? ' is-active' : ''}`}
+                          onClick={() => setShowBccField((prev) => !prev)}
+                        >
+                          CCO
+                        </button>
+                      </div>
+                    )}
                   />
-                </div>
 
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label className="form-label">Mensaje</label>
-                  <RichEmailEditor
-                    initialHtml={initialHtml}
-                    resetKey={editorResetKey}
-                    onChange={setBodyHtml}
-                    onFilesAdded={handleAddExtraFiles}
-                    documentTableHtml={documentTableHtml}
-                    minHeight={185}
-                  />
+                  {showQuickContacts && contacts.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center', fontSize: '0.73rem', padding: '0.45rem 0', borderBottom: '1px solid var(--color-border)' }}>
+                      <span style={{ color: 'var(--color-text-light)', fontWeight: 600 }}>Agregar a:</span>
+                      <select
+                        aria-label="Campo destino del contacto"
+                        className="form-select"
+                        value={contactTarget}
+                        onChange={(e) => setContactTarget(e.target.value)}
+                        style={{ width: 'auto', minHeight: '26px', padding: '0.1rem 0.4rem', fontSize: '0.73rem', marginBottom: 0 }}
+                      >
+                        <option value="to">Para</option>
+                        <option value="cc">CC</option>
+                        <option value="bcc">CCO</option>
+                      </select>
+                      {contacts.slice(0, 12).map((c) => (
+                        <button
+                          key={c.id || c.email}
+                          type="button"
+                          className="btn btn-outline"
+                          onClick={() => {
+                            if (contactTarget === 'cc') {
+                              setShowCcField(true);
+                              setCc((prev) => mergeRecipientEmail(prev, c.email));
+                            } else if (contactTarget === 'bcc') {
+                              setShowBccField(true);
+                              setBcc((prev) => mergeRecipientEmail(prev, c.email));
+                            } else {
+                              setTo((prev) => mergeRecipientEmail(prev, c.email));
+                            }
+                          }}
+                          title={c.email}
+                          style={{ padding: '0.12rem 0.48rem', fontSize: '0.71rem', minHeight: '24px' }}
+                        >
+                          + {c.name || c.email}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {showCcField && (
+                    <EmailRecipientsInput
+                      id="send-doc-cc"
+                      label="CC"
+                      variant="underline"
+                      value={cc}
+                      onChange={setCc}
+                      onPendingChange={setPendingCc}
+                      contacts={contacts}
+                      disabled={sending}
+                      placeholder="Agregar destinatario en copia..."
+                    />
+                  )}
+
+                  {showBccField && (
+                    <EmailRecipientsInput
+                      id="send-doc-bcc"
+                      label="CCO"
+                      variant="underline"
+                      value={bcc}
+                      onChange={setBcc}
+                      onPendingChange={setPendingBcc}
+                      contacts={contacts}
+                      disabled={sending}
+                      placeholder="Agregar copia oculta..."
+                    />
+                  )}
+
+                  <div className={`email-underline-row${subjectFocused ? ' is-focused' : ''}`} style={{ borderBottom: 'none' }}>
+                    <div className="email-underline-row-head">
+                      <label className="email-underline-label" htmlFor="send-doc-subject">Asunto *</label>
+                    </div>
+                    <input
+                      id="send-doc-subject"
+                      type="text"
+                      className="email-underline-subject-input"
+                      value={subject}
+                      placeholder="Asunto del correo..."
+                      onFocus={() => setSubjectFocused(true)}
+                      onBlur={() => setSubjectFocused(false)}
+                      onChange={(e) => setSubject(e.target.value)}
+                      required
+                    />
+                  </div>
                 </div>
 
                 {/* Archivos del sistema para adjuntar */}
                 {attachmentOptions.length > 0 && (
-                  <div style={{ padding: '0.85rem', borderRadius: 'var(--radius)', border: '1px solid var(--color-border)', backgroundColor: 'var(--color-surface)' }}>
-                    <div style={{ fontWeight: 700, fontSize: '0.82rem', display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.55rem' }}>
-                      <Paperclip size={15} /> Archivos a generar y adjuntar
+                  <div style={{ margin: '0 1.25rem 0.5rem 1.25rem', padding: '0.65rem 0.8rem', borderRadius: 'var(--radius)', border: '1px solid var(--color-border)', backgroundColor: 'var(--color-surface)', flexShrink: 0 }}>
+                    <div style={{ fontWeight: 700, fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.45rem' }}>
+                      <Paperclip size={14} style={{ color: 'var(--color-primary)' }} /> Formatos a generar y adjuntar ({selectedGeneratedCount})
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '0.5rem' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 190px), 1fr))', gap: '0.45rem' }}>
                       {attachmentOptions.map((opt) => (
                         <label
                           key={opt.id}
                           style={{
                             display: 'flex',
                             alignItems: 'flex-start',
-                            gap: '0.5rem',
-                            padding: '0.55rem 0.65rem',
+                            gap: '0.45rem',
+                            padding: '0.45rem 0.6rem',
                             borderRadius: 'var(--radius)',
                             border: `1px solid ${selectedIds[opt.id] ? 'var(--color-primary)' : 'var(--color-border)'}`,
-                            backgroundColor: 'var(--color-card)',
+                            backgroundColor: selectedIds[opt.id] ? 'rgba(var(--color-primary-rgb, 0, 103, 192), 0.06)' : 'var(--color-card)',
                             cursor: 'pointer',
-                            fontSize: '0.8rem'
+                            fontSize: '0.78rem'
                           }}
                         >
                           <input
@@ -628,7 +692,7 @@ const SendDocumentEmailModal = ({
                           <div style={{ minWidth: 0 }}>
                             <div style={{ fontWeight: 600 }}>{opt.label}</div>
                             {opt.description && (
-                              <div style={{ fontSize: '0.72rem', color: 'var(--color-text-light)' }}>{opt.description}</div>
+                              <div style={{ fontSize: '0.7rem', color: 'var(--color-text-light)' }}>{opt.description}</div>
                             )}
                           </div>
                         </label>
@@ -637,40 +701,54 @@ const SendDocumentEmailModal = ({
                   </div>
                 )}
 
-                {/* Adjuntos adicionales con arrastrar/soltar y cuota */}
-                <EmailAttachmentsBox
-                  files={extraFiles}
-                  onAddFiles={handleAddExtraFiles}
-                  onRemoveFile={removeExtraFile}
-                  reservedCount={selectedGeneratedCount}
-                  inlineImageBytes={inlineImageBytes}
-                  maxFiles={maxFiles}
-                  maxTotalBytes={maxTotalBytes}
-                  label="Adjuntar archivos adicionales (arrastra, pega o selecciona)"
-                />
-
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.78rem', cursor: 'pointer', alignSelf: 'flex-start' }}>
-                  <input
-                    type="checkbox"
-                    checked={saveToSent}
-                    onChange={(e) => setSaveToSent(e.target.checked)}
+                <div style={{ flex: '1 1 auto', display: 'flex', flexDirection: 'column', minHeight: isExpanded ? '280px' : '195px' }}>
+                  <RichEmailEditor
+                    variant="minimal"
+                    initialHtml={initialHtml}
+                    resetKey={editorResetKey}
+                    onChange={setBodyHtml}
+                    onFilesAdded={handleAddExtraFiles}
+                    onShortcutSend={handleSend}
+                    documentTableHtml={documentTableHtml}
+                    minHeight={isExpanded ? 260 : 185}
                   />
-                  Guardar copia en Enviados (IMAP)
-                </label>
+                </div>
               </div>
 
-              <div
-                className="modal-shell-footer"
-                style={{
-                  padding: '0.9rem 1.35rem',
-                  borderTop: '1px solid var(--color-border)',
-                  backgroundColor: 'var(--color-surface)',
-                  display: 'flex',
-                  justifyContent: 'flex-end',
-                  gap: '0.55rem',
-                  flexWrap: 'wrap'
-                }}
-              >
+              <EmailAttachmentsBox
+                ref={attachBoxRef}
+                compact
+                files={extraFiles}
+                onAddFiles={handleAddExtraFiles}
+                onRemoveFile={removeExtraFile}
+                reservedCount={selectedGeneratedCount}
+                inlineImageBytes={inlineImageBytes}
+                maxFiles={maxFiles}
+                maxTotalBytes={maxTotalBytes}
+              />
+
+              <div className="email-compose-bottom-bar">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={sending || !isOnline || !config?.isConfigured}
+                    style={{ padding: '0.45rem 1.05rem', fontSize: '0.84rem' }}
+                  >
+                    {sending ? <RefreshCw size={15} className="spin" /> : <Send size={15} />}
+                    {sending ? 'Generando y enviando...' : 'Enviar Correo'}
+                  </button>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', color: 'var(--color-text-light)', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={saveToSent}
+                      onChange={(e) => setSaveToSent(e.target.checked)}
+                    />
+                    Guardar en Enviados
+                  </label>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
                   {documentTableHtml && (
                     <button
                       type="button"
@@ -681,22 +759,38 @@ const SendDocumentEmailModal = ({
                         else toast.error(cp.error);
                       }}
                       disabled={sending}
-                      style={{ marginRight: 'auto' }}
+                      style={{ fontSize: '0.76rem', padding: '0.36rem 0.65rem' }}
                     >
-                      Copiar Tabla (Excel)
+                      Copiar Tabla
                     </button>
                   )}
-                  <button type="button" className="btn btn-outline" onClick={onClose} disabled={sending}>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={onClose}
+                    disabled={sending}
+                    style={{ fontSize: '0.78rem', padding: '0.36rem 0.7rem' }}
+                  >
                     Cancelar
                   </button>
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={sending || !isOnline || !config?.isConfigured}
-                >
-                  {sending ? <RefreshCw size={16} className="spin" /> : <Send size={16} />}
-                  {sending ? 'Generando y enviando...' : 'Enviar Correo'}
-                </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => attachBoxRef.current?.openPicker?.()}
+                    disabled={sending}
+                    title="Adjuntar archivos adicionales"
+                    aria-label="Adjuntar archivos adicionales"
+                    style={{
+                      fontSize: '0.78rem',
+                      padding: '0.36rem 0.68rem',
+                      color: extraFiles.length > 0 ? 'var(--color-primary)' : undefined,
+                      borderColor: extraFiles.length > 0 ? 'var(--color-primary)' : undefined
+                    }}
+                  >
+                    <Paperclip size={16} />
+                    {extraFiles.length > 0 && <span>{extraFiles.length}</span>}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
