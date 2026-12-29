@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import toast from 'react-hot-toast';
 import { RefreshCw, Sparkles, X, ArrowUpCircle } from 'lucide-react';
 import { APP_COMMIT_HASH, APP_BUILD_NUMBER, APP_DISPLAY_VERSION } from '../../config/version';
+import { compareSemver, isPlaceholderCommitHash } from '../../utils/versioning';
 
 const CURRENT_COMMIT = APP_COMMIT_HASH;
 const CURRENT_BUILD = Number(APP_BUILD_NUMBER) || 0;
@@ -187,11 +188,18 @@ export const UpdateNotifier = () => {
       if (!data) return;
 
       const serverBuild = Number(data.build) || 0;
-      const isNewCommit = CURRENT_COMMIT && data.commit && data.commit !== CURRENT_COMMIT && data.commit !== 'local';
-      const isNewBuild = serverBuild > 0 && CURRENT_BUILD > 0 && serverBuild > CURRENT_BUILD;
-      const isNewVersion = data.version && data.version !== APP_DISPLAY_VERSION.replace('v', '') && !data.version.startsWith('1.3.10');
+      const currentVersionClean = APP_DISPLAY_VERSION.replace(/^v/i, '');
+      const serverVersionClean = String(data.version || data.displayVersion || '').replace(/^v/i, '');
+      const semverDiff = (serverVersionClean && currentVersionClean)
+        ? compareSemver(serverVersionClean, currentVersionClean)
+        : 0;
 
-      if (isNewCommit || isNewBuild || (isNewVersion && serverBuild >= CURRENT_BUILD)) {
+      const hasRealCommits = !isPlaceholderCommitHash(CURRENT_COMMIT) && !isPlaceholderCommitHash(data.commit);
+      const isNewCommit = hasRealCommits && data.commit !== CURRENT_COMMIT && semverDiff >= 0;
+      const isNewSemver = semverDiff > 0 && !serverVersionClean.startsWith('1.3.10');
+      const isNewBuild = semverDiff === 0 && serverBuild > 0 && CURRENT_BUILD > 0 && serverBuild > CURRENT_BUILD;
+
+      if (isNewSemver || isNewBuild || isNewCommit) {
         showUpdateToast(data);
       } else if (isManual) {
         toast.success(`Estás en la última versión (${APP_DISPLAY_VERSION})`);

@@ -373,7 +373,11 @@ function AppContent() {
                 type="button"
               >
                 <span className="version-pill-number">{APP_DISPLAY_VERSION}</span>
-                <span className="version-pill-commit">#{APP_BUILD_NUMBER} · {APP_COMMIT_HASH}</span>
+                <span className="version-pill-commit">
+                  {APP_COMMIT_HASH && APP_COMMIT_HASH !== 'pending'
+                    ? `#${APP_BUILD_NUMBER} · ${APP_COMMIT_HASH}`
+                    : `#${APP_BUILD_NUMBER}`}
+                </span>
               </button>
             ) : (
               <div
@@ -382,12 +386,16 @@ function AppContent() {
                 aria-label={`Versión ${APP_DISPLAY_VERSION}`}
               >
                 <span className="version-pill-number">{APP_DISPLAY_VERSION}</span>
-                <span className="version-pill-commit">#{APP_BUILD_NUMBER} · {APP_COMMIT_HASH}</span>
+                <span className="version-pill-commit">
+                  {APP_COMMIT_HASH && APP_COMMIT_HASH !== 'pending'
+                    ? `#${APP_BUILD_NUMBER} · ${APP_COMMIT_HASH}`
+                    : `#${APP_BUILD_NUMBER}`}
+                </span>
               </div>
             )}
 
             <span style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>
-              Actualización automática de versión por commit
+              Control automático de versiones por lanzamiento
             </span>
           </div>
           <div style={{ fontSize: '0.75rem', color: 'var(--color-text-muted)' }}>

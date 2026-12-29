@@ -5,8 +5,9 @@ import https from 'node:https';
 const runGit = (args, options = {}) =>
   execFileSync('git', args, { encoding: 'utf8', ...options });
 
-const runNpmBuild = () => {
+const runVersionPrepareAndBuild = () => {
   const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  execFileSync(npmCmd, ['run', 'version:prepare'], { stdio: 'inherit', shell: process.platform === 'win32' });
   execFileSync(npmCmd, ['run', 'build'], { stdio: 'inherit', shell: process.platform === 'win32' });
 };
 
@@ -32,8 +33,8 @@ async function syncRemotes() {
     const status = runGit(['status', '--porcelain']).trim();
 
     if (stagedFiles) {
-      console.log('📦 Cambios preparados (staged) detectados. Generando compilación y versionado semántico...');
-      runNpmBuild();
+      console.log('📦 Cambios preparados (staged) detectados. Preparando versión integrada en este mismo lanzamiento...');
+      runVersionPrepareAndBuild();
 
       const generatedFiles = [
         'src/config/version.json',
@@ -45,9 +46,13 @@ async function syncRemotes() {
         runGit(['add', '--', ...generatedFiles], { stdio: 'inherit' });
       }
 
-      const commitMsg = process.argv.slice(2).join(' ').trim() || 'chore: automated multi-remote sync and version bump';
+      const commitMsg = process.argv.slice(2).join(' ').trim();
+      if (!commitMsg) {
+        console.error('❌ Debes indicar un mensaje descriptivo de lanzamiento (ej. "feat: nueva función ...").');
+        process.exit(1);
+      }
       runGit(['commit', '-m', commitMsg], { stdio: 'inherit' });
-      console.log(`✅ Commit creado: "${commitMsg}"\n`);
+      console.log(`✅ Commit único creado: "${commitMsg}"\n`);
     } else if (status) {
       console.error('⚠️ Se detectaron cambios sin preparar (unstaged) y ningún archivo en staging.');
       console.error('   Por seguridad este script no ejecuta "git add .".');

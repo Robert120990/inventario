@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "concurrently \"npm run server\" \"vite\"",
     "server": "node api/index.js",
+    "version:prepare": "node scripts/update-version.js --prepare",
     "version:update": "node scripts/update-version.js",
     "build": "node scripts/update-version.js && vite build",
     "lint": "eslint .",

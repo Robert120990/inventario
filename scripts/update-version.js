@@ -1,225 +1,192 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  buildCleanChangelog,
+  computeNextVersion,
+  isPlaceholderCommitHash,
+  isVersionBumpCommit
+} from '../src/utils/versioning.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
-const versionFilePath = path.join(rootDir, 'src', 'config', 'version.json');
-const publicVersionPath = path.join(rootDir, 'public', 'version.json');
-const distVersionPath = path.join(rootDir, 'dist', 'version.json');
-const publicChangelogJsonPath = path.join(rootDir, 'public', 'changelog.json');
 
-// Leer versión previa
-let prevData = {
-  major: 2,
-  minor: 7,
-  build: 101,
-  commit: 'local',
-  version: '2.7.101'
-};
-
-if (fs.existsSync(versionFilePath)) {
+const runGitSafe = (args, cwd = rootDir) => {
   try {
-    prevData = JSON.parse(fs.readFileSync(versionFilePath, 'utf8'));
-  } catch {}
-}
-
-let gitCommit = '';
-let gitCount = 0;
-let gitLogRaw = '';
-
-try {
-  gitCommit = execSync('git rev-parse --short HEAD', { cwd: rootDir }).toString().trim();
-} catch {}
-
-try {
-  gitCount = parseInt(execSync('git rev-list --count HEAD', { cwd: rootDir }).toString().trim(), 10);
-} catch {}
-
-try {
-  gitLogRaw = execSync('git log -n 150 --pretty=format:"%H|||%h|||%an|||%ae|||%aI|||%s|||%b<<<COMMIT_END>>>"', { cwd: rootDir }).toString();
-} catch (err) {
-  console.warn('Could not read git log:', err.message);
-}
-
-const envCommit = (
-  process.env.VERCEL_GIT_COMMIT_SHA ||
-  process.env.GITHUB_SHA ||
-  process.env.VITE_APP_VERSION ||
-  gitCommit ||
-  prevData.commit ||
-  'local'
-).slice(0, 7);
-
-// Auto-incremento monótono de versión basado en commits
-const prevBuild = Number(prevData.build) || 101;
-const buildNumber = Math.max(gitCount || 0, prevBuild + 1);
-
-const major = prevData.major || 2;
-const minor = prevData.minor || 7;
-const version = `${major}.${minor}.${buildNumber}`;
-const displayVersion = `v${major}.${minor}.${buildNumber}`;
-const shortDisplay = `v${major}.${minor}`;
-
-const versionData = {
-  major,
-  minor,
-  build: buildNumber,
-  version,
-  displayVersion,
-  shortDisplay,
-  commit: envCommit,
-  timestamp: Date.now(),
-  updatedAt: new Date().toISOString()
+    return execFileSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore']
+    }).trim();
+  } catch {
+    return '';
+  }
 };
 
-// Escribir version.json
-fs.mkdirSync(path.dirname(versionFilePath), { recursive: true });
-fs.writeFileSync(versionFilePath, JSON.stringify(versionData, null, 2) + '\n', 'utf8');
+export const parseCliFlags = (argv = []) => {
+  const args = Array.isArray(argv) ? argv : [];
+  let isPrepare = false;
+  let bumpType = 'patch';
+  let explicitVersion = '';
 
-fs.mkdirSync(path.dirname(publicVersionPath), { recursive: true });
-fs.writeFileSync(publicVersionPath, JSON.stringify(versionData, null, 2) + '\n', 'utf8');
+  for (let i = 0; i < args.length; i += 1) {
+    const token = String(args[i] || '').trim();
+    if (token === '--prepare' || token === '-p') {
+      isPrepare = true;
+    } else if (token === '--major') {
+      bumpType = 'major';
+    } else if (token === '--minor') {
+      bumpType = 'minor';
+    } else if (token === '--patch') {
+      bumpType = 'patch';
+    } else if (token === '--version' && args[i + 1]) {
+      explicitVersion = String(args[i + 1]).trim();
+      i += 1;
+    } else if (token.startsWith('--version=')) {
+      explicitVersion = token.slice('--version='.length).trim();
+    }
+  }
 
-if (fs.existsSync(path.join(rootDir, 'dist'))) {
-  fs.writeFileSync(distVersionPath, JSON.stringify(versionData, null, 2) + '\n', 'utf8');
-}
-
-// --------------------------------------------------------------------------
-// GENERADOR AUTOMÁTICO DE CHANGELOG DESDE COMMITS DE GIT / GITHUB
-// --------------------------------------------------------------------------
-const parseCommitType = (text) => {
-  const lower = text.toLowerCase();
-  if (lower.startsWith('feat') || lower.includes('nueva') || lower.includes('agregar') || lower.includes('implementar')) {
-    return 'feature';
-  }
-  if (lower.startsWith('fix') || lower.includes('corregir') || lower.includes('reparar') || lower.includes('bloquear')) {
-    return 'fix';
-  }
-  if (lower.startsWith('sec') || lower.includes('seguridad') || lower.includes('permiso') || lower.includes('auth')) {
-    return 'security';
-  }
-  if (lower.startsWith('perf') || lower.startsWith('refactor') || lower.startsWith('style') || lower.startsWith('docs') || lower.includes('optimiz')) {
-    return 'improvement';
-  }
-  return 'improvement';
+  return { isPrepare, bumpType, explicitVersion };
 };
 
-const formatCommitTitle = (subject) => {
-  if (!subject) return 'Actualización del sistema';
-  // Remover prefijos tipo feat(...): o fix:
-  let cleaned = subject.replace(/^(feat|fix|perf|refactor|docs|style|security|chore|build|ci)(\([a-zA-Z0-9_-]+\))?:\s*/i, '');
-  // Capitalizar primera letra
-  if (cleaned.length > 0) {
-    cleaned = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
-  }
-  return cleaned || subject;
-};
+export const runVersionUpdate = (argv = process.argv.slice(2), cwd = rootDir) => {
+  const versionFilePath = path.join(cwd, 'src', 'config', 'version.json');
+  const publicVersionPath = path.join(cwd, 'public', 'version.json');
+  const distVersionPath = path.join(cwd, 'dist', 'version.json');
+  const publicChangelogJsonPath = path.join(cwd, 'public', 'changelog.json');
 
-const formatLocalDateAndTime = (dateInput) => {
-  const parsed = dateInput ? new Date(dateInput) : new Date();
-  const valid = !Number.isNaN(parsed.getTime()) ? parsed : new Date();
-  const year = valid.getFullYear();
-  const month = String(valid.getMonth() + 1).padStart(2, '0');
-  const day = String(valid.getDate()).padStart(2, '0');
-  const hours = String(valid.getHours()).padStart(2, '0');
-  const minutes = String(valid.getMinutes()).padStart(2, '0');
-  return {
-    dateStr: `${year}-${month}-${day}`,
-    timeStr: `${hours}:${minutes}`
+  const { isPrepare, bumpType, explicitVersion } = parseCliFlags(argv);
+
+  let prevData = {
+    major: 2,
+    minor: 7,
+    build: 101,
+    commit: 'local',
+    version: '2.7.101'
   };
+
+  if (fs.existsSync(versionFilePath)) {
+    try {
+      prevData = JSON.parse(fs.readFileSync(versionFilePath, 'utf8'));
+    } catch {}
+  }
+
+  let existingChangelog = [];
+  if (fs.existsSync(publicChangelogJsonPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(publicChangelogJsonPath, 'utf8'));
+      if (Array.isArray(parsed)) {
+        existingChangelog = parsed;
+      }
+    } catch {}
+  }
+
+  const gitCommit = runGitSafe(['rev-parse', '--short', 'HEAD'], cwd);
+  const parentCommit = runGitSafe(['rev-parse', '--short', 'HEAD~1'], cwd);
+  const gitCountRaw = runGitSafe(['rev-list', '--count', 'HEAD'], cwd);
+  const gitCount = parseInt(gitCountRaw, 10) || 0;
+  const gitLogRaw = runGitSafe(
+    ['log', '-n', '250', '--pretty=format:%H|||%h|||%an|||%ae|||%aI|||%s|||%b<<<COMMIT_END>>>'],
+    cwd
+  );
+
+  const envCommit = (
+    process.env.VERCEL_GIT_COMMIT_SHA ||
+    process.env.GITHUB_SHA ||
+    process.env.VITE_APP_VERSION ||
+    gitCommit ||
+    prevData.commit ||
+    'local'
+  ).slice(0, 7);
+
+  // Contar commits reales desde el último ancla conocido para soportar commits sin --prepare
+  const rawAnchor = prevData.commit === 'pending'
+    ? prevData.baseCommit
+    : (!isPlaceholderCommitHash(prevData.commit) ? prevData.commit : '');
+  const anchorCommit = /^[a-f0-9]{7,40}$/i.test(String(rawAnchor || '').trim())
+    ? String(rawAnchor).trim()
+    : '';
+
+  let commitsSinceBase = null;
+  if (anchorCommit && anchorCommit !== envCommit) {
+    try {
+      const subjectsRaw = execFileSync(
+        'git',
+        ['log', `${anchorCommit}..HEAD`, '--pretty=format:%s'],
+        { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+      );
+      const subjects = subjectsRaw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      commitsSinceBase = subjects.filter((s) => !isVersionBumpCommit(s)).length;
+    } catch {
+      commitsSinceBase = null;
+    }
+  }
+
+  const next = computeNextVersion({
+    prevData,
+    envCommit,
+    parentCommit,
+    gitCount,
+    commitsSinceBase,
+    isPrepare,
+    bumpType,
+    explicitVersion
+  });
+
+  const now = Date.now();
+  const versionData = {
+    major: next.major,
+    minor: next.minor,
+    build: next.build,
+    version: next.version,
+    displayVersion: next.displayVersion,
+    shortDisplay: next.shortDisplay,
+    commit: next.commit,
+    ...(next.baseCommit ? { baseCommit: next.baseCommit } : {}),
+    timestamp: now,
+    updatedAt: new Date(now).toISOString()
+  };
+
+  fs.mkdirSync(path.dirname(versionFilePath), { recursive: true });
+  fs.writeFileSync(versionFilePath, JSON.stringify(versionData, null, 2) + '\n', 'utf8');
+
+  fs.mkdirSync(path.dirname(publicVersionPath), { recursive: true });
+  fs.writeFileSync(publicVersionPath, JSON.stringify(versionData, null, 2) + '\n', 'utf8');
+
+  if (fs.existsSync(path.join(cwd, 'dist'))) {
+    fs.writeFileSync(distVersionPath, JSON.stringify(versionData, null, 2) + '\n', 'utf8');
+  }
+
+  const generatedChangelog = buildCleanChangelog({
+    gitLogRaw,
+    existingChangelog,
+    major: next.major,
+    minor: next.minor,
+    buildNumber: next.build,
+    displayVersion: next.displayVersion,
+    envCommit: next.commit,
+    isUncommittedRelease: next.isUncommittedRelease,
+    maxEntries: 150
+  });
+
+  fs.mkdirSync(path.dirname(publicChangelogJsonPath), { recursive: true });
+  fs.writeFileSync(publicChangelogJsonPath, JSON.stringify(generatedChangelog, null, 2) + '\n', 'utf8');
+
+  const commitLabel = next.commit === 'pending'
+    ? `pending (base #${next.baseCommit || 'head'})`
+    : `#${next.commit}`;
+
+  console.log(`[Version Sync:${next.mode}] ${next.displayVersion} (commit ${commitLabel}, build #${next.build})`);
+  console.log(`[Changelog Sync] ${generatedChangelog.length} lanzamientos limpios en public/changelog.json (sin commits de bump).`);
+
+  return { versionData, changelogCount: generatedChangelog.length, mode: next.mode };
 };
 
-const generatedChangelog = [];
+const isDirectExecution = process.argv[1] &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 
-if (gitLogRaw) {
-  const commitBlocks = gitLogRaw.split('<<<COMMIT_END>>>').filter(b => b.trim());
-  let currentBuildIndex = buildNumber;
-
-  commitBlocks.forEach((block, idx) => {
-    const parts = block.trim().split('|||');
-    if (parts.length < 6) return;
-
-    const [fullHash, shortHash, authorName, authorEmail, isoDate, subject, body = ''] = parts;
-    if (!subject) return;
-
-    // Extraer fecha y hora consistentes en zona horaria local
-    const { dateStr, timeStr } = formatLocalDateAndTime(isoDate);
-
-    const versionTag = `v${major}.${minor}.${currentBuildIndex - idx}`;
-    const authorFormatted = authorEmail?.toLowerCase()?.includes('raul') ? 'Ing. Raúl Sosa' : (authorName || 'Desarrollador');
-
-    // Desglosar sub-cambios si el commit tiene múltiples declaraciones
-    const changes = [];
-    const rawSegments = subject.split(/,\s*(?=(?:feat|fix|perf|security|refactor|chore)(?:\([a-z0-9_-]+\))?:)/i);
-
-    if (rawSegments.length > 1) {
-      rawSegments.forEach(seg => {
-        const type = parseCommitType(seg);
-        changes.push({
-          type,
-          text: formatCommitTitle(seg)
-        });
-      });
-    } else {
-      const type = parseCommitType(subject);
-      changes.push({
-        type,
-        text: formatCommitTitle(subject)
-      });
-    }
-
-    // Agregar líneas descriptivas del body si existen
-    if (body && body.trim()) {
-      const bodyLines = body.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('Co-authored-by') && !l.startsWith('Signed-off-by'));
-      bodyLines.forEach(line => {
-        if (line.startsWith('-') || line.startsWith('*')) {
-          const cleanedLine = line.replace(/^[-*]\s*/, '');
-          changes.push({
-            type: parseCommitType(cleanedLine),
-            text: cleanedLine
-          });
-        }
-      });
-    }
-
-    generatedChangelog.push({
-      id: shortHash || versionTag,
-      version: versionTag,
-      commit: shortHash,
-      fullCommit: fullHash,
-      description: formatCommitTitle(subject),
-      author: authorFormatted,
-      date: dateStr,
-      time: timeStr,
-      isOfficial: idx < 10,
-      isGitCommit: true,
-      changes: changes
-    });
-  });
+if (isDirectExecution) {
+  runVersionUpdate();
 }
-
-// Si por alguna razón git log está vacío, tener un fallback seguro
-if (generatedChangelog.length === 0) {
-  const { dateStr, timeStr } = formatLocalDateAndTime(new Date());
-  generatedChangelog.push({
-    id: displayVersion,
-    version: displayVersion,
-    commit: envCommit,
-    description: 'Actualización y estabilidad del sistema',
-    author: 'Ing. Raúl Sosa',
-    date: dateStr,
-    time: timeStr,
-    isOfficial: true,
-    changes: [
-      { type: 'feature', text: 'Auto-sincronizador de versiones y commits en tiempo real' }
-    ]
-  });
-}
-
-// Escribir únicamente public/changelog.json para evitar duplicación en el bundle JS
-fs.mkdirSync(path.dirname(publicChangelogJsonPath), { recursive: true });
-fs.writeFileSync(publicChangelogJsonPath, JSON.stringify(generatedChangelog, null, 2) + '\n', 'utf8');
-
-console.log(`[Version Auto-Increment] Updated version to ${displayVersion} (commit #${envCommit}, build #${buildNumber})`);
-console.log(`[Changelog Auto-Sync] Generated ${generatedChangelog.length} commits in public/changelog.json from Git repository.`);

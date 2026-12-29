@@ -11,52 +11,18 @@ import { toast } from 'react-hot-toast';
 import { loadLocalSnapshot } from '../../../utils/onDemandOffline';
 import { confirmAction } from '../../Common/ConfirmDialog';
 import { APP_BUILD_NUMBER } from '../../../config/version';
-
-const formatLocalDateAndTime = (isoDate) => {
-  const d = isoDate ? new Date(isoDate) : new Date();
-  const valid = !Number.isNaN(d.getTime()) ? d : new Date();
-  const year = valid.getFullYear();
-  const month = String(valid.getMonth() + 1).padStart(2, '0');
-  const day = String(valid.getDate()).padStart(2, '0');
-  const hours = String(valid.getHours()).padStart(2, '0');
-  const minutes = String(valid.getMinutes()).padStart(2, '0');
-  return {
-    dateStr: `${year}-${month}-${day}`,
-    timeStr: `${hours}:${minutes}`
-  };
-};
+import {
+  formatCommitTitle,
+  formatLocalDateAndTime,
+  isVersionBumpCommit,
+  parseCommitType
+} from '../../../utils/versioning';
 
 const TYPE_CONFIG = {
   feature: { label: 'Nueva Función', color: '#10b981', bg: 'rgba(16, 185, 129, 0.12)', border: 'rgba(16, 185, 129, 0.3)' },
   improvement: { label: 'Mejora', color: '#3b82f6', bg: 'rgba(59, 130, 246, 0.12)', border: 'rgba(59, 130, 246, 0.3)' },
   fix: { label: 'Corrección', color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.12)', border: 'rgba(245, 158, 11, 0.3)' },
   security: { label: 'Seguridad', color: '#8b5cf6', bg: 'rgba(139, 92, 246, 0.12)', border: 'rgba(139, 92, 246, 0.3)' }
-};
-
-const parseCommitType = (text) => {
-  const lower = (text || '').toLowerCase();
-  if (lower.startsWith('feat') || lower.includes('nueva') || lower.includes('agregar') || lower.includes('implementar')) {
-    return 'feature';
-  }
-  if (lower.startsWith('fix') || lower.includes('corregir') || lower.includes('reparar') || lower.includes('bloquear')) {
-    return 'fix';
-  }
-  if (lower.startsWith('sec') || lower.includes('seguridad') || lower.includes('permiso') || lower.includes('auth')) {
-    return 'security';
-  }
-  if (lower.startsWith('perf') || lower.startsWith('refactor') || lower.startsWith('style') || lower.startsWith('docs') || lower.includes('optimiz')) {
-    return 'improvement';
-  }
-  return 'improvement';
-};
-
-const formatCommitTitle = (subject) => {
-  if (!subject) return 'Actualización del sistema';
-  let cleaned = subject.replace(/^(feat|fix|perf|refactor|docs|style|security|chore|build|ci)(\([a-zA-Z0-9_-]+\))?:\s*/i, '');
-  if (cleaned.length > 0) {
-    cleaned = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
-  }
-  return cleaned || subject;
 };
 
 const ChangeHistory = () => {
@@ -128,7 +94,12 @@ const ChangeHistory = () => {
       }
 
       if (rawCommits.length > 0) {
-        const parsed = rawCommits.map((item) => {
+        const parsed = rawCommits
+          .filter((item) => {
+            const firstLine = String(item.commit?.message || '').split('\n')[0] || '';
+            return !isVersionBumpCommit(firstLine);
+          })
+          .map((item) => {
           const sha = (item.sha || '').slice(0, 7);
           const fullMsg = item.commit?.message || '';
           const [subject, ...bodyLines] = fullMsg.split('\n');
@@ -204,50 +175,54 @@ const ChangeHistory = () => {
   };
 
   // Combinar changelog local (/changelog.json), commits manuales de GitHub y versiones en BD
-  // sin sobrescribir las versiones semánticas oficiales de localChangelog
+  // excluyendo commits de bump y sin sobrescribir las versiones semánticas oficiales
   const allReleases = useMemo(() => {
     const map = new Map();
     const localByKey = new Map();
 
-    if (Array.isArray(localChangelog)) {
-      localChangelog.forEach(v => {
-        const key = (v.commit || v.version || v.id || '').toLowerCase();
-        if (key) localByKey.set(key, v);
-      });
-    }
+    const cleanLocal = Array.isArray(localChangelog)
+      ? localChangelog.filter(v => v && !v.isPlaceholder && !isVersionBumpCommit(v.description))
+      : [];
+
+    cleanLocal.forEach(v => {
+      const key = (v.commit || v.version || v.id || '').toLowerCase();
+      if (key) localByKey.set(key, v);
+    });
 
     // 1. Si hubo sincronización manual con GitHub, conservar la versión oficial local cuando el commit coincida
     if (githubCommits.length > 0) {
-      githubCommits.forEach(gh => {
-        const key = (gh.commit || gh.id || '').toLowerCase();
-        if (!key) return;
-        const localMatch = localByKey.get(key);
-        if (localMatch) {
-          map.set(key, {
-            ...gh,
-            ...localMatch,
-            authorAvatar: gh.authorAvatar || localMatch.authorAvatar,
-            htmlUrl: gh.htmlUrl || localMatch.htmlUrl
-          });
-        } else {
-          map.set(key, gh);
-        }
-      });
+      githubCommits
+        .filter(gh => gh && !isVersionBumpCommit(gh.description))
+        .forEach(gh => {
+          const key = (gh.commit || gh.id || '').toLowerCase();
+          if (!key) return;
+          const localMatch = localByKey.get(key);
+          if (localMatch) {
+            map.set(key, {
+              ...gh,
+              ...localMatch,
+              authorAvatar: gh.authorAvatar || localMatch.authorAvatar,
+              htmlUrl: gh.htmlUrl || localMatch.htmlUrl
+            });
+          } else {
+            map.set(key, gh);
+          }
+        });
     }
 
-    // 2. Garantizar que todas las entradas del changelog local (/changelog.json) estén presentes
-    if (Array.isArray(localChangelog)) {
-      localChangelog.forEach(v => {
-        const key = (v.commit || v.version || v.id || '').toLowerCase();
-        if (key && !map.has(key)) {
-          map.set(key, v);
-        }
-      });
-    }
+    // 2. Garantizar que todas las entradas limpias del changelog local (/changelog.json) estén presentes
+    cleanLocal.forEach(v => {
+      const key = (v.commit || v.version || v.id || '').toLowerCase();
+      if (key && !map.has(key)) {
+        map.set(key, v);
+      }
+    });
 
-    // 3. Agregar versiones de la base de datos
+    // 3. Agregar versiones de la base de datos (omitiendo placeholders y commits de bump heredados)
     if (Array.isArray(contextVersions)) {
       contextVersions.forEach(v => {
+        if (!v || isVersionBumpCommit(v.description)) return;
+        if (v.isPlaceholder && map.size > 0) return;
         const key = (v.commit || v.version || v.id || '').toLowerCase();
         if (key) {
           const existing = map.get(key);

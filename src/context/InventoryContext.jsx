@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import versionInfo from '../config/version.json';
+import { isVersionBumpCommit } from '../utils/versioning';
 import { CONTRACT_INFO, applyDynamicContractRates } from '../utils/contractRates';
 import {
   saveLocalSnapshot,
@@ -98,47 +99,50 @@ const INITIAL_VERSION_LIST = [
 
 let cachedSystemChangelog = null;
 
+const filterCleanChangelogEntries = (entries) => (
+  Array.isArray(entries)
+    ? entries.filter(v => v && !isVersionBumpCommit(v.description))
+    : []
+);
+
 const loadSystemChangelog = async () => {
   if (cachedSystemChangelog) return cachedSystemChangelog;
   try {
     const res = await window.fetch('/changelog.json', { cache: 'no-cache' });
     if (res.ok) {
       const data = await res.json();
-      if (Array.isArray(data) && data.length > 0) {
-        cachedSystemChangelog = data;
-        saveLocalSnapshot('systemChangelog', data);
+      const cleaned = filterCleanChangelogEntries(data);
+      if (cleaned.length > 0) {
+        cachedSystemChangelog = cleaned;
+        saveLocalSnapshot('systemChangelog', cleaned);
         return cachedSystemChangelog;
       }
     }
   } catch {
     // Fallback a snapshot local OnDemand
   }
-  const fallback = loadLocalSnapshot('systemChangelog', INITIAL_VERSION_LIST);
-  return Array.isArray(fallback) && fallback.length > 0 ? fallback : INITIAL_VERSION_LIST;
+  const fallback = filterCleanChangelogEntries(loadLocalSnapshot('systemChangelog', INITIAL_VERSION_LIST));
+  return fallback.length > 0 ? fallback : INITIAL_VERSION_LIST;
 };
 
 // Fusionador seguro de versiones oficiales y creadas dinámicamente en BD
 const mergeChangelog = (dbVersions = [], baseChangelog = cachedSystemChangelog || INITIAL_VERSION_LIST) => {
   const map = new Map();
-  // 1. Agregar versiones del changelog oficial
-  if (Array.isArray(baseChangelog)) {
-    baseChangelog.forEach(v => {
-      const key = (v?.version || '').toLowerCase();
-      if (key) {
-        map.set(key, v);
-      }
-    });
-  }
+  // 1. Agregar versiones limpias del changelog oficial
+  filterCleanChangelogEntries(baseChangelog).forEach(v => {
+    const key = (v?.version || '').toLowerCase();
+    if (key) {
+      map.set(key, v);
+    }
+  });
   // 2. Agregar o sobreescribir versiones provenientes de la base de datos
-  if (Array.isArray(dbVersions)) {
-    dbVersions.forEach(v => {
-      const key = (v?.version || '').toLowerCase();
-      if (key) {
-        if (v.isPlaceholder && map.has(key)) return;
-        map.set(key, { ...map.get(key), ...v });
-      }
-    });
-  }
+  filterCleanChangelogEntries(dbVersions).forEach(v => {
+    const key = (v?.version || '').toLowerCase();
+    if (key) {
+      if (v.isPlaceholder && map.has(key)) return;
+      map.set(key, { ...map.get(key), ...v });
+    }
+  });
   return Array.from(map.values());
 };
 
