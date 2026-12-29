@@ -163,6 +163,14 @@ self.addEventListener('fetch', event => {
 });
 
 // Soporte de notificaciones push del sistema (correo recibido y correo no enviado)
+const sanitizeSameOriginAssetPath = (rawPath, fallback = '/pwa-icon-192.png') => {
+  const str = String(rawPath || '').trim();
+  if (str.startsWith('/') && !str.startsWith('//') && !str.includes('..')) {
+    return str;
+  }
+  return fallback;
+};
+
 self.addEventListener('push', event => {
   let payload = {};
   try {
@@ -175,11 +183,12 @@ self.addEventListener('push', event => {
     }
   }
   const title = String(payload.title || 'Correo Corporativo — Inventario').slice(0, 120);
+  const rawTag = String(payload.tag || '').trim();
   const options = {
     body: String(payload.body || 'Tienes una actualización en tu correo corporativo.').slice(0, 260),
-    icon: payload.icon || '/pwa-icon-192.png',
-    badge: payload.badge || '/pwa-icon-192.png',
-    tag: payload.tag || 'inventario-email-push',
+    icon: sanitizeSameOriginAssetPath(payload.icon, '/pwa-icon-192.png'),
+    badge: sanitizeSameOriginAssetPath(payload.badge, '/pwa-icon-192.png'),
+    tag: rawTag || 'inventario-email-push',
     renotify: Boolean(payload.renotify),
     requireInteraction: Boolean(payload.requireInteraction),
     data: payload.data && typeof payload.data === 'object' ? payload.data : { view: 'email', tab: 'inbox' }
@@ -189,9 +198,13 @@ self.addEventListener('push', event => {
 
 self.addEventListener('notificationclick', event => {
   event.notification.close();
-  const payload = event.notification && event.notification.data && typeof event.notification.data === 'object'
+  const rawPayload = event.notification && event.notification.data && typeof event.notification.data === 'object'
     ? event.notification.data
     : { view: 'email', tab: 'inbox' };
+  const safeTab = rawPayload.tab === 'history' ? 'history' : 'inbox';
+  const parsedUid = Number.parseInt(String(rawPayload.uid || ''), 10);
+  const safeUid = Number.isInteger(parsedUid) && parsedUid > 0 ? parsedUid : null;
+  const payload = { view: 'email', tab: safeTab, uid: safeUid };
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(clientList => {
@@ -205,8 +218,8 @@ self.addEventListener('notificationclick', event => {
         }
       }
       if (self.clients.openWindow) {
-        const targetTab = encodeURIComponent(String(payload.tab || 'inbox'));
-        return self.clients.openWindow(`/?view=email&tab=${targetTab}`);
+        const uidParam = safeUid ? `&uid=${safeUid}` : '';
+        return self.clients.openWindow(`/?view=email&tab=${safeTab}${uidParam}`);
       }
       return undefined;
     })

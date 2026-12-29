@@ -58,14 +58,17 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
       navigator.serviceWorker.addEventListener('message', handleSwMessage);
     }
 
-    // Soporte deep-link si la PWA fue abierta desde una notificación cerrada (/?view=email&tab=...)
+    // Soporte deep-link si la PWA fue abierta desde una notificación cerrada (/?view=email&tab=...&uid=...)
     try {
       const params = new URLSearchParams(window.location.search);
       if (params.get('view') === 'email') {
         const tabParam = params.get('tab') === 'history' ? 'history' : 'inbox';
-        handleOpenPayload({ view: 'email', tab: tabParam });
+        const parsedUid = Number.parseInt(String(params.get('uid') || ''), 10);
+        const safeUid = Number.isInteger(parsedUid) && parsedUid > 0 ? parsedUid : null;
+        handleOpenPayload({ view: 'email', tab: tabParam, uid: safeUid });
         params.delete('view');
         params.delete('tab');
+        params.delete('uid');
         const nextSearch = params.toString();
         const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash || ''}`;
         window.history.replaceState({}, '', cleanUrl);
@@ -92,6 +95,7 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
     }
 
     let cancelled = false;
+    let scheduleSeq = 0;
     let timerId = null;
     let initTimerId = null;
     let intervalMinutes = 1;
@@ -241,15 +245,16 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
     };
 
     const bootstrapAndSchedule = async ({ forceImmediate = false } = {}) => {
+      const mySeq = ++scheduleSeq;
       clearTimer();
       if (cancelled) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
       try {
         const res = await emailApiFetch(`${API_BASE_URL}/api/email/config`);
-        if (!res.ok || cancelled) return;
+        if (!res.ok || cancelled || mySeq !== scheduleSeq) return;
         const cfg = await safeReadJson(res);
-        if (!cfg || cfg._nonJson || !cfg.isConfigured || !cfg.email || cancelled) {
+        if (!cfg || cfg._nonJson || !cfg.isConfigured || !cfg.email || cancelled || mySeq !== scheduleSeq) {
           configuredEmail = '';
           updateUnreadDesktopBadge(0);
           return;
@@ -273,13 +278,14 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
           saveEmailPushState(userId, configuredEmail, { lastFailedCheckAt: new Date().toISOString() });
         }
 
+        clearTimer();
         initTimerId = setTimeout(() => {
           initTimerId = null;
-          if (!cancelled) runCheck({ force: forceImmediate });
+          if (!cancelled && mySeq === scheduleSeq) runCheck({ force: forceImmediate });
         }, forceImmediate ? 250 : 2000);
 
         timerId = setInterval(() => {
-          if (!cancelled) runCheck();
+          if (!cancelled && mySeq === scheduleSeq) runCheck();
         }, Math.max(30 * 1000, Math.round(intervalMinutes * 60 * 1000)));
       } catch {
         // noop
@@ -292,7 +298,11 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
       bootstrapAndSchedule({ forceImmediate: true });
     };
     const handleForceCheck = () => {
-      runCheck({ force: true });
+      if (!configuredEmail) {
+        bootstrapAndSchedule({ forceImmediate: true });
+      } else {
+        runCheck({ force: true });
+      }
     };
     const handleOnline = () => {
       runCheck({ force: true });
@@ -310,7 +320,9 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
 
     return () => {
       cancelled = true;
+      scheduleSeq += 1;
       clearTimer();
+      updateUnreadDesktopBadge(0);
       window.removeEventListener('email:config-updated', handleConfigUpdated);
       window.removeEventListener('email:force-check', handleForceCheck);
       window.removeEventListener('online', handleOnline);

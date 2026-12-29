@@ -375,22 +375,23 @@ export const logSystemEvent = async ({ userId = null, username = 'Sistema', acti
 };
 
 // Helper de respuesta de error sanitizada (previene fugas de SQL y detalles internos en producción)
-export const sendApiError = (res, error, defaultMessage = 'Error interno en el servidor', statusCode = 500) => {
+export const sendApiError = (res, error, defaultMessage = 'Error interno en el servidor', statusCode = 500, extraFields = null) => {
     console.error(`[API Error] ${defaultMessage}:`, error);
     const effectiveStatus = (statusCode && statusCode !== 500)
         ? statusCode
         : (Number.isInteger(error?.statusCode)
             ? error.statusCode
             : (Number.isInteger(error?.status) ? error.status : 500));
+    const extra = extraFields && typeof extraFields === 'object' ? extraFields : {};
     if (process.env.NODE_ENV === 'production') {
         const isClientSafe = (effectiveStatus >= 400 && effectiveStatus < 500) || (error?.message && (
             error.message.includes('CORS') ||
             error.message.includes('Credenciales') ||
             error.message.includes('requerido')
         ));
-        return res.status(effectiveStatus).json({ error: isClientSafe ? (error?.message || defaultMessage) : defaultMessage });
+        return res.status(effectiveStatus).json({ ...extra, error: isClientSafe ? (error?.message || defaultMessage) : defaultMessage });
     }
-    return res.status(effectiveStatus).json({ error: error?.message || defaultMessage });
+    return res.status(effectiveStatus).json({ ...extra, error: error?.message || defaultMessage });
 };
 
 // Helper para registrar eliminaciones en sync_tombstones (sincronización incremental multi-dispositivo)

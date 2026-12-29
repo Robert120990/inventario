@@ -35,6 +35,14 @@ const emailNotifyCheckLimiter = rateLimit({
     legacyHeaders: false
 });
 
+const emailContactsSyncLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 15,
+    message: { error: 'Demasiadas sincronizaciones de contactos seguidas. Intenta nuevamente en unos minutos.' },
+    standardHeaders: true,
+    legacyHeaders: false
+});
+
 const ENTITY_MODULE_MAP = {
     daily_cut: 'summary2',
     insurance_cut: 'insurance',
@@ -764,6 +772,9 @@ export const registerEmailRoutes = (router) => {
     // 6b. Acciones masivas en mensajes IMAP (marcar leídos/no leídos, destacar o eliminar en bloque)
     router.post('/email/messages/bulk', async (req, res) => {
         try {
+            if (!req.user) {
+                return res.status(401).json({ error: 'Sesión requerida.' });
+            }
             const action = String(req.body?.action || '').trim().toLowerCase();
             const isAdmin = String(req.user?.role || '').toLowerCase() === 'admin';
             const requiredAct = action === 'delete' ? 'delete' : 'edit';
@@ -1011,6 +1022,7 @@ export const registerEmailRoutes = (router) => {
             });
         } catch (error) {
             const isClientValidationError = Number.isInteger(error?.statusCode) && error.statusCode >= 400 && error.statusCode < 500;
+            let failedHistoryId = null;
             if (account && !isClientValidationError) {
                 try {
                     const historyId = randomUUID();
@@ -1039,6 +1051,7 @@ export const registerEmailRoutes = (router) => {
                             safeErr
                         ]
                     );
+                    failedHistoryId = historyId;
 
                     // Registrar también alerta persistente en la bandeja de notificaciones del usuario
                     try {
@@ -1056,7 +1069,13 @@ export const registerEmailRoutes = (router) => {
                     // noop
                 }
             }
-            sendApiError(res, error, 'Error al enviar correo por SMTP');
+            sendApiError(
+                res,
+                error,
+                'Error al enviar correo por SMTP',
+                500,
+                failedHistoryId ? { historyId: failedHistoryId } : null
+            );
         }
     });
 
@@ -1134,8 +1153,9 @@ export const registerEmailRoutes = (router) => {
             let failedEmails = [];
             if (prefs.pushNotifyFailed !== false && hasValidFailedSince) {
                 try {
-                    // Comparar por UNIX_TIMESTAMP(created_at) para evitar desfases entre zona horaria MySQL y UTC
-                    const sinceEpochSec = Math.floor(parsedFailedDate.getTime() / 1000);
+                    // Comparar por UNIX_TIMESTAMP(created_at) y acotar ventana máxima a 7 días para evitar alertas históricas
+                    const minAllowedEpochSec = Math.floor(Date.now() / 1000) - (7 * 86400);
+                    const sinceEpochSec = Math.max(Math.floor(parsedFailedDate.getTime() / 1000), minAllowedEpochSec);
                     const [failedRows] = await pool.query(
                         `SELECT id, to_emails, subject, error_message, created_at
                          FROM email_send_history
@@ -1174,7 +1194,7 @@ export const registerEmailRoutes = (router) => {
     });
 
     // 12. Sincronizar contactos desde Enviados y Recibidos (priorizando dominios somoscmi.com y sipesv.com)
-    router.post('/email/contacts/sync', requireEmailOrExportAccess('manage'), async (req, res) => {
+    router.post('/email/contacts/sync', emailContactsSyncLimiter, requireEmailOrExportAccess('manage'), async (req, res) => {
         const actorId = req.user?.id;
         const actor = req.user?.username || 'Sistema';
         try {

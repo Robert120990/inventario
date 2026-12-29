@@ -403,6 +403,17 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
     }
   }, [activeTab, historyScope, loadHistory]);
 
+  // Sincronizar estado de permiso de notificaciones de escritorio entre pantallas y cambios en el navegador
+  useEffect(() => {
+    const syncPerm = () => setPushPerm(getNotificationPermission());
+    window.addEventListener('email:push-permission-changed', syncPerm);
+    window.addEventListener('focus', syncPerm);
+    return () => {
+      window.removeEventListener('email:push-permission-changed', syncPerm);
+      window.removeEventListener('focus', syncPerm);
+    };
+  }, []);
+
   // Refrescar bandeja automáticamente cuando el monitor push detecta correos nuevos
   useEffect(() => {
     const handleNewMailEvent = () => {
@@ -480,7 +491,7 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
     setShowAllRecipients(false);
   }, []);
 
-  const handleOpenMessage = useCallback(async (msg, folderOverride = null) => {
+  const handleOpenMessage = useCallback(async (msg, folderOverride = null, openOpts = {}) => {
     if (!msg) return;
     if (kbdNavTimerRef.current) {
       clearTimeout(kbdNavTimerRef.current);
@@ -517,7 +528,9 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
       setSelectedDetail(data.message);
       const wasUnread = !msg.isSeen;
       setMessages((prev) => prev.map((m) => (m.uid === msg.uid ? { ...m, isSeen: true } : m)));
-      if (wasUnread) {
+      if (openOpts.skipOptimisticUnseen) {
+        loadMailboxes();
+      } else if (wasUnread) {
         adjustMailboxUnseen(folderAtClick, -1);
       }
     } catch {
@@ -531,7 +544,7 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
         setLoadingDetail(false);
       }
     }
-  }, [selectedFolder, adjustMailboxUnseen]);
+  }, [selectedFolder, adjustMailboxUnseen, loadMailboxes]);
 
   // Responder a clics sobre notificaciones push (abrir Bandeja IMAP, mensaje específico o Historial de Envíos)
   useEffect(() => {
@@ -548,8 +561,9 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
       setSelectedFolder('INBOX');
       loadMailboxes();
       loadMessagesRef.current?.('INBOX', undefined, { offset: 0, append: false, search: '', filter: 'all' });
-      if (initialIntent.uid) {
-        handleOpenMessage({ uid: Number(initialIntent.uid), isSeen: false }, 'INBOX');
+      const parsedUid = Number.parseInt(String(initialIntent.uid || ''), 10);
+      if (Number.isInteger(parsedUid) && parsedUid > 0) {
+        handleOpenMessage({ uid: parsedUid, isSeen: false }, 'INBOX', { skipOptimisticUnseen: true });
       }
     }
     onIntentConsumed?.();
@@ -1006,13 +1020,13 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
     const safeHtml = htmlWithCid
       ? DOMPurify.sanitize(htmlWithCid, {
         USE_PROFILES: { html: true },
-        FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form'],
+        FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'base', 'meta', 'link'],
         FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover'],
         ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|data:image\/(?:png|jpeg|jpg|gif|webp|bmp);base64,)/i
       })
       : `<pre style="font-family: Arial, sans-serif; white-space: pre-wrap; margin: 0;">${escapeHtmlText(selectedDetail.text || '(Mensaje vacío)')}</pre>`;
 
-    return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><style>html,body{margin:0;padding:0;width:100%;min-height:100%;background:#ffffff;color:#0f172a;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;-webkit-text-size-adjust:100%;-webkit-overflow-scrolling:touch;}.email-doc-wrap{box-sizing:border-box;width:100%;padding:12px 14px 20px 14px;overflow-x:auto;-webkit-overflow-scrolling:touch;word-break:break-word;overflow-wrap:anywhere;}img{max-width:100% !important;height:auto !important;}table{border-collapse:collapse;}pre,code{white-space:pre-wrap;word-break:break-word;max-width:100%;}blockquote{margin:8px 0;padding-left:10px;border-left:3px solid #cbd5e1;color:#475569;}</style></head><body><div class="email-doc-wrap">${safeHtml}</div></body></html>`;
+    return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline';"><meta name="viewport" content="width=device-width, initial-scale=1.0"><style>html,body{margin:0;padding:0;width:100%;min-height:100%;background:#ffffff;color:#0f172a;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;-webkit-text-size-adjust:100%;-webkit-overflow-scrolling:touch;}.email-doc-wrap{box-sizing:border-box;width:100%;padding:12px 14px 20px 14px;overflow-x:auto;-webkit-overflow-scrolling:touch;word-break:break-word;overflow-wrap:anywhere;}img{max-width:100% !important;height:auto !important;}table{border-collapse:collapse;}pre,code{white-space:pre-wrap;word-break:break-word;max-width:100%;}blockquote{margin:8px 0;padding-left:10px;border-left:3px solid #cbd5e1;color:#475569;}</style></head><body><div class="email-doc-wrap">${safeHtml}</div></body></html>`;
   }, [selectedDetail]);
 
   const toParties = useMemo(

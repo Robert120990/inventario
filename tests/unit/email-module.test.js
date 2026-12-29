@@ -2094,4 +2094,69 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
         assert.match(composeSrc, /notifyEmailSendFailed/);
         assert.match(sendDocSrc, /notifyEmailSendFailed/);
     });
+
+    it('Auditoría de Seguridad y Correcciones: anti-XSS SVG/MIME, CSP en visor/lector, dedupe historyId, SW allowlist y limpieza de badge', async () => {
+        // 1. POST /email/messages/bulk rechaza peticiones sin req.user con 401
+        const bulkLayer = getRouteLayer('/email/messages/bulk', 'post');
+        const bulkHandler = bulkLayer.route.stack.at(-1).handle;
+        const resNoUser = createMockRes();
+        await bulkHandler({ body: { action: 'delete', uids: [1] } }, resNoUser);
+        assert.equal(resNoUser.state.status, 401);
+
+        // 2. POST /email/contacts/sync aplica rate limiter dedicado (middleware stack > 2)
+        const syncContactsLayer = getRouteLayer('/email/contacts/sync', 'post');
+        assert.ok(syncContactsLayer.route.stack.length >= 3, 'contacts/sync debe incluir rate limiter dedicado');
+
+        // 3. updateUnreadDesktopBadge no duplica prefijos aunque cambie document.title dinámicamente
+        const origDocument = globalThis.document;
+        try {
+            globalThis.document = { title: '(2) Bandeja de Entrada' };
+            updateUnreadDesktopBadge(5);
+            assert.equal(globalThis.document.title, '(5) Bandeja de Entrada');
+            updateUnreadDesktopBadge(0);
+            assert.equal(globalThis.document.title, 'Bandeja de Entrada');
+        } finally {
+            globalThis.document = origDocument;
+        }
+
+        // 4. Verificaciones de endurecimiento de seguridad y correcciones en código fuente
+        const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+        const previewSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/EmailAttachmentPreviewModal.jsx'), 'utf8');
+        const clientSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/EmailClient.jsx'), 'utf8');
+        const watcherSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/EmailPushWatcher.jsx'), 'utf8');
+        const swSrc = fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8');
+        const emailRouteSrc = fs.readFileSync(path.join(rootDir, 'server/routes/email.js'), 'utf8');
+        const composeSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/ComposeEmailModal.jsx'), 'utf8');
+        const sendDocSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/SendDocumentEmailModal.jsx'), 'utf8');
+        const notifCenterSrc = fs.readFileSync(path.join(rootDir, 'src/components/Security/Notifications/NotificationCenter.jsx'), 'utf8');
+
+        // Anti-XSS SVG disfrazado como .png + CSP en pestañas generadas
+        assert.match(previewSrc, /SAFE_TAB_RASTER_IMAGE_MIMES/);
+        assert.match(previewSrc, /isSafeRasterImageForTab/);
+        assert.match(previewSrc, /PREVIEW_TAB_CSP_META/);
+        assert.match(previewSrc, /Content-Security-Policy/);
+
+        // CSP de defensa en profundidad + skipOptimisticUnseen en EmailClient
+        assert.match(clientSrc, /Content-Security-Policy/);
+        assert.match(clientSrc, /skipOptimisticUnseen/);
+        assert.match(clientSrc, /email:push-permission-changed/);
+
+        // Deduplicación real con historyId en backend y modales de envío
+        assert.match(emailRouteSrc, /failedHistoryId/);
+        assert.match(emailRouteSrc, /minAllowedEpochSec/);
+        assert.match(emailRouteSrc, /emailContactsSyncLimiter/);
+        assert.match(composeSrc, /historyId:\s*data\.historyId/);
+        assert.match(sendDocSrc, /historyId:\s*data\.historyId/);
+
+        // SW: rutas de iconos restringidas a mismo origen + allowlist estricta de tab/uid
+        assert.match(swSrc, /sanitizeSameOriginAssetPath/);
+        assert.match(swSrc, /rawPayload\.tab === 'history' \? 'history' : 'inbox'/);
+        assert.match(swSrc, /&uid=\$\{safeUid\}/);
+
+        // EmailPushWatcher: anti-fuga de intervalos (scheduleSeq), deep-link uid y limpieza de badge al salir
+        assert.match(watcherSrc, /scheduleSeq/);
+        assert.match(watcherSrc, /params\.delete\('uid'\)/);
+        assert.match(watcherSrc, /updateUnreadDesktopBadge\(0\)/);
+        assert.match(notifCenterSrc, /notifyEmailConfigUpdated/);
+    });
 });

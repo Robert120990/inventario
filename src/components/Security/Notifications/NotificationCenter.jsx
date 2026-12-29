@@ -5,7 +5,8 @@ import { toast } from 'react-hot-toast';
 import {
   getNotificationPermission,
   requestPushNotificationPermission,
-  showSystemPushNotification
+  showSystemPushNotification,
+  notifyEmailConfigUpdated
 } from '../../../utils/emailPushNotifications';
 
 const NOTIF_ICONS = {
@@ -27,6 +28,16 @@ const NotificationCenter = () => {
 
   useEffect(() => {
     fetchNotifications();
+  }, []);
+
+  useEffect(() => {
+    const syncPerm = () => setPushPerm(getNotificationPermission());
+    window.addEventListener('email:push-permission-changed', syncPerm);
+    window.addEventListener('focus', syncPerm);
+    return () => {
+      window.removeEventListener('email:push-permission-changed', syncPerm);
+      window.removeEventListener('focus', syncPerm);
+    };
   }, []);
 
   useEffect(() => {
@@ -114,6 +125,7 @@ const NotificationCenter = () => {
                 setPushPerm(res.permission);
                 if (res.permission === 'granted') {
                   toast.success('Notificaciones de Escritorio activadas para correo recibido y correo no enviado.');
+                  notifyEmailConfigUpdated();
                   showSystemPushNotification({
                     title: 'Notificaciones de Escritorio activadas',
                     body: 'Ahora recibirás alertas en tu escritorio de correo recibido y correos no enviados.',

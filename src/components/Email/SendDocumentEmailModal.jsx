@@ -391,6 +391,7 @@ const SendDocumentEmailModal = ({
           error: errMsg,
           userId: currentUser?.id,
           email: config?.email,
+          historyId: data.historyId || '',
           enabled: config?.preferences?.pushNotifyFailed !== false,
           playSound: config?.preferences?.pushSoundEnabled !== false
         });

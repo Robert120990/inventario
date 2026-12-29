@@ -32,7 +32,11 @@ export const requestPushNotificationPermission = async () => {
       return { supported: true, permission: current };
     }
     const result = await window.Notification.requestPermission();
-    return { supported: true, permission: result || 'default' };
+    const resolved = result || 'default';
+    if (typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('email:push-permission-changed', { detail: { permission: resolved } }));
+    }
+    return { supported: true, permission: resolved };
   } catch {
     return { supported: true, permission: getNotificationPermission() };
   }
@@ -154,6 +158,9 @@ export const playEmailNotificationSound = (kind = 'incoming') => {
   if (!AudioCtx) return false;
   try {
     const ctx = new AudioCtx();
+    if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+      ctx.resume().catch?.(() => {});
+    }
     const now = ctx.currentTime;
     const notes = kind === 'failed'
       ? [{ freq: 392, start: 0, dur: 0.14 }, { freq: 311, start: 0.16, dur: 0.2 }]
@@ -173,15 +180,17 @@ export const playEmailNotificationSound = (kind = 'incoming') => {
       osc.stop(now + n.start + n.dur + 0.02);
     }
     setTimeout(() => {
-      try { ctx.close?.(); } catch { /* noop */ }
-    }, 600);
+      try {
+        if (ctx.state !== 'closed' && typeof ctx.close === 'function') {
+          ctx.close().catch?.(() => {});
+        }
+      } catch { /* noop */ }
+    }, 700);
     return true;
   } catch {
     return false;
   }
 };
-
-let baseDocumentTitle = null;
 
 /**
  * Actualiza el contador de correos no leídos en el título de la pestaña y el badge de barra de tareas (Windows/macOS/PWA).
@@ -189,10 +198,8 @@ let baseDocumentTitle = null;
 export const updateUnreadDesktopBadge = (count = 0) => {
   const n = Math.max(0, Number.parseInt(String(count || 0), 10) || 0);
   if (typeof document !== 'undefined') {
-    if (baseDocumentTitle === null) {
-      baseDocumentTitle = String(document.title || 'Inventario').replace(/^\(\d+\)\s*/, '').trim() || 'Inventario';
-    }
-    document.title = n > 0 ? `(${n}) ${baseDocumentTitle}` : baseDocumentTitle;
+    const cleanBase = String(document.title || 'Inventario').replace(/^\(\d+\)\s*/, '').trim() || 'Inventario';
+    document.title = n > 0 ? `(${n}) ${cleanBase}` : cleanBase;
   }
   if (typeof navigator !== 'undefined') {
     try {

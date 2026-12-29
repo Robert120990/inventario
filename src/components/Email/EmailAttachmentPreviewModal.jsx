@@ -59,6 +59,17 @@ const renderKindIcon = (kind) => {
   return <File size={18} style={{ color: 'var(--color-text-light)' }} />;
 };
 
+const SAFE_TAB_RASTER_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/gif',
+  'image/webp',
+  'image/bmp'
+]);
+
+const PREVIEW_TAB_CSP_META = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: blob:; style-src \'unsafe-inline\';">';
+
 const sanitizePreviewHtml = (rawHtml) => DOMPurify.sanitize(String(rawHtml || ''), {
   ALLOWED_TAGS: [
     'div', 'p', 'span', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
@@ -264,14 +275,25 @@ const EmailAttachmentPreviewModal = ({
     toast.success(`Descargando "${activeAttachment.filename || 'adjunto'}"`);
   }, [loadedBytes, activeAttachment]);
 
+  const resolvedAttachmentMime = useMemo(
+    () => inferMimeType(activeAttachment?.filename, activeAttachment?.contentType),
+    [activeAttachment?.filename, activeAttachment?.contentType]
+  );
+
+  const isSafeRasterImageForTab = useMemo(() => (
+    previewKind === 'image'
+    && !/\.svg$/i.test(String(activeAttachment?.filename || ''))
+    && SAFE_TAB_RASTER_IMAGE_MIMES.has(resolvedAttachmentMime)
+  ), [previewKind, activeAttachment?.filename, resolvedAttachmentMime]);
+
   const handleOpenInNewTab = useCallback(() => {
     if (!loadedBytes || !activeAttachment) return;
     const safeTitle = escapeHtml(activeAttachment.filename || 'Vista previa');
 
-    if (previewKind === 'pdf' || (previewKind === 'image' && !/\.svg$/i.test(activeAttachment.filename || '')) || previewKind === 'text' || previewKind === 'json') {
+    if (previewKind === 'pdf' || isSafeRasterImageForTab || previewKind === 'text' || previewKind === 'json') {
       const targetMime = previewKind === 'json' || previewKind === 'text'
         ? 'text/plain;charset=utf-8'
-        : inferMimeType(activeAttachment.filename, activeAttachment.contentType);
+        : (previewKind === 'pdf' ? 'application/pdf' : resolvedAttachmentMime);
       const tabBlob = new Blob([loadedBytes], { type: targetMime });
       const tabUrl = URL.createObjectURL(tabBlob);
       window.open(tabUrl, '_blank', 'noopener,noreferrer');
@@ -288,7 +310,7 @@ const EmailAttachmentPreviewModal = ({
       } else {
         standaloneBody = legacyDocResult.html;
       }
-      const docHtmlPage = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${safeTitle}</title><style>body{background:#e2e8f0;margin:0;padding:24px;font-family:Calibri,Arial,sans-serif;color:#0f172a;}.page{max-width:860px;margin:0 auto;background:#fff;padding:36px 44px;border-radius:8px;box-shadow:0 4px 20px rgba(0,0,0,0.12);}table{border-collapse:collapse;width:100%;}img{max-width:100%;height:auto;}</style></head><body><div class="page">${standaloneBody}</div></body></html>`;
+      const docHtmlPage = `<!doctype html><html lang="es"><head><meta charset="utf-8">${PREVIEW_TAB_CSP_META}<title>${safeTitle}</title><style>body{background:#e2e8f0;margin:0;padding:24px;font-family:Calibri,Arial,sans-serif;color:#0f172a;}.page{max-width:860px;margin:0 auto;background:#fff;padding:36px 44px;border-radius:8px;box-shadow:0 4px 20px rgba(0,0,0,0.12);}table{border-collapse:collapse;width:100%;}img{max-width:100%;height:auto;}</style></head><body><div class="page">${standaloneBody}</div></body></html>`;
       const tabUrl = URL.createObjectURL(new Blob([docHtmlPage], { type: 'text/html;charset=utf-8' }));
       window.open(tabUrl, '_blank', 'noopener,noreferrer');
       setTimeout(() => URL.revokeObjectURL(tabUrl), 60000);
@@ -304,12 +326,12 @@ const EmailAttachmentPreviewModal = ({
             : `<td style="border:1px solid #cbd5e1;padding:5px 9px;">${escapeHtml(cell)}</td>`
         )).join('')}</tr>`
       )).join('');
-      const sheetPage = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>${safeTitle} — ${escapeHtml(sheet.name)}</title><style>body{font-family:Arial,sans-serif;margin:16px;color:#0f172a;}table{border-collapse:collapse;font-size:12.5px;}</style></head><body><h3 style="margin-top:0;">${safeTitle} (${escapeHtml(sheet.name)})</h3><table>${rowsHtml}</table></body></html>`;
+      const sheetPage = `<!doctype html><html lang="es"><head><meta charset="utf-8">${PREVIEW_TAB_CSP_META}<title>${safeTitle} — ${escapeHtml(sheet.name)}</title><style>body{font-family:Arial,sans-serif;margin:16px;color:#0f172a;}table{border-collapse:collapse;font-size:12.5px;}</style></head><body><h3 style="margin-top:0;">${safeTitle} (${escapeHtml(sheet.name)})</h3><table>${rowsHtml}</table></body></html>`;
       const tabUrl = URL.createObjectURL(new Blob([sheetPage], { type: 'text/html;charset=utf-8' }));
       window.open(tabUrl, '_blank', 'noopener,noreferrer');
       setTimeout(() => URL.revokeObjectURL(tabUrl), 60000);
     }
-  }, [loadedBytes, activeAttachment, previewKind, legacyDocResult, spreadsheetData, activeSheetIdx]);
+  }, [loadedBytes, activeAttachment, previewKind, isSafeRasterImageForTab, resolvedAttachmentMime, legacyDocResult, spreadsheetData, activeSheetIdx]);
 
   const activeSheet = spreadsheetData?.sheets?.[activeSheetIdx] || null;
   const filteredSheetRows = useMemo(() => {
@@ -326,7 +348,7 @@ const EmailAttachmentPreviewModal = ({
   const canOpenInTab = Boolean(
     loadedBytes && (
       previewKind === 'pdf' ||
-      (previewKind === 'image' && !/\.svg$/i.test(activeAttachment.filename || '')) ||
+      isSafeRasterImageForTab ||
       previewKind === 'docx' ||
       (previewKind === 'doc' && legacyDocResult?.mode === 'html') ||
       previewKind === 'spreadsheet' ||

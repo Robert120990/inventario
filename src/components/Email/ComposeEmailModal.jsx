@@ -1001,6 +1001,7 @@ const ComposeEmailModal = ({
           error: errMsg,
           userId: currentUser?.id,
           email: emailConfig?.email,
+          historyId: data.historyId || '',
           enabled: emailConfig?.preferences?.pushNotifyFailed !== false,
           playSound: emailConfig?.preferences?.pushSoundEnabled !== false
         });

@@ -84,6 +84,16 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
   });
   const [pushPermission, setPushPermission] = useState(() => getNotificationPermission());
 
+  useEffect(() => {
+    const syncPerm = () => setPushPermission(getNotificationPermission());
+    window.addEventListener('email:push-permission-changed', syncPerm);
+    window.addEventListener('focus', syncPerm);
+    return () => {
+      window.removeEventListener('email:push-permission-changed', syncPerm);
+      window.removeEventListener('focus', syncPerm);
+    };
+  }, []);
+
   // Plantillas por documento
   const [templates, setTemplates] = useState({});
   const [selectedDocKey, setSelectedDocKey] = useState('daily_cut');
