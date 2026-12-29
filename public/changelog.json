@@ -1,5 +1,41 @@
 [
   {
+    "id": "45d7e93",
+    "version": "v2.7.195",
+    "commit": "45d7e93",
+    "fullCommit": "45d7e93b4a92bb2e12cc882689cb4f632613911f",
+    "description": "Mejoras visuales y funcionales del gestor de correo inspiradas en Constructia",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-29",
+    "time": "09:05",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "feature",
+        "text": "Mejoras visuales y funcionales del gestor de correo inspiradas en Constructia"
+      }
+    ]
+  },
+  {
+    "id": "6ff9383",
+    "version": "v2.7.194",
+    "commit": "6ff9383",
+    "fullCommit": "6ff938308b12a4533b2a86d0db25b3a0cbd93743",
+    "description": "Bump version to v2.7.193",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-29",
+    "time": "08:55",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "improvement",
+        "text": "Bump version to v2.7.193"
+      }
+    ]
+  },
+  {
     "id": "1794bf7",
     "version": "v2.7.193",
     "commit": "1794bf7",
@@ -152,7 +188,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-12-24",
     "time": "13:09",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -170,7 +206,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-12-24",
     "time": "12:44",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -2664,42 +2700,6 @@
       {
         "type": "improvement",
         "text": "Mejora la búsqueda avanzada de productos"
-      }
-    ]
-  },
-  {
-    "id": "53fa3d0",
-    "version": "v2.7.45",
-    "commit": "53fa3d0",
-    "fullCommit": "53fa3d0975de4e1e5b8d5cab8fd77d1b504ef2fb",
-    "description": "Merge: reporte de corte de seguro",
-    "author": "Ing. Raúl Sosa",
-    "date": "2026-08-11",
-    "time": "22:12",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Merge: reporte de corte de seguro"
-      }
-    ]
-  },
-  {
-    "id": "6a7644f",
-    "version": "v2.7.44",
-    "commit": "6a7644f",
-    "fullCommit": "6a7644fb8acdd6bd3e50a9505096f869f54848e2",
-    "description": "Add insurance report menu item",
-    "author": "Ing. Raúl Sosa",
-    "date": "2026-08-11",
-    "time": "22:09",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Add insurance report menu item"
       }
     ]
   }
