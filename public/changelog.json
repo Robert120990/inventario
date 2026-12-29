@@ -1,5 +1,41 @@
 [
   {
+    "id": "077ab34",
+    "version": "v2.7.197",
+    "commit": "077ab34",
+    "fullCommit": "077ab3475d0a7a7cf1f3e101337345525d6be15e",
+    "description": "Mitigar errores, condiciones de carrera y casos extremos en gestor de correo",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-29",
+    "time": "09:13",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "fix",
+        "text": "Mitigar errores, condiciones de carrera y casos extremos en gestor de correo"
+      }
+    ]
+  },
+  {
+    "id": "765ee9e",
+    "version": "v2.7.196",
+    "commit": "765ee9e",
+    "fullCommit": "765ee9eae95e077ee72b606ababf0758ef87f341",
+    "description": "Bump version to v2.7.195",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-29",
+    "time": "09:05",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "improvement",
+        "text": "Bump version to v2.7.195"
+      }
+    ]
+  },
+  {
     "id": "45d7e93",
     "version": "v2.7.195",
     "commit": "45d7e93",
@@ -152,7 +188,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-12-24",
     "time": "13:29",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -170,7 +206,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-12-24",
     "time": "13:09",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -2664,42 +2700,6 @@
       {
         "type": "improvement",
         "text": "Mejora la búsqueda por palabras parciales"
-      }
-    ]
-  },
-  {
-    "id": "6f8d373",
-    "version": "v2.7.47",
-    "commit": "6f8d373",
-    "fullCommit": "6f8d373eadeea9ce213150bd4e2528422d913399",
-    "description": "Merge: búsqueda avanzada de productos",
-    "author": "Ing. Raúl Sosa",
-    "date": "2026-08-11",
-    "time": "22:22",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Merge: búsqueda avanzada de productos"
-      }
-    ]
-  },
-  {
-    "id": "820e204",
-    "version": "v2.7.46",
-    "commit": "820e204",
-    "fullCommit": "820e2043e2c14213aa5fa4f755a86cf1f8b29b9c",
-    "description": "Mejora la búsqueda avanzada de productos",
-    "author": "Ing. Raúl Sosa",
-    "date": "2026-08-11",
-    "time": "22:22",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Mejora la búsqueda avanzada de productos"
       }
     ]
   }
