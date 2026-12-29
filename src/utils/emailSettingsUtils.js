@@ -64,7 +64,27 @@ export const detectMailPreset = (imapHost, smtpHost) => {
   return found ? found.id : 'custom';
 };
 
-export const CONTACT_CATEGORIES = ['Cliente', 'Facturación', 'Seguros', 'Logística', 'Interno'];
+export const CONTACT_CATEGORIES = ['CMI', 'SIPE', 'Cliente', 'Facturación', 'Seguros', 'Logística', 'Interno', 'Proveedor'];
+
+export const PRIORITY_CONTACT_DOMAINS = ['somoscmi.com', 'sipesv.com'];
+
+export const isPriorityContactEmail = (email) => {
+  const clean = String(email || '').trim().toLowerCase();
+  const at = clean.lastIndexOf('@');
+  if (at <= 0) return false;
+  const domain = clean.slice(at + 1);
+  return PRIORITY_CONTACT_DOMAINS.some((d) => domain === d || domain.endsWith(`.${d}`));
+};
+
+export const sortContactsByPriority = (contacts = []) => {
+  if (!Array.isArray(contacts)) return [];
+  return [...contacts].sort((a, b) => {
+    const aPri = isPriorityContactEmail(a?.email) ? 1 : 0;
+    const bPri = isPriorityContactEmail(b?.email) ? 1 : 0;
+    if (bPri !== aPri) return bPri - aPri;
+    return 0;
+  });
+};
 
 export const DOCUMENT_TEMPLATE_DEFS = [
   {

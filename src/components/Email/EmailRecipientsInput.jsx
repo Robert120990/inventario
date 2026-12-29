@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { X, Plus, Users, Mail } from 'lucide-react';
 import { toast } from 'react-hot-toast';
-import { splitRecipientTokens, isValidClientEmail } from '../../utils/emailSettingsUtils';
+import { splitRecipientTokens, isValidClientEmail, sortContactsByPriority } from '../../utils/emailSettingsUtils';
 
 /**
  * Campo interactivo multi-destinatario con chips/etiquetas, pegado masivo desde Excel/Outlook
@@ -145,7 +145,7 @@ const EmailRecipientsInput = ({
   const availableContacts = useMemo(() => {
     const existingSet = new Set(recipients.map((r) => r.toLowerCase()));
     const q = draft.trim().toLowerCase();
-    return (Array.isArray(contacts) ? contacts : [])
+    const filtered = (Array.isArray(contacts) ? contacts : [])
       .filter((c) => c?.email && !existingSet.has(String(c.email).toLowerCase()))
       .filter((c) => {
         if (!q) return true;
@@ -154,8 +154,8 @@ const EmailRecipientsInput = ({
           String(c.email || '').toLowerCase().includes(q) ||
           String(c.category || '').toLowerCase().includes(q)
         );
-      })
-      .slice(0, 10);
+      });
+    return sortContactsByPriority(filtered).slice(0, 15);
   }, [contacts, recipients, draft]);
 
   const contactNameMap = useMemo(() => {

@@ -23,6 +23,12 @@ import {
     extractInlineDataImages,
     sanitizeOutgoingEmailHtml,
     normalizeEmailGlobalSettings,
+    isPriorityContactDomain,
+    shouldIgnoreHarvestedContact,
+    inferContactCategory,
+    formatFallbackContactName,
+    mergeHarvestedContacts,
+    syncContactsFromMailbox,
     MAX_ATTACHMENTS_COUNT,
     MAX_TOTAL_ATTACHMENTS_BYTES
 } from '../../server/services/emailService.js';
@@ -34,7 +40,8 @@ import {
     isOutgoingMailbox,
     formatEmailParty,
     formatMessageListSummary,
-    resolveReplyRecipients
+    resolveReplyRecipients,
+    sortContactsByPriority
 } from '../../src/utils/emailSettingsUtils.js';
 import {
     plainTextToHtml,
@@ -1510,5 +1517,119 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
             formatUploadedFilesEmailSubject([{ filename: 'Nota.pdf' }, { filename: 'Cuadro.xlsx' }]),
             'Envío de 2 archivos (PDF, Excel): Nota'
         );
+    });
+
+    it('Sincronización de contactos desde Enviados y Recibidos prioriza somoscmi.com y sipesv.com y filtra basura/typos', async () => {
+        assert.equal(isPriorityContactDomain('rafael.garcia@somoscmi.com'), true);
+        assert.equal(isPriorityContactDomain('almacenamiento@sipesv.com'), true);
+        assert.equal(isPriorityContactDomain('externo@gmail.com'), false);
+
+        assert.equal(shouldIgnoreHarvestedContact('noreply@empresa.com'), true);
+        assert.equal(shouldIgnoreHarvestedContact('1@somoscmi.com'), true);
+        assert.equal(shouldIgnoreHarvestedContact('rafael.garcia@somoscmi.cpm'), true);
+        assert.equal(shouldIgnoreHarvestedContact('almacenamiento@sipesv.com', 'almacenamiento@sipesv.com'), true);
+        assert.equal(shouldIgnoreHarvestedContact('rafael.garcia@somoscmi.com', 'almacenamiento@sipesv.com'), false);
+
+        assert.equal(inferContactCategory('rafael.garcia@somoscmi.com'), 'CMI');
+        assert.equal(inferContactCategory('almacenamiento@sipesv.com'), 'SIPE');
+        assert.equal(inferContactCategory('facturacion@sipesv.com'), 'Facturación');
+        assert.equal(formatFallbackContactName('ernesto.contreras@somoscmi.com'), 'Ernesto Contreras');
+
+        // Mock IMAP client con Enviados y Recibidos + typos/basura
+        const mockSentMessages = [
+            {
+                envelope: {
+                    from: [{ name: 'Cuarto Frio', address: 'almacenamiento@sipesv.com' }],
+                    to: [
+                        { name: 'Rafael Antonio Garcia', address: 'rafael.garcia@somoscmi.com' },
+                        { name: 'jaime.vasquez', address: 'heernandez@somoscmi.com' },
+                        { name: 'noreply', address: 'no-reply@automated.com' }
+                    ],
+                    cc: [
+                        { name: 'Raul Sosa SIPE', address: 'raul.sosa@sipesv.com' },
+                        { name: 'Cliente Externo', address: 'compras@externo.com' }
+                    ]
+                }
+            }
+        ];
+        const mockInboxMessages = [
+            {
+                envelope: {
+                    from: [{ name: 'Rafael Antonio Garcia', address: 'rafael.garcia@somoscmi.com' }],
+                    to: [{ name: 'Almacenamiento', address: 'almacenamiento@sipesv.com' }],
+                    cc: [{ name: 'Corina Sosah', address: 'corina.sosah@sipesv.com' }]
+                }
+            }
+        ];
+        class FakeImapSync {
+            async connect() {}
+            async logout() {}
+            async list() {
+                return [
+                    { path: 'INBOX', specialUse: '\\Inbox' },
+                    { path: 'INBOX.Sent', specialUse: '\\Sent' }
+                ];
+            }
+            async getMailboxLock(folder) {
+                this._folder = folder;
+                this.mailbox = { exists: folder === 'INBOX.Sent' ? mockSentMessages.length : mockInboxMessages.length };
+                return { release() {} };
+            }
+            async *fetch() {
+                const list = this._folder === 'INBOX.Sent' ? mockSentMessages : mockInboxMessages;
+                for (const m of list) yield m;
+            }
+        }
+
+        const scan = await syncContactsFromMailbox(
+            {
+                email: 'almacenamiento@sipesv.com',
+                decryptedPassword: 'secret',
+                imap_host: 'mail.example.com',
+                imap_port: 993
+            },
+            { sentLimit: 50, inboxLimit: 50, includePrioritySearch: false },
+            {
+                ImapFlow: FakeImapSync,
+                lookup: async () => [{ address: '93.184.216.34', family: 4 }]
+            }
+        );
+
+        const emails = scan.harvested.map((c) => c.email);
+        assert.ok(emails.includes('rafael.garcia@somoscmi.com'));
+        assert.ok(emails.includes('raul.sosa@sipesv.com'));
+        assert.ok(emails.includes('corina.sosah@sipesv.com'));
+        assert.ok(emails.includes('compras@externo.com'));
+        assert.ok(!emails.includes('almacenamiento@sipesv.com'));
+        assert.ok(!emails.includes('heernandez@somoscmi.com'));
+        assert.ok(!emails.includes('no-reply@automated.com'));
+
+        const merged = mergeHarvestedContacts(
+            [{ id: 'manual-1', name: 'Manual Cliente', email: 'manual@externo.com', category: 'Cliente' }],
+            scan.harvested,
+            { ownEmail: 'almacenamiento@sipesv.com' }
+        );
+        // Los primeros deben ser dominios prioritarios (somoscmi.com / sipesv.com)
+        assert.equal(isPriorityContactDomain(merged.contacts[0].email), true);
+        assert.ok(merged.contacts.some((c) => c.email === 'manual@externo.com'));
+
+        // Frontend priority sorting y ruta /email/contacts/sync registrada
+        const sortedFront = sortContactsByPriority([
+            { email: 'z@externo.com', name: 'Externo' },
+            { email: 'a@somoscmi.com', name: 'CMI' },
+            { email: 'b@sipesv.com', name: 'SIPE' }
+        ]);
+        assert.equal(sortedFront[0].email, 'a@somoscmi.com');
+        assert.equal(sortedFront[1].email, 'b@sipesv.com');
+        assert.equal(sortedFront[2].email, 'z@externo.com');
+
+        const syncRouteLayer = getRouteLayer('/email/contacts/sync', 'post');
+        assert.ok(syncRouteLayer);
+
+        const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+        const settingsPanelSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/EmailSettingsPanel.jsx'), 'utf8');
+        assert.match(settingsPanelSrc, /\/api\/email\/contacts\/sync/);
+        assert.match(settingsPanelSrc, /@somoscmi\.com/);
+        assert.match(settingsPanelSrc, /@sipesv\.com/);
     });
 });

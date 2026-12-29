@@ -80,9 +80,11 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
   // Contactos frecuentes
   const [contacts, setContacts] = useState([]);
   const [contactSearch, setContactSearch] = useState('');
+  const [contactDomainFilter, setContactDomainFilter] = useState('all'); // 'all' | 'somoscmi' | 'sipesv' | 'other'
+  const [syncingContacts, setSyncingContacts] = useState(false);
   const [newContactName, setNewContactName] = useState('');
   const [newContactEmail, setNewContactEmail] = useState('');
-  const [newContactCategory, setNewContactCategory] = useState('Cliente');
+  const [newContactCategory, setNewContactCategory] = useState('CMI');
 
   // Políticas globales (admin)
   const [globalSettings, setGlobalSettings] = useState({
@@ -466,15 +468,63 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
     toast.success('Contacto agregado. Recuerda pulsar "Guardar Configuración".');
   };
 
+  const handleSyncContactsFromMailbox = async () => {
+    setSyncingContacts(true);
+    try {
+      const res = await emailApiFetch(`${API_BASE_URL}/api/email/contacts/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ includePrioritySearch: true })
+      });
+      const data = await safeReadJson(res, 'Error al sincronizar contactos desde Enviados y Recibidos.');
+      if (!res.ok) {
+        toast.error(data.error || 'No se pudieron importar contactos del buzón.');
+        return;
+      }
+      if (Array.isArray(data.contacts)) {
+        setContacts(data.contacts);
+      }
+      const added = Number(data.stats?.addedCount || 0);
+      const pri = Number(data.stats?.priorityCount || 0);
+      const total = Number(data.stats?.totalCount || (data.contacts?.length || 0));
+      toast.success(`Contactos sincronizados: +${added} nuevos (${total} totales · ${pri} de somoscmi/sipesv).`);
+      onSaved?.();
+    } catch (err) {
+      toast.error(err?.message || 'Error de conexión al sincronizar contactos.');
+    } finally {
+      setSyncingContacts(false);
+    }
+  };
+
+  const contactDomainCounts = useMemo(() => {
+    let somoscmi = 0;
+    let sipesv = 0;
+    let other = 0;
+    for (const c of contacts) {
+      const lower = String(c?.email || '').toLowerCase();
+      if (lower.endsWith('@somoscmi.com') || lower.includes('.somoscmi.com')) somoscmi += 1;
+      else if (lower.endsWith('@sipesv.com') || lower.includes('.sipesv.com')) sipesv += 1;
+      else other += 1;
+    }
+    return { all: contacts.length, somoscmi, sipesv, other };
+  }, [contacts]);
+
   const filteredContacts = useMemo(() => {
     const q = contactSearch.trim().toLowerCase();
-    if (!q) return contacts;
-    return contacts.filter((c) => (
-      (c.name || '').toLowerCase().includes(q) ||
-      (c.email || '').toLowerCase().includes(q) ||
-      (c.category || '').toLowerCase().includes(q)
-    ));
-  }, [contacts, contactSearch]);
+    return contacts.filter((c) => {
+      const lowerEmail = String(c?.email || '').toLowerCase();
+      if (contactDomainFilter === 'somoscmi' && !(lowerEmail.endsWith('@somoscmi.com') || lowerEmail.includes('.somoscmi.com'))) return false;
+      if (contactDomainFilter === 'sipesv' && !(lowerEmail.endsWith('@sipesv.com') || lowerEmail.includes('.sipesv.com'))) return false;
+      if (contactDomainFilter === 'other' && (lowerEmail.endsWith('@somoscmi.com') || lowerEmail.includes('.somoscmi.com') || lowerEmail.endsWith('@sipesv.com') || lowerEmail.includes('.sipesv.com'))) return false;
+      if (!q) return true;
+      return (
+        (c.name || '').toLowerCase().includes(q) ||
+        lowerEmail.includes(q) ||
+        (c.category || '').toLowerCase().includes(q) ||
+        (c.notes || '').toLowerCase().includes(q)
+      );
+    });
+  }, [contacts, contactSearch, contactDomainFilter]);
 
   const tabs = [
     { id: 'account', label: 'Cuenta y Servidores', icon: Server },
@@ -1038,6 +1088,22 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
             {/* ===================================== TAB 4: CONTACTOS ===================================== */}
             {activeTab === 'contacts' && (
               <>
+                <div style={{ padding: '0.85rem', borderRadius: 'var(--radius)', border: '1px solid var(--color-border)', backgroundColor: 'var(--color-surface)', display: 'flex', flexWrap: 'wrap', gap: '0.6rem', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div style={{ fontSize: '0.78rem', color: 'var(--color-text-light)', flex: '1 1 220px', minWidth: 0 }}>
+                    Importa automáticamente contactos de <strong>Enviados y Recibidos</strong> priorizando los dominios <strong>@somoscmi.com</strong> y <strong>@sipesv.com</strong>.
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    disabled={syncingContacts || !hasPassword}
+                    onClick={handleSyncContactsFromMailbox}
+                    style={{ padding: '0.45rem 0.85rem', fontSize: '0.78rem', whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+                  >
+                    <RefreshCw size={14} className={syncingContacts ? 'spin' : ''} />
+                    {syncingContacts ? 'Sincronizando buzón...' : 'Importar de Enviados y Recibidos'}
+                  </button>
+                </div>
+
                 <div style={{ padding: '0.9rem', borderRadius: 'var(--radius)', border: '1px solid var(--color-border)', backgroundColor: 'var(--color-surface)', display: 'flex', flexWrap: 'wrap', gap: '0.6rem', alignItems: 'flex-end' }}>
                   <div className="form-group" style={{ marginBottom: 0, flex: '1 1 160px', minWidth: 0 }}>
                     <label className="form-label" style={{ fontSize: '0.75rem' }}>Nombre</label>
@@ -1058,12 +1124,31 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
                   </button>
                 </div>
 
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', alignItems: 'center' }}>
+                  {[
+                    { id: 'all', label: `Todos (${contactDomainCounts.all})` },
+                    { id: 'somoscmi', label: `@somoscmi.com (${contactDomainCounts.somoscmi})` },
+                    { id: 'sipesv', label: `@sipesv.com (${contactDomainCounts.sipesv})` },
+                    { id: 'other', label: `Otros (${contactDomainCounts.other})` }
+                  ].map((pill) => (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      className={`btn ${contactDomainFilter === pill.id ? 'btn-primary' : 'btn-outline'}`}
+                      onClick={() => setContactDomainFilter(pill.id)}
+                      style={{ padding: '0.25rem 0.65rem', fontSize: '0.74rem', minHeight: '28px' }}
+                    >
+                      {pill.label}
+                    </button>
+                  ))}
+                </div>
+
                 <div style={{ position: 'relative' }}>
                   <Search size={15} style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--color-text-muted)' }} />
                   <input
                     type="text"
                     className="form-input"
-                    placeholder="Buscar contacto por nombre, correo o categoría..."
+                    placeholder="Buscar contacto por nombre, correo, dominio o categoría..."
                     value={contactSearch}
                     onChange={(e) => setContactSearch(e.target.value)}
                     style={{ paddingLeft: '2.2rem', marginBottom: 0, fontSize: '0.83rem' }}
@@ -1075,7 +1160,7 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
                     No hay contactos registrados en esta vista.
                   </div>
                 ) : (
-                  <div className="table-container" style={{ maxHeight: '280px', overflowY: 'auto' }}>
+                  <div className="table-container" style={{ maxHeight: '360px', overflowY: 'auto' }}>
                     <table>
                       <thead>
                         <tr>

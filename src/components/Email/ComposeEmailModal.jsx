@@ -31,7 +31,8 @@ import {
   resolveInlineCidImages,
   loadEmailDraft,
   saveEmailDraft,
-  clearEmailDraft
+  clearEmailDraft,
+  sortContactsByPriority
 } from '../../utils/emailSettingsUtils';
 import {
   formatCutEmailSubject,
@@ -175,7 +176,7 @@ const ComposeEmailModal = ({
         });
       }
     }
-    return base;
+    return sortContactsByPriority(base);
   }, [rawContacts, users]);
 
   useEffect(() => {

@@ -952,6 +952,26 @@ export const registerEmailRoutes = (router) => {
                 // No fallar el envío ya confirmado si falla el log histórico
             }
 
+            // Captura automática de nuevos destinatarios enviados (To / CC) en la libreta de contactos del usuario
+            try {
+                const sentRecipients = [...(result.to || []), ...(result.cc || [])]
+                    .map((addr) => ({ email: addr, sentCount: 1, recvCount: 0, notes: 'Enviados' }));
+                if (sentRecipients.length > 0 && typeof svc.mergeHarvestedContacts === 'function') {
+                    const currentContacts = safeJsonParse(account.contacts_json, []) || [];
+                    const merged = svc.mergeHarvestedContacts(currentContacts, sentRecipients, {
+                        ownEmail: account.email
+                    });
+                    if (merged.addedCount > 0 || merged.updatedCount > 0) {
+                        await pool.query(
+                            'UPDATE user_email_accounts SET contacts_json = ? WHERE id = ? AND userId = ?',
+                            [JSON.stringify(merged.contacts), account.id, actorId]
+                        );
+                    }
+                }
+            } catch {
+                // No interrumpir el envío ya confirmado
+            }
+
             await logSystemEvent({
                 userId: actorId,
                 username: actor,
@@ -1029,6 +1049,70 @@ export const registerEmailRoutes = (router) => {
             res.json({ history });
         } catch (error) {
             sendApiError(res, error, 'Error al consultar historial de envíos');
+        }
+    });
+
+    // 12. Sincronizar contactos desde Enviados y Recibidos (priorizando dominios somoscmi.com y sipesv.com)
+    router.post('/email/contacts/sync', requireEmailOrExportAccess('manage'), async (req, res) => {
+        const actorId = req.user?.id;
+        const actor = req.user?.username || 'Sistema';
+        try {
+            const [account, globalSettings] = await Promise.all([
+                loadUserEmailAccount(actorId),
+                loadEmailGlobalSettings()
+            ]);
+            if (!account) {
+                return res.status(400).json({
+                    error: 'Primero debes configurar tu cuenta de correo IMAP/SMTP para importar contactos.',
+                    code: 'EMAIL_NOT_CONFIGURED'
+                });
+            }
+
+            const prefs = parseAccountPreferences(account, globalSettings);
+            const svc = await getEmailService();
+            const body = req.body || {};
+            const scanResult = await svc.syncContactsFromMailbox(
+                { ...account, sentFolder: prefs.sentFolder },
+                {
+                    sentFolder: prefs.sentFolder,
+                    sentLimit: Math.min(Math.max(Number(body.sentLimit) || 350, 50), 1000),
+                    inboxLimit: Math.min(Math.max(Number(body.inboxLimit) || 250, 50), 800),
+                    includePrioritySearch: body.includePrioritySearch !== false,
+                    maxPrioritySearchHits: 400
+                }
+            );
+
+            const currentContacts = safeJsonParse(account.contacts_json, []) || [];
+            const merged = svc.mergeHarvestedContacts(currentContacts, scanResult.harvested, {
+                ownEmail: account.email
+            });
+
+            await pool.query(
+                'UPDATE user_email_accounts SET contacts_json = ? WHERE id = ? AND userId = ?',
+                [JSON.stringify(merged.contacts), account.id, actorId]
+            );
+
+            await logSystemEvent({
+                userId: actorId,
+                username: actor,
+                action: 'SYNC_EMAIL_CONTACTS',
+                module: 'email',
+                details: `Sincronización de contactos para '${account.email}': +${merged.addedCount} nuevos, ${merged.totalCount} totales (${merged.priorityCount} de somoscmi/sipesv)`
+            });
+
+            res.json({
+                success: true,
+                contacts: merged.contacts,
+                stats: {
+                    ...scanResult.stats,
+                    addedCount: merged.addedCount,
+                    updatedCount: merged.updatedCount,
+                    totalCount: merged.totalCount,
+                    priorityCount: merged.priorityCount
+                }
+            });
+        } catch (error) {
+            sendApiError(res, error, 'Error al sincronizar contactos desde el buzón IMAP');
         }
     });
 };

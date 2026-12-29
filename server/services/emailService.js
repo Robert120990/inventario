@@ -172,12 +172,133 @@ export function normalizeUserEmailTemplates(raw = {}) {
     return result;
 }
 
+export const MAX_USER_EMAIL_CONTACTS = 300;
+export const PRIORITY_CONTACT_DOMAINS = ['somoscmi.com', 'sipesv.com'];
+
+export function isPriorityContactDomain(email, priorityDomains = PRIORITY_CONTACT_DOMAINS) {
+    const clean = String(email || '').trim().toLowerCase();
+    const at = clean.lastIndexOf('@');
+    if (at <= 0) return false;
+    const domain = clean.slice(at + 1);
+    return (Array.isArray(priorityDomains) ? priorityDomains : PRIORITY_CONTACT_DOMAINS).some((d) => {
+        const target = String(d || '').trim().toLowerCase();
+        return target && (domain === target || domain.endsWith(`.${target}`));
+    });
+}
+
+const IGNORED_CONTACT_TLDS = new Set(['cpm', 'con', 'cmo', 'erp', 'local', 'invalid', 'internal', 'localhost']);
+const IGNORED_CONTACT_LOCAL_RE = /^(no[-_.]?reply|donot[-_.]?reply|mailer[-_.]?daemon|postmaster|bounces?|unsubscribe|catchall|daemon|notifications?|newsletter|marketing|auto[-_.]?reply|cpanel|wfbatch|root|webmaster|hostmaster|abuse|feedback|alertas?[-_.]?auto)/i;
+const IGNORED_CONTACT_DOMAIN_RE = /(monday\.com|emsend\d*\.com|mktomail\.com|emailinboundprocessing\.com|freshdesk\.com|zendesk\.com|mailchimp\.com|sendgrid\.net|amazonses\.com|hubspot|onmicrosoft\.com|connectab2b\.com|b2bconnecta\.com|marketing-[a-z0-9-]+\.|unsubscribe-)/i;
+const GENERIC_DISPLAY_NAME_RE = /^(microsoft\s+outlook|cpanel|mailer|undisclosed|unknown|correo|mail|info|admin|soporte)$/i;
+
+export function shouldIgnoreHarvestedContact(rawEmail, ownEmail = '') {
+    const email = String(rawEmail || '').trim().toLowerCase();
+    if (!email || !isValidEmailAddress(email)) return true;
+    if (ownEmail && email === String(ownEmail).trim().toLowerCase()) return true;
+    if (/['"\s<>()[\]\\,;]/.test(email)) return true;
+    const at = email.lastIndexOf('@');
+    const local = email.slice(0, at);
+    const domain = email.slice(at + 1);
+    if (!local || !domain || !domain.includes('.')) return true;
+    const tld = domain.slice(domain.lastIndexOf('.') + 1);
+    if (IGNORED_CONTACT_TLDS.has(tld)) return true;
+    // Filtrar partes locales rotas o solo numéricas (ej. 1@somoscmi.com)
+    if (local.length < 3 || /^\d+$/.test(local)) return true;
+    if (IGNORED_CONTACT_LOCAL_RE.test(local)) return true;
+    if (IGNORED_CONTACT_DOMAIN_RE.test(domain)) return true;
+    // Filtrar tokens aleatorios largos o correos de respuesta de ticketing/tracking
+    if (local.length >= 28 && /[0-9a-f_-]{18,}/i.test(local)) return true;
+    if (local.includes('=') || /^pulse_|_pulse_|^\d+_/.test(local)) return true;
+    return false;
+}
+
+export function inferContactCategory(rawEmail) {
+    const email = String(rawEmail || '').trim().toLowerCase();
+    const at = email.lastIndexOf('@');
+    if (at <= 0) return 'Cliente';
+    const local = email.slice(0, at);
+    const domain = email.slice(at + 1);
+    if (domain === 'somoscmi.com' || domain.endsWith('.somoscmi.com')) return 'CMI';
+    if (domain === 'sipesv.com' || domain.endsWith('.sipesv.com')) {
+        if (/^(facturacion|contabilidad|cobros|pagos)/i.test(local)) return 'Facturación';
+        return 'SIPE';
+    }
+    if (domain === 'andelsa.com.sv') {
+        return /^(facturacion|contabilidad)/i.test(local) ? 'Facturación' : 'Interno';
+    }
+    if (/(mh\.gob\.sv|infile\.com|facturasdigital\.com|facturaelectronica\.uno)$/i.test(domain)) {
+        return 'Facturación';
+    }
+    if (/scyasoc\.com$/i.test(domain)) return 'Seguros';
+    return 'Cliente';
+}
+
+export function formatFallbackContactName(rawEmail) {
+    const email = String(rawEmail || '').trim().toLowerCase();
+    const at = email.indexOf('@');
+    if (at <= 0) return email;
+    const local = email.slice(0, at);
+    const domain = email.slice(at + 1);
+    const knownSipeLabels = {
+        almacenamiento: 'Cuarto Frío San Martín',
+        contabilidad: 'Contabilidad SIPE',
+        facturacion: 'Facturación SIPE',
+        oficinacentral: 'Oficina Central SIPE',
+        atencionalcliente: 'Atención al Cliente SIPE',
+        info: 'Info SIPE',
+        soporte: 'Soporte SIPE',
+        pumaeldesvio: 'Puma El Desvío',
+        pumasanmartin2: 'Puma San Martín 2',
+        pumachalchuapa: 'Puma Chalchuapa',
+        pumamiraflores: 'Puma Miraflores',
+        pumacostadelsol: 'Puma Costa del Sol',
+        shellchalchuapa: 'Shell Chalchuapa',
+        shellpoliedro: 'Shell Poliedro',
+        shell14avenida: 'Shell 14 Avenida',
+        shellzurita: 'Shell Zurita',
+        'tienda.sanmartin2': 'Tienda San Martín 2',
+        'tienda.miraflores': 'Tienda Miraflores',
+        'tienda.costadelsol': 'Tienda Costa del Sol',
+        emarketsm: 'Emarket San Martín'
+    };
+    if (domain === 'sipesv.com' && knownSipeLabels[local]) {
+        return knownSipeLabels[local];
+    }
+    const words = local
+        .replace(/[._-]+/g, ' ')
+        .replace(/(\D)(\d+)$/, '$1 $2')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((w) => w.charAt(0).toUpperCase() + w.slice(1));
+    return words.join(' ').slice(0, 120) || email;
+}
+
+const levenshteinDistance = (a, b) => {
+    const s = String(a || '');
+    const t = String(b || '');
+    if (s === t) return 0;
+    if (!s.length) return t.length;
+    if (!t.length) return s.length;
+    const prev = Array.from({ length: t.length + 1 }, (_, i) => i);
+    const curr = new Array(t.length + 1);
+    for (let i = 1; i <= s.length; i += 1) {
+        curr[0] = i;
+        for (let j = 1; j <= t.length; j += 1) {
+            const cost = s[i - 1] === t[j - 1] ? 0 : 1;
+            curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+        }
+        for (let j = 0; j <= t.length; j += 1) prev[j] = curr[j];
+    }
+    return prev[t.length];
+};
+
 export function normalizeUserEmailContacts(raw = []) {
     if (!Array.isArray(raw)) return [];
     const seen = new Set();
     const out = [];
     for (const item of raw) {
-        if (out.length >= 200) break;
+        if (out.length >= MAX_USER_EMAIL_CONTACTS) break;
         if (!item || typeof item !== 'object') continue;
         const email = sanitizeHeaderValue(item.email || '', 254).trim();
         if (!isValidEmailAddress(email)) continue;
@@ -193,6 +314,96 @@ export function normalizeUserEmailContacts(raw = []) {
         });
     }
     return out;
+}
+
+export function mergeHarvestedContacts(existingContacts = [], harvested = [], options = {}) {
+    const maxContacts = Math.min(MAX_USER_EMAIL_CONTACTS, Math.max(10, Number(options.maxContacts) || MAX_USER_EMAIL_CONTACTS));
+    const priorityDomains = Array.isArray(options.priorityDomains) && options.priorityDomains.length > 0
+        ? options.priorityDomains
+        : PRIORITY_CONTACT_DOMAINS;
+
+    const normalizedExisting = normalizeUserEmailContacts(existingContacts);
+    const byEmail = new Map();
+    const scoreMap = new Map();
+
+    normalizedExisting.forEach((c, idx) => {
+        const key = c.email.toLowerCase();
+        byEmail.set(key, { ...c });
+        scoreMap.set(key, {
+            isPriority: isPriorityContactDomain(key, priorityDomains) ? 1 : 0,
+            weight: 10000 - idx,
+            existing: true
+        });
+    });
+
+    let addedCount = 0;
+    let updatedCount = 0;
+
+    for (const item of (Array.isArray(harvested) ? harvested : [])) {
+        if (!item || !item.email) continue;
+        const cleanEmail = sanitizeHeaderValue(item.email, 254).trim().toLowerCase();
+        if (shouldIgnoreHarvestedContact(cleanEmail, options.ownEmail || '')) continue;
+
+        const cleanName = sanitizeHeaderValue(item.name || '', 120).trim();
+        const bestName = (cleanName && cleanName.toLowerCase() !== cleanEmail && !GENERIC_DISPLAY_NAME_RE.test(cleanName))
+            ? cleanName
+            : formatFallbackContactName(cleanEmail);
+        const category = sanitizeHeaderValue(item.category || inferContactCategory(cleanEmail), 40);
+        const notes = sanitizeHeaderValue(item.notes || '', 200);
+        const freqWeight = (Number(item.sentCount) || 0) * 3 + (Number(item.recvCount) || 0);
+
+        if (byEmail.has(cleanEmail)) {
+            const curr = byEmail.get(cleanEmail);
+            let changed = false;
+            if ((!curr.name || curr.name.toLowerCase() === cleanEmail) && bestName && bestName.toLowerCase() !== cleanEmail) {
+                curr.name = bestName;
+                changed = true;
+            }
+            if (!curr.notes && notes) {
+                curr.notes = notes;
+                changed = true;
+            }
+            if (changed) updatedCount += 1;
+            const prevScore = scoreMap.get(cleanEmail);
+            if (prevScore) {
+                prevScore.weight = Math.max(prevScore.weight, freqWeight);
+            }
+        } else {
+            byEmail.set(cleanEmail, {
+                id: crypto.randomUUID(),
+                name: bestName,
+                email: cleanEmail,
+                category,
+                notes
+            });
+            scoreMap.set(cleanEmail, {
+                isPriority: isPriorityContactDomain(cleanEmail, priorityDomains) ? 1 : 0,
+                weight: freqWeight,
+                existing: false
+            });
+            addedCount += 1;
+        }
+    }
+
+    const sorted = Array.from(byEmail.values()).sort((a, b) => {
+        const ka = a.email.toLowerCase();
+        const kb = b.email.toLowerCase();
+        const sa = scoreMap.get(ka) || { isPriority: 0, weight: 0 };
+        const sb = scoreMap.get(kb) || { isPriority: 0, weight: 0 };
+        if (sb.isPriority !== sa.isPriority) return sb.isPriority - sa.isPriority;
+        // Dentro de dominios prioritarios, ordenar por frecuencia y luego alfabéticamente
+        if (sb.weight !== sa.weight) return sb.weight - sa.weight;
+        return a.name.localeCompare(b.name, 'es');
+    });
+
+    const contacts = sorted.slice(0, maxContacts);
+    return {
+        contacts,
+        addedCount,
+        updatedCount,
+        totalCount: contacts.length,
+        priorityCount: contacts.filter((c) => isPriorityContactDomain(c.email, priorityDomains)).length
+    };
 }
 
 const BLOCKED_EXTENSIONS = new Set([
@@ -943,6 +1154,215 @@ export async function fetchFolderMessagesPage(config, folder = 'INBOX', options 
 export async function fetchFolderMessages(config, folder = 'INBOX', limit = 25, deps = {}) {
     const page = await fetchFolderMessagesPage(config, folder, { limit }, deps);
     return page.messages;
+}
+
+/**
+ * Escanea encabezados (envelopes) de las carpetas Enviados y Recibidos vía IMAP
+ * para extraer contactos reales (priorizando dominios corporativos somoscmi.com y sipesv.com)
+ * y descartar direcciones automatizadas o con errores de tipeo.
+ */
+export async function syncContactsFromMailbox(config, options = {}, deps = {}) {
+    const ownEmail = String(config.email || '').trim().toLowerCase();
+    const sentLimit = Math.min(Math.max(Number(options.sentLimit) || 400, 10), 2500);
+    const inboxLimit = Math.min(Math.max(Number(options.inboxLimit) || 300, 10), 2000);
+    const priorityDomains = Array.isArray(options.priorityDomains) && options.priorityDomains.length > 0
+        ? options.priorityDomains
+        : PRIORITY_CONTACT_DOMAINS;
+    const includePrioritySearch = options.includePrioritySearch !== false;
+    const maxPrioritySearchHits = Math.min(Math.max(Number(options.maxPrioritySearchHits) || 600, 50), 4000);
+
+    const client = await createSafeImapClient(config, deps);
+    await client.connect();
+
+    const stats = {
+        sentFolder: null,
+        inboxFolder: 'INBOX',
+        sentScanned: 0,
+        inboxScanned: 0
+    };
+    const contactsMap = new Map();
+
+    const pickCleanName = (rawName, email) => {
+        const cleaned = sanitizeHeaderValue(String(rawName || '').replace(/^["'\s]+|["'\s]+$/g, ''), 120).trim();
+        if (!cleaned) return '';
+        if (cleaned.toLowerCase() === email.toLowerCase()) return '';
+        if (cleaned.includes('@')) return '';
+        if (GENERIC_DISPLAY_NAME_RE.test(cleaned)) return '';
+        return cleaned;
+    };
+
+    const recordAddress = (addr, source, isFrom) => {
+        const email = String(addr?.address || '').trim().toLowerCase();
+        if (shouldIgnoreHarvestedContact(email, ownEmail)) return;
+        const entry = contactsMap.get(email) || {
+            email,
+            nameFreq: new Map(),
+            sentCount: 0,
+            recvCount: 0,
+            fromCount: 0
+        };
+        const candidateName = pickCleanName(addr?.name, email);
+        if (candidateName) {
+            // Peso mayor cuando el nombre proviene directamente del remitente (From)
+            const weight = isFrom ? 3 : 1;
+            entry.nameFreq.set(candidateName, (entry.nameFreq.get(candidateName) || 0) + weight);
+        }
+        if (source === 'sent') entry.sentCount += 1;
+        else entry.recvCount += 1;
+        if (isFrom && source === 'recv') entry.fromCount += 1;
+        contactsMap.set(email, entry);
+    };
+
+    try {
+        const mailboxes = await client.list();
+        const customSent = String(options.sentFolder || config.sentFolder || '').trim();
+        const sentBox = customSent
+            || mailboxes.find((b) => b.specialUse === '\\Sent')?.path
+            || mailboxes.find((b) => /^(inbox\.)?(sent|enviados|sent\s+items|sent\s+messages)$/i.test(String(b.path || '')))?.path
+            || null;
+        const inboxBox = mailboxes.find((b) => /^inbox$/i.test(String(b.path || '')))?.path || 'INBOX';
+        stats.sentFolder = sentBox;
+        stats.inboxFolder = inboxBox;
+
+        const scanFolder = async (folderPath, source, recentLimit) => {
+            if (!folderPath) return 0;
+            const lock = await client.getMailboxLock(folderPath, { readOnly: true });
+            try {
+                const total = Number(client.mailbox?.exists || 0);
+                if (total === 0) return 0;
+                const seqSet = new Set();
+                const startSeq = Math.max(1, total - recentLimit + 1);
+                for (let s = startSeq; s <= total; s += 1) seqSet.add(s);
+
+                if (includePrioritySearch && total > recentLimit) {
+                    const extraHits = [];
+                    for (const domain of priorityDomains) {
+                        for (const field of ['from', 'to', 'cc']) {
+                            try {
+                                const hits = await client.search({ [field]: domain });
+                                if (Array.isArray(hits)) {
+                                    for (const s of hits) {
+                                        if (!seqSet.has(s)) extraHits.push(s);
+                                    }
+                                }
+                            } catch {
+                                // Continuar si el servidor IMAP no soporta algún filtro SEARCH
+                            }
+                        }
+                    }
+                    // Tomar las coincidencias más recientes dentro del presupuesto de escaneo
+                    extraHits
+                        .sort((a, b) => b - a)
+                        .slice(0, maxPrioritySearchHits)
+                        .forEach((s) => seqSet.add(s));
+                }
+
+                const seqs = Array.from(seqSet).sort((a, b) => a - b);
+                let scanned = 0;
+                for (let i = 0; i < seqs.length; i += 400) {
+                    const chunk = seqs.slice(i, i + 400);
+                    for await (const msg of client.fetch(chunk, { envelope: true })) {
+                        scanned += 1;
+                        const env = msg.envelope || {};
+                        for (const a of (env.from || [])) recordAddress(a, source, true);
+                        for (const a of (env.replyTo || [])) recordAddress(a, source, true);
+                        for (const a of (env.to || [])) recordAddress(a, source, false);
+                        for (const a of (env.cc || [])) recordAddress(a, source, false);
+                        for (const a of (env.bcc || [])) recordAddress(a, source, false);
+                    }
+                }
+                return scanned;
+            } finally {
+                lock.release();
+            }
+        };
+
+        if (sentBox) {
+            stats.sentScanned = await scanFolder(sentBox, 'sent', sentLimit);
+        }
+        stats.inboxScanned = await scanFolder(inboxBox, 'recv', inboxLimit);
+    } finally {
+        try { await client.logout(); } catch { try { client.close?.(); } catch { /* noop */ } }
+    }
+
+    // Seleccionar el nombre más frecuente por correo y filtrar posibles typos dentro del mismo dominio
+    const rawList = Array.from(contactsMap.values()).map((entry) => {
+        let modalName = '';
+        let bestScore = -1;
+        for (const [candidate, freq] of entry.nameFreq.entries()) {
+            if (freq > bestScore || (freq === bestScore && candidate.length > modalName.length)) {
+                bestScore = freq;
+                modalName = candidate;
+            }
+        }
+        const total = entry.sentCount + entry.recvCount;
+        const at = entry.email.lastIndexOf('@');
+        return {
+            email: entry.email,
+            local: entry.email.slice(0, at),
+            domain: entry.email.slice(at + 1),
+            modalName,
+            sentCount: entry.sentCount,
+            recvCount: entry.recvCount,
+            fromCount: entry.fromCount,
+            total
+        };
+    });
+
+    const localSetByDomain = new Map();
+    for (const item of rawList) {
+        if (!localSetByDomain.has(item.domain)) localSetByDomain.set(item.domain, []);
+        localSetByDomain.get(item.domain).push(item);
+    }
+
+    const filtered = rawList.filter((item) => {
+        const siblings = localSetByDomain.get(item.domain) || [];
+        // Descartar encabezados rotos cuyo nombre visible sea un usuario con punto distinto al correo real (ej. "jaime.vasquez" <heernandez@somoscmi.com>)
+        if (item.fromCount === 0 && item.modalName && /^[a-z0-9_-]+\.[a-z0-9_-]+$/i.test(item.modalName)) {
+            const modalLower = item.modalName.toLowerCase();
+            if (modalLower !== item.local) {
+                return false;
+            }
+        }
+        // Descartar typos (distancia <= 2) sin correos recibidos desde esa dirección cuando existe gemelo canónico mucho más frecuente
+        if (item.fromCount === 0 && !item.modalName) {
+            const hasCanonicalTwin = siblings.some((other) => (
+                other.email !== item.email &&
+                other.total >= Math.max(item.total * 4, 15) &&
+                levenshteinDistance(item.local, other.local) <= 2
+            ));
+            if (hasCanonicalTwin) return false;
+        }
+        // Para dominios no prioritarios, exigir haber enviado al contacto o haberlo recibido >= 2 veces para evitar spam puntual
+        if (!isPriorityContactDomain(item.email, priorityDomains) && item.sentCount === 0 && item.recvCount < 2) {
+            return false;
+        }
+        return true;
+    });
+
+    const harvested = filtered.map((item) => {
+        const sources = [];
+        if (item.sentCount > 0) sources.push('Enviados');
+        if (item.recvCount > 0) sources.push('Recibidos');
+        const notes = `${sources.join(' / ')} · ${item.domain}`.slice(0, 200);
+        return {
+            email: item.email,
+            name: item.modalName || formatFallbackContactName(item.email),
+            category: inferContactCategory(item.email),
+            notes,
+            sentCount: item.sentCount,
+            recvCount: item.recvCount
+        };
+    });
+
+    return {
+        harvested,
+        stats: {
+            ...stats,
+            extractedCount: harvested.length,
+            priorityCount: harvested.filter((c) => isPriorityContactDomain(c.email, priorityDomains)).length
+        }
+    };
 }
 
 const ALLOWED_BULK_ACTIONS = new Set(['mark_read', 'mark_unread', 'flag', 'unflag', 'delete']);

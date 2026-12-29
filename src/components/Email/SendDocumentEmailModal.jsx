@@ -25,7 +25,8 @@ import {
   mergeRecipientEmail,
   splitRecipientTokens,
   emailApiFetch,
-  safeReadJson
+  safeReadJson,
+  sortContactsByPriority
 } from '../../utils/emailSettingsUtils';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
@@ -122,7 +123,7 @@ const SendDocumentEmailModal = ({
         });
       }
     }
-    return base;
+    return sortContactsByPriority(base);
   }, [rawContacts, users]);
 
   const fetchEmailConfig = useCallback(async () => {
