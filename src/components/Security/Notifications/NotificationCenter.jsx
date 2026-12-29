@@ -1,7 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { useInventory } from '../../../context/InventoryContext';
-import { Bell, CheckCheck, AlertTriangle, Info, CheckCircle2, AlertOctagon, Plus, X, Calendar } from 'lucide-react';
+import { Bell, BellRing, BellOff, CheckCheck, AlertTriangle, Info, CheckCircle2, AlertOctagon, Plus, X, Calendar } from 'lucide-react';
 import { toast } from 'react-hot-toast';
+import {
+  getNotificationPermission,
+  requestPushNotificationPermission,
+  showSystemPushNotification
+} from '../../../utils/emailPushNotifications';
 
 const NOTIF_ICONS = {
   info: <Info size={20} style={{ color: 'var(--color-primary)' }} />,
@@ -18,6 +23,7 @@ const NotificationCenter = () => {
   const [message, setMessage] = useState('');
   const [type, setType] = useState('info');
   const [saving, setSaving] = useState(false);
+  const [pushPerm, setPushPerm] = useState(() => getNotificationPermission());
 
   useEffect(() => {
     fetchNotifications();
@@ -82,6 +88,46 @@ const NotificationCenter = () => {
           </p>
         </div>
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+          {pushPerm !== 'unsupported' && (
+            <button
+              type="button"
+              className={`btn ${pushPerm === 'granted' ? 'btn-outline' : 'btn-primary'}`}
+              onClick={async () => {
+                if (pushPerm === 'denied') {
+                  toast.error('Notificaciones bloqueadas por el navegador. Habilítalas desde el icono de candado de la URL.');
+                  return;
+                }
+                if (pushPerm === 'granted') {
+                  const res = await showSystemPushNotification({
+                    title: 'Notificaciones Push activas',
+                    body: 'Recibirás alertas al llegar nuevos correos o cuando un correo no se pueda enviar.',
+                    tag: `inv-notif-test-${Date.now()}`,
+                    data: { view: 'email', tab: 'inbox' }
+                  });
+                  if (res.shown) toast.success('Notificación push de prueba enviada.');
+                  return;
+                }
+                const res = await requestPushNotificationPermission();
+                setPushPerm(res.permission);
+                if (res.permission === 'granted') {
+                  toast.success('Notificaciones Push activadas para correo recibido y correo no enviado.');
+                  showSystemPushNotification({
+                    title: 'Notificaciones Push activadas',
+                    body: 'Ahora recibirás alertas de correo recibido y correos no enviados.',
+                    tag: 'inv-notif-welcome',
+                    data: { view: 'email', tab: 'inbox' }
+                  });
+                } else if (res.permission === 'denied') {
+                  toast.error('Permiso denegado por el navegador.');
+                }
+              }}
+              style={pushPerm === 'granted' ? { color: 'var(--color-success)', borderColor: 'var(--color-success)' } : undefined}
+              title={pushPerm === 'granted' ? 'Clic para enviar una notificación push de prueba' : 'Activar notificaciones push del navegador'}
+            >
+              {pushPerm === 'granted' ? <BellRing size={16} /> : (pushPerm === 'denied' ? <BellOff size={16} /> : <Bell size={16} />)}
+              {pushPerm === 'granted' ? 'Push Activo' : (pushPerm === 'denied' ? 'Push Bloqueado' : 'Activar Push')}
+            </button>
+          )}
           <button type="button" className="btn btn-outline" onClick={handleMarkAll}>
             <CheckCheck size={16} /> Marcar Todas Leídas
           </button>

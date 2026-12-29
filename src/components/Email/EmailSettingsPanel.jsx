@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Server, Key, Save, CheckCircle2, AlertCircle, RefreshCw,
   Eye, EyeOff, Trash2, ShieldCheck, Send, FileText, Users, Sliders,
-  Plus, Search, RotateCcw, Globe
+  Plus, Search, RotateCcw, Globe, Bell, BellRing, BellOff
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { useInventory } from '../../context/InventoryContext';
@@ -17,6 +17,12 @@ import {
   emailApiFetch,
   safeReadJson
 } from '../../utils/emailSettingsUtils';
+import {
+  getNotificationPermission,
+  requestPushNotificationPermission,
+  showSystemPushNotification,
+  notifyEmailConfigUpdated
+} from '../../utils/emailPushNotifications';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
@@ -70,8 +76,12 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
     trashFolder: '',
     inboxLimit: 30,
     autoRefreshMinutes: 0,
-    autoIncludeTable: false
+    autoIncludeTable: false,
+    pushNotifyIncoming: true,
+    pushNotifyFailed: true,
+    pushCheckIntervalMinutes: 2
   });
+  const [pushPermission, setPushPermission] = useState(() => getNotificationPermission());
 
   // Plantillas por documento
   const [templates, setTemplates] = useState({});
@@ -142,13 +152,19 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
       setSigResetKey((k) => k + 1);
 
       if (data.preferences && typeof data.preferences === 'object') {
+        const pushInt = data.preferences.pushCheckIntervalMinutes === undefined || data.preferences.pushCheckIntervalMinutes === null
+          ? 2
+          : Number(data.preferences.pushCheckIntervalMinutes);
         setPreferences({
           saveToSent: data.preferences.saveToSent !== false,
           sentFolder: data.preferences.sentFolder || '',
           trashFolder: data.preferences.trashFolder || '',
           inboxLimit: Number(data.preferences.inboxLimit || 30),
           autoRefreshMinutes: Number(data.preferences.autoRefreshMinutes || 0),
-          autoIncludeTable: Boolean(data.preferences.autoIncludeTable)
+          autoIncludeTable: Boolean(data.preferences.autoIncludeTable),
+          pushNotifyIncoming: data.preferences.pushNotifyIncoming !== false,
+          pushNotifyFailed: data.preferences.pushNotifyFailed !== false,
+          pushCheckIntervalMinutes: [0, 1, 2, 5, 10].includes(pushInt) ? pushInt : 2
         });
       }
 
@@ -331,6 +347,7 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
       syncCurrentUserEmail?.(nextAssigned);
       setHasPassword(true);
       setPassword('');
+      notifyEmailConfigUpdated();
       onSaved?.(data.config);
       if (!embedded) onClose?.();
     } catch {
@@ -960,6 +977,110 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
                       <input type="checkbox" checked={preferences.autoIncludeTable} onChange={(e) => setPreferences((p) => ({ ...p, autoIncludeTable: e.target.checked }))} />
                       Insertar tabla resumen del documento automáticamente al enviar
                     </label>
+                  </div>
+                </div>
+
+                <div style={{ padding: '0.9rem', borderRadius: 'var(--radius)', border: '1px solid var(--color-border)', backgroundColor: 'var(--color-surface)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.65rem' }}>
+                    <div style={{ fontWeight: 700, fontSize: '0.85rem', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                      {pushPermission === 'granted'
+                        ? <BellRing size={15} style={{ color: 'var(--color-success)' }} />
+                        : (pushPermission === 'denied'
+                          ? <BellOff size={15} style={{ color: 'var(--color-danger)' }} />
+                          : <Bell size={15} style={{ color: 'var(--color-primary)' }} />)}
+                      Notificaciones Push (Correo Recibido y Correo No Enviado)
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                      <span className={`badge ${pushPermission === 'granted' ? 'badge-success' : (pushPermission === 'denied' ? 'badge-danger' : 'badge-gray')}`} style={{ fontSize: '0.71rem' }}>
+                        {pushPermission === 'granted'
+                          ? 'Permitidas'
+                          : (pushPermission === 'denied'
+                            ? 'Bloqueadas en navegador'
+                            : (pushPermission === 'unsupported' ? 'No soportado' : 'Pendiente de permiso'))}
+                      </span>
+                      {pushPermission === 'default' && (
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={async () => {
+                            const res = await requestPushNotificationPermission();
+                            setPushPermission(res.permission);
+                            if (res.permission === 'granted') {
+                              toast.success('Notificaciones push activadas.');
+                              showSystemPushNotification({
+                                title: 'Notificaciones Push activadas',
+                                body: 'Recibirás avisos al llegar nuevos correos o si un envío falla.',
+                                tag: 'inv-email-push-welcome',
+                                data: { view: 'email', tab: 'inbox' }
+                              });
+                            } else if (res.permission === 'denied') {
+                              toast.error('Permiso bloqueado. Habilita notificaciones en el candado de la barra de direcciones.');
+                            }
+                          }}
+                          style={{ fontSize: '0.74rem', padding: '0.26rem 0.62rem', minHeight: '28px' }}
+                        >
+                          <BellRing size={13} /> Activar Push
+                        </button>
+                      )}
+                      {pushPermission === 'granted' && (
+                        <button
+                          type="button"
+                          className="btn btn-outline"
+                          onClick={async () => {
+                            const shown = await showSystemPushNotification({
+                              title: 'Prueba de notificación push — Correo',
+                              body: 'Las alertas de correo recibido y correo no enviado están funcionando correctamente.',
+                              tag: `inv-email-push-test-${Date.now()}`,
+                              data: { view: 'email', tab: 'inbox' }
+                            });
+                            if (shown.shown) toast.success('Notificación de prueba enviada.');
+                            else toast.error('No se pudo mostrar la notificación en este navegador.');
+                          }}
+                          style={{ fontSize: '0.74rem', padding: '0.26rem 0.62rem', minHeight: '28px' }}
+                        >
+                          Probar aviso
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div style={gridTwoCols}>
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label className="form-label" htmlFor="pref-push-interval" style={{ fontSize: '0.75rem' }}>
+                        Verificación de correos nuevos en segundo plano
+                      </label>
+                      <select
+                        id="pref-push-interval"
+                        className="form-select"
+                        value={preferences.pushCheckIntervalMinutes}
+                        onChange={(e) => setPreferences((p) => ({ ...p, pushCheckIntervalMinutes: Number(e.target.value) }))}
+                        style={{ marginBottom: 0, fontSize: '0.83rem' }}
+                      >
+                        <option value={1}>Cada 1 minuto</option>
+                        <option value={2}>Cada 2 minutos (recomendado)</option>
+                        <option value={5}>Cada 5 minutos</option>
+                        <option value={10}>Cada 10 minutos</option>
+                        <option value={0}>Desactivado</option>
+                      </select>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: '0.45rem' }}>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={preferences.pushNotifyIncoming}
+                          onChange={(e) => setPreferences((p) => ({ ...p, pushNotifyIncoming: e.target.checked }))}
+                        />
+                        Notificar al recibir nuevos correos en INBOX
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={preferences.pushNotifyFailed}
+                          onChange={(e) => setPreferences((p) => ({ ...p, pushNotifyFailed: e.target.checked }))}
+                        />
+                        Notificar inmediatamente cuando un correo no se pueda enviar
+                      </label>
+                    </div>
                   </div>
                 </div>
 

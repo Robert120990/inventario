@@ -53,6 +53,7 @@ import {
   generateMovementsListAttachmentFile
 } from '../../utils/emailSystemDataBuilders';
 import { formatDate, formatCurrency } from '../../utils/formatUtils';
+import { notifyEmailSendFailed } from '../../utils/emailPushNotifications';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 const EMPTY_ATTACHMENTS = [];
@@ -99,6 +100,7 @@ const ComposeEmailModal = ({
     fetchDailyCutById,
     fetchInsuranceCuts,
     fetchInsuranceCutById,
+    fetchNotifications,
     canView
   } = useInventory();
 
@@ -920,7 +922,16 @@ const ComposeEmailModal = ({
       return;
     }
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      toast.error('Sin conexión a internet. El envío de correos SMTP requiere conexión activa.');
+      const offlineMsg = 'Sin conexión a internet. El envío de correos SMTP requiere conexión activa.';
+      toast.error(offlineMsg);
+      notifyEmailSendFailed({
+        to: mergeRecipientEmail(to, pendingTo) || to,
+        subject: subject.trim(),
+        error: offlineMsg,
+        userId: currentUser?.id,
+        email: emailConfig?.email,
+        enabled: emailConfig?.preferences?.pushNotifyFailed !== false
+      });
       return;
     }
 
@@ -981,7 +992,17 @@ const ComposeEmailModal = ({
       });
       const data = await safeReadJson(res, 'No se pudo enviar el correo.');
       if (!res.ok || !data.success) {
-        toast.error(data.error || 'No se pudo enviar el correo.');
+        const errMsg = data.error || 'No se pudo enviar el correo.';
+        toast.error(errMsg);
+        notifyEmailSendFailed({
+          to: finalTo,
+          subject: subject.trim(),
+          error: errMsg,
+          userId: currentUser?.id,
+          email: emailConfig?.email,
+          enabled: emailConfig?.preferences?.pushNotifyFailed !== false
+        });
+        fetchNotifications?.();
         return;
       }
       if (!replyTo && !forwardFrom) {
@@ -992,7 +1013,16 @@ const ComposeEmailModal = ({
       onSent?.();
       onClose?.();
     } catch {
-      toast.error('Error de conexión al enviar correo.');
+      const netErr = 'Error de conexión al enviar correo.';
+      toast.error(netErr);
+      notifyEmailSendFailed({
+        to: finalTo,
+        subject: subject.trim(),
+        error: netErr,
+        userId: currentUser?.id,
+        email: emailConfig?.email,
+        enabled: emailConfig?.preferences?.pushNotifyFailed !== false
+      });
     } finally {
       setSending(false);
     }

@@ -5,7 +5,8 @@ import {
   Star, Trash2, Paperclip, Download, Reply, ReplyAll, Forward, MailOpen, History,
   ArrowLeft, CheckCircle2, AlertCircle, Plus, UserCheck, Eye,
   Maximize2, Minimize2, ChevronLeft, ChevronRight, ChevronDown, ChevronUp,
-  ArrowRightLeft, CheckSquare, Square, Filter, Pencil, FileText, ArrowUpDown, Check
+  ArrowRightLeft, CheckSquare, Square, Filter, Pencil, FileText, ArrowUpDown, Check,
+  Bell, BellRing, BellOff
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { useInventory } from '../../context/InventoryContext';
@@ -26,6 +27,12 @@ import {
   EMAIL_SORT_OPTIONS,
   getQuickMailboxTabs
 } from '../../utils/emailSettingsUtils';
+import {
+  getNotificationPermission,
+  requestPushNotificationPermission,
+  showSystemPushNotification,
+  notifyEmailConfigUpdated
+} from '../../utils/emailPushNotifications';
 import {
   fetchEmailAttachmentBytes,
   triggerBrowserDownload
@@ -80,7 +87,7 @@ const escapeHtmlText = (s) => String(s ?? '')
   .replace(/</g, '&lt;')
   .replace(/>/g, '&gt;');
 
-const EmailClient = ({ onPrefillMovement = null }) => {
+const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentConsumed = null }) => {
   const { currentUser, isAdmin, products = [], documentTypes = [], refreshModule, canCreate, canEdit, canDelete } = useInventory();
   const allowCompose = canCreate('email');
   const allowFlags = canEdit('email');
@@ -88,6 +95,7 @@ const EmailClient = ({ onPrefillMovement = null }) => {
   const allowCreateMovement = canCreate('movements') && typeof onPrefillMovement === 'function';
 
   const [activeTab, setActiveTab] = useState('inbox'); // 'inbox' | 'history' | 'settings'
+  const [pushPerm, setPushPerm] = useState(() => getNotificationPermission());
   const [config, setConfig] = useState(null);
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [showConfigModal, setShowConfigModal] = useState(false);
@@ -331,6 +339,64 @@ const EmailClient = ({ onPrefillMovement = null }) => {
     }
   }, [activeTab, historyScope, loadHistory]);
 
+  // Refrescar bandeja automáticamente cuando el monitor push detecta correos nuevos
+  useEffect(() => {
+    const handleNewMailEvent = () => {
+      if (activeTab === 'inbox' && config?.isConfigured && !serverSearchRef.current) {
+        loadMailboxes();
+        if (String(selectedFolder || '').toUpperCase() === 'INBOX') {
+          loadMessagesRef.current?.('INBOX', undefined, {
+            offset: 0,
+            append: false,
+            search: '',
+            filter: quickFilterRef.current
+          });
+        }
+      }
+    };
+    window.addEventListener('email:new-messages', handleNewMailEvent);
+    return () => window.removeEventListener('email:new-messages', handleNewMailEvent);
+  }, [activeTab, config?.isConfigured, selectedFolder, loadMailboxes]);
+
+  const handleTogglePushButton = async () => {
+    const current = getNotificationPermission();
+    setPushPerm(current);
+    if (current === 'unsupported') {
+      toast.error('Este navegador no soporta notificaciones push nativas.');
+      return;
+    }
+    if (current === 'denied') {
+      toast.error('Notificaciones bloqueadas por el navegador. Habilítalas desde el candado de la barra de direcciones.');
+      return;
+    }
+    if (current === 'granted') {
+      const shown = await showSystemPushNotification({
+        title: 'Notificaciones Push activas',
+        body: 'Recibirás alertas al llegar nuevos correos o cuando un correo no se pueda enviar.',
+        tag: `inv-email-push-check-${Date.now()}`,
+        data: { view: 'email', tab: 'inbox' }
+      });
+      if (shown.shown) {
+        toast.success('Notificaciones Push activas (aviso de prueba enviado).');
+      }
+      return;
+    }
+    const res = await requestPushNotificationPermission();
+    setPushPerm(res.permission);
+    if (res.permission === 'granted') {
+      toast.success('Notificaciones Push activadas para correo recibido y correo no enviado.');
+      notifyEmailConfigUpdated();
+      showSystemPushNotification({
+        title: 'Notificaciones Push activadas',
+        body: 'Te avisaremos al recibir correos nuevos o si un envío falla.',
+        tag: 'inv-email-push-enabled',
+        data: { view: 'email', tab: 'inbox' }
+      });
+    } else if (res.permission === 'denied') {
+      toast.error('Permiso denegado. Puedes cambiarlo desde la configuración del navegador.');
+    }
+  };
+
   const closeSelectedMessage = useCallback(() => {
     detailReqSeqRef.current += 1;
     setSelectedUid(null);
@@ -342,14 +408,14 @@ const EmailClient = ({ onPrefillMovement = null }) => {
     setShowAllRecipients(false);
   }, []);
 
-  const handleOpenMessage = useCallback(async (msg) => {
+  const handleOpenMessage = useCallback(async (msg, folderOverride = null) => {
     if (!msg) return;
     if (kbdNavTimerRef.current) {
       clearTimeout(kbdNavTimerRef.current);
       kbdNavTimerRef.current = null;
     }
     const reqId = ++detailReqSeqRef.current;
-    const folderAtClick = selectedFolder;
+    const folderAtClick = folderOverride || selectedFolder;
     setSelectedUid(msg.uid);
     setSelectedDetailFolder(folderAtClick);
     setSelectedDetail(null);
@@ -394,6 +460,28 @@ const EmailClient = ({ onPrefillMovement = null }) => {
       }
     }
   }, [selectedFolder, adjustMailboxUnseen]);
+
+  // Responder a clics sobre notificaciones push (abrir Bandeja IMAP, mensaje específico o Historial de Envíos)
+  useEffect(() => {
+    if (!initialIntent) return;
+    if (initialIntent.tab === 'history') {
+      setActiveTab('history');
+      loadHistory(historyScope);
+      onIntentConsumed?.();
+      return;
+    }
+    if (loadingConfig) return;
+    setActiveTab('inbox');
+    if (config?.isConfigured) {
+      setSelectedFolder('INBOX');
+      loadMailboxes();
+      loadMessagesRef.current?.('INBOX', undefined, { offset: 0, append: false, search: '', filter: 'all' });
+      if (initialIntent.uid) {
+        handleOpenMessage({ uid: Number(initialIntent.uid), isSeen: false }, 'INBOX');
+      }
+    }
+    onIntentConsumed?.();
+  }, [initialIntent, loadingConfig, historyScope, config?.isConfigured, loadHistory, loadMailboxes, handleOpenMessage, onIntentConsumed]);
 
   const handleToggleFlag = async (msg, flag) => {
     if (!allowFlags || !msg) return;
@@ -887,6 +975,28 @@ const EmailClient = ({ onPrefillMovement = null }) => {
         </div>
 
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+          {pushPerm !== 'unsupported' && (
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={handleTogglePushButton}
+              title={
+                pushPerm === 'granted'
+                  ? 'Notificaciones Push activas (clic para probar aviso)'
+                  : (pushPerm === 'denied'
+                    ? 'Notificaciones bloqueadas en el navegador'
+                    : 'Activar notificaciones push al recibir correos o si falla un envío')
+              }
+              style={
+                pushPerm === 'granted'
+                  ? { color: 'var(--color-success)', borderColor: 'var(--color-success)' }
+                  : (pushPerm === 'denied' ? { color: 'var(--color-danger)', borderColor: 'var(--color-danger)' } : undefined)
+              }
+            >
+              {pushPerm === 'granted' ? <BellRing size={16} /> : (pushPerm === 'denied' ? <BellOff size={16} /> : <Bell size={16} />)}
+              <span>{pushPerm === 'granted' ? 'Push Activo' : (pushPerm === 'denied' ? 'Push Bloqueado' : 'Activar Push')}</span>
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-outline"

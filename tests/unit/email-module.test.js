@@ -29,9 +29,19 @@ import {
     formatFallbackContactName,
     mergeHarvestedContacts,
     syncContactsFromMailbox,
+    normalizeUserEmailPreferences,
+    checkNewInboxMessages,
     MAX_ATTACHMENTS_COUNT,
     MAX_TOTAL_ATTACHMENTS_BYTES
 } from '../../server/services/emailService.js';
+import {
+    buildIncomingEmailNotificationPayload,
+    buildFailedEmailNotificationPayload,
+    loadEmailPushState,
+    saveEmailPushState,
+    showSystemPushNotification,
+    notifyEmailSendFailed
+} from '../../src/utils/emailPushNotifications.js';
 import {
     renderEmailTemplate,
     resolveDocumentEmailDefaults,
@@ -1792,5 +1802,240 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
         assert.match(clientSrc, /kbdNavTimerRef/);
         assert.match(clientSrc, /visibleSelectedUids/);
         assert.match(clientSrc, /document\.querySelector\('\.modal-overlay'\)/);
+    });
+
+    it('Notificaciones Push de Correo: detección IMAP ligera (checkNewInboxMessages), alertas de correo no enviado, SW y payloads', async () => {
+        // 1. Preferencias de push normalizadas con validación estricta de intervalos
+        const prefsDefault = normalizeUserEmailPreferences({});
+        assert.equal(prefsDefault.pushNotifyIncoming, true);
+        assert.equal(prefsDefault.pushNotifyFailed, true);
+        assert.equal(prefsDefault.pushCheckIntervalMinutes, 2);
+
+        const prefsInvalid = normalizeUserEmailPreferences({
+            pushNotifyIncoming: false,
+            pushNotifyFailed: true,
+            pushCheckIntervalMinutes: 999
+        });
+        assert.equal(prefsInvalid.pushNotifyIncoming, false);
+        assert.equal(prefsInvalid.pushNotifyFailed, true);
+        assert.equal(prefsInvalid.pushCheckIntervalMinutes, 2);
+
+        // 2. checkNewInboxMessages: línea base inicial no dispara alertas viejas, fast-path sin FETCH y filtro estricto uid > sinceUid
+        const baseCfg = {
+            email: 'ops@sipesv.com',
+            plainPassword: 'secret',
+            imap_host: 'box5644.bluehost.com',
+            imap_port: 993,
+            imap_secure: true
+        };
+        let fetchCalls = 0;
+        class FakePushImap {
+            constructor() {
+                this.mailbox = { exists: 5, uidNext: 105 };
+            }
+            async connect() {}
+            async status() { return { unseen: 2 }; }
+            async getMailboxLock() { return { release() {} }; }
+            async *fetch() {
+                fetchCalls += 1;
+                // Simular RFC 3501 devolviendo el último antiguo (102) + uno leído (103) + uno nuevo no leído (104)
+                yield {
+                    uid: 102,
+                    envelope: { subject: 'Antiguo ya visto', from: [{ name: 'Viejo', address: 'v@x.com' }], date: '2026-12-28T10:00:00Z' },
+                    flags: new Set()
+                };
+                yield {
+                    uid: 103,
+                    envelope: { subject: 'Leído en otro equipo', from: [{ name: 'Otro', address: 'o@x.com' }], date: '2026-12-29T09:00:00Z' },
+                    flags: new Set(['\\Seen'])
+                };
+                yield {
+                    uid: 104,
+                    envelope: { subject: 'Nuevo Contenedor 9001', from: [{ name: 'Cliente CMI', address: 'cmi@somoscmi.com' }], date: '2026-12-29T10:00:00Z' },
+                    flags: new Set(),
+                    bodyStructure: { disposition: 'attachment' }
+                };
+            }
+            async logout() {}
+        }
+
+        const deps = {
+            ImapFlow: FakePushImap,
+            lookup: async () => [{ address: '93.184.216.34', family: 4 }]
+        };
+
+        // 2a. Línea base (sinceUid: 0) -> no dispara alertas ni hace fetch porque uidNext = 105
+        const initRes = await checkNewInboxMessages(baseCfg, { sinceUid: 0 }, deps);
+        assert.equal(initRes.initialized, true);
+        assert.equal(initRes.latestUid, 104);
+        assert.equal(initRes.newMessages.length, 0);
+        assert.equal(fetchCalls, 0);
+
+        // 2b. Fast-path cuando uidNext <= sinceUid + 1 -> 0 llamadas a fetch
+        const fastRes = await checkNewInboxMessages(baseCfg, { sinceUid: 104 }, deps);
+        assert.equal(fastRes.newMessages.length, 0);
+        assert.equal(fetchCalls, 0);
+
+        // 2c. Con sinceUid: 102 -> solo devuelve UID 104 (nuevo y no leído)
+        const newRes = await checkNewInboxMessages(baseCfg, { sinceUid: 102 }, deps);
+        assert.equal(fetchCalls, 1);
+        assert.equal(newRes.latestUid, 104);
+        assert.equal(newRes.newMessages.length, 1);
+        assert.equal(newRes.newMessages[0].uid, 104);
+        assert.equal(newRes.newMessages[0].subject, 'Nuevo Contenedor 9001');
+        assert.equal(newRes.newMessages[0].hasAttachments, true);
+
+        // 3. Ruta GET /email/notifications/check y notificación persistente en tabla notifications ante error SMTP
+        const checkLayer = getRouteLayer('/email/notifications/check', 'get');
+        const checkHandler = checkLayer.route.stack.at(-1).handle;
+        const originalQuery = pool.query;
+        try {
+            pool.query = async (sql) => {
+                if (sql.includes('FROM user_email_accounts')) return [[]];
+                return [[]];
+            };
+            const resUnconf = createMockRes();
+            await checkHandler({ user: { id: 7, role: 'admin' }, query: {} }, resUnconf);
+            assert.equal(resUnconf.state.status, 200);
+            assert.equal(resUnconf.state.body.configured, false);
+
+            // Verificar que fallo SMTP en POST /email/send inserta en email_send_history y en notifications (danger)
+            const sendHandler = getRouteLayer('/email/send', 'post').route.stack.at(-1).handle;
+            const insertedNotifs = [];
+            const insertedFails = [];
+            pool.query = async (sql, params) => {
+                if (sql.includes('FROM user_email_accounts')) {
+                    return [[{
+                        id: 'acc-7',
+                        userId: 7,
+                        email: 'ops@sipesv.com',
+                        password: encryptPassword('secret'),
+                        imap_host: 'box5644.bluehost.com',
+                        smtp_host: 'nonexistent-invalid-host-for-test.invalid',
+                        smtp_port: 465,
+                        smtp_secure: 1
+                    }]];
+                }
+                if (sql.includes('INSERT INTO email_send_history')) {
+                    insertedFails.push(params);
+                    return [{ affectedRows: 1 }];
+                }
+                if (sql.includes('INSERT INTO notifications')) {
+                    insertedNotifs.push(params);
+                    return [{ affectedRows: 1 }];
+                }
+                return [[]];
+            };
+            const resFailSend = createMockRes();
+            await sendHandler(
+                {
+                    user: { id: 7, username: 'op7', role: 'admin' },
+                    body: { to: 'destino@empresa.com', subject: 'Corte Fallido', text: 'Contenido' }
+                },
+                resFailSend
+            );
+            assert.ok(resFailSend.state.status >= 400);
+            // Si el DNS falla con error de red (500), registra tanto historial FAILED como notificación danger
+            if (resFailSend.state.status >= 500) {
+                assert.equal(insertedFails.length, 1);
+                assert.equal(insertedNotifs.length, 1);
+                assert.equal(insertedNotifs[0][4], 'danger');
+                assert.match(insertedNotifs[0][2], /Correo no enviado/);
+            }
+        } finally {
+            pool.query = originalQuery;
+        }
+
+        // 4. Payloads y estado deduplicado de emailPushNotifications.js + Service Worker push/notificationclick
+        const singlePayload = buildIncomingEmailNotificationPayload([
+            { uid: 104, subject: '<b>Factura</b>\n#123', from: { name: 'Cliente CMI', address: 'cmi@somoscmi.com' }, hasAttachments: true }
+        ], 'ops@sipesv.com');
+        assert.equal(singlePayload.title, 'Nuevo correo de Cliente CMI');
+        assert.match(singlePayload.body, /Factura #123/);
+        assert.equal(singlePayload.data.tab, 'inbox');
+        assert.equal(singlePayload.data.uid, 104);
+
+        const batchPayload = buildIncomingEmailNotificationPayload([
+            { uid: 105, subject: 'Segundo', from: { name: 'Ana', address: 'a@x.com' } },
+            { uid: 104, subject: 'Primero', from: { name: 'Beto', address: 'b@x.com' } }
+        ], 'ops@sipesv.com');
+        assert.match(batchPayload.title, /2 correos nuevos/);
+
+        const failPayload = buildFailedEmailNotificationPayload({
+            to: 'cliente@empresa.com',
+            subject: 'Corte Diario',
+            error: 'SMTP timeout',
+            historyId: 'h-99'
+        });
+        assert.equal(failPayload.title, 'Correo no enviado');
+        assert.equal(failPayload.requireInteraction, true);
+        assert.equal(failPayload.data.tab, 'history');
+        assert.match(failPayload.body, /SMTP timeout/);
+
+        // Simular entorno browser con Notification granted y SW showNotification
+        const origWindow = globalThis.window;
+        const origNavigator = globalThis.navigator;
+        const origLS = globalThis.localStorage;
+        try {
+            const store = new Map();
+            const swShown = [];
+            globalThis.localStorage = {
+                getItem: (k) => (store.has(k) ? store.get(k) : null),
+                setItem: (k, v) => { store.set(k, String(v)); },
+                removeItem: (k) => { store.delete(k); }
+            };
+            globalThis.window = {
+                Notification: { permission: 'granted' },
+                dispatchEvent: () => {}
+            };
+            Object.defineProperty(globalThis, 'navigator', {
+                configurable: true,
+                value: {
+                    serviceWorker: {
+                        getRegistration: async () => ({
+                            showNotification: async (title, opts) => { swShown.push({ title, opts }); }
+                        })
+                    }
+                }
+            });
+
+            const pushRes = await showSystemPushNotification(singlePayload);
+            assert.equal(pushRes.shown, true);
+            assert.equal(pushRes.via, 'service-worker');
+            assert.equal(swShown.length, 1);
+
+            const failPush = await notifyEmailSendFailed({
+                to: 'cliente@empresa.com',
+                subject: 'Corte',
+                error: 'Sin conexión',
+                userId: 7,
+                email: 'ops@sipesv.com',
+                historyId: 'fail-77',
+                enabled: true
+            });
+            assert.equal(failPush.shown, true);
+            const pushState = loadEmailPushState(7, 'ops@sipesv.com');
+            assert.ok(pushState.notifiedFailedIds.includes('fail-77'));
+            saveEmailPushState(7, 'ops@sipesv.com', { lastSeenUid: 104 });
+            assert.equal(loadEmailPushState(7, 'ops@sipesv.com').lastSeenUid, 104);
+        } finally {
+            globalThis.window = origWindow;
+            Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNavigator });
+            globalThis.localStorage = origLS;
+        }
+
+        // 5. Verificar Service Worker (push + notificationclick) y montaje de EmailPushWatcher en App.jsx
+        const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+        const swSrc = fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8');
+        const appSrc = fs.readFileSync(path.join(rootDir, 'src/App.jsx'), 'utf8');
+        const composeSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/ComposeEmailModal.jsx'), 'utf8');
+        const sendDocSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/SendDocumentEmailModal.jsx'), 'utf8');
+
+        assert.match(swSrc, /addEventListener\('push'/);
+        assert.match(swSrc, /addEventListener\('notificationclick'/);
+        assert.match(swSrc, /EMAIL_NOTIFICATION_CLICK/);
+        assert.match(appSrc, /EmailPushWatcher/);
+        assert.match(composeSrc, /notifyEmailSendFailed/);
+        assert.match(sendDocSrc, /notifyEmailSendFailed/);
     });
 });

@@ -29,6 +29,7 @@ import {
   safeReadJson,
   sortContactsByPriority
 } from '../../utils/emailSettingsUtils';
+import { notifyEmailSendFailed } from '../../utils/emailPushNotifications';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
@@ -62,7 +63,7 @@ const SendDocumentEmailModal = ({
   documentTableHtml = '',
   templateVariables = {}
 }) => {
-  const { users = [] } = useInventory();
+  const { currentUser = null, users = [], fetchNotifications } = useInventory();
   const [config, setConfig] = useState(null);
   const [loadingConfig, setLoadingConfig] = useState(false);
   const [showConfigModal, setShowConfigModal] = useState(false);
@@ -285,7 +286,16 @@ const SendDocumentEmailModal = ({
     e?.preventDefault?.();
     if (sending) return;
     if (!isOnline) {
-      toast.error('Necesitas conexión a internet para enviar correos SMTP.');
+      const offlineMsg = 'Necesitas conexión a internet para enviar correos SMTP.';
+      toast.error(offlineMsg);
+      notifyEmailSendFailed({
+        to: mergeRecipientEmail(to, pendingTo) || to,
+        subject: subject.trim(),
+        error: offlineMsg,
+        userId: currentUser?.id,
+        email: config?.email,
+        enabled: config?.preferences?.pushNotifyFailed !== false
+      });
       return;
     }
     if (!config?.isConfigured) {
@@ -372,7 +382,17 @@ const SendDocumentEmailModal = ({
         if (data.code === 'EMAIL_NOT_CONFIGURED') {
           setShowConfigModal(true);
         }
-        toast.error(data.error || 'No se pudo enviar el correo.');
+        const errMsg = data.error || 'No se pudo enviar el correo.';
+        toast.error(errMsg);
+        notifyEmailSendFailed({
+          to: finalTo,
+          subject: subject.trim(),
+          error: errMsg,
+          userId: currentUser?.id,
+          email: config?.email,
+          enabled: config?.preferences?.pushNotifyFailed !== false
+        });
+        fetchNotifications?.();
         return;
       }
 
@@ -380,7 +400,16 @@ const SendDocumentEmailModal = ({
       toast.success(`Correo enviado con ${data.attachmentsCount || 0} adjunto(s)${extraNote}.`);
       onClose?.();
     } catch (err) {
-      toast.error(err?.message || 'Error al generar adjuntos o enviar el correo.');
+      const errMsg = err?.message || 'Error al generar adjuntos o enviar el correo.';
+      toast.error(errMsg);
+      notifyEmailSendFailed({
+        to: finalTo,
+        subject: subject.trim(),
+        error: errMsg,
+        userId: currentUser?.id,
+        email: config?.email,
+        enabled: config?.preferences?.pushNotifyFailed !== false
+      });
     } finally {
       setSending(false);
     }

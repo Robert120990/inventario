@@ -7,6 +7,7 @@ import { InventoryProvider, useInventory } from './context/InventoryContext';
 import Login from './components/Login/Login';
 import { ThemeToggle } from './components/Theme/ThemeToggle';
 import UpdateNotifier from './components/Common/UpdateNotifier';
+import EmailPushWatcher from './components/Email/EmailPushWatcher';
 import OnDemand from './components/Common/OnDemand';
 import ErrorBoundary from './components/Common/ErrorBoundary';
 import DailyCutsHistoryModal from './components/Summary/DailyCutsHistoryModal';
@@ -79,6 +80,7 @@ function AppContent() {
   const [currentView, setCurrentView] = useState('dashboard');
   const [targetAccessUserId, setTargetAccessUserId] = useState(null);
   const [pendingMovementDraft, setPendingMovementDraft] = useState(null);
+  const [emailLaunchIntent, setEmailLaunchIntent] = useState(null);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -293,6 +295,8 @@ function AppContent() {
         return canView('email')
           ? (
             <EmailClient
+              initialIntent={emailLaunchIntent}
+              onIntentConsumed={() => setEmailLaunchIntent(null)}
               onPrefillMovement={(draft, stats) => {
                 setPendingMovementDraft(draft);
                 handleNavigate('movements');
@@ -321,6 +325,12 @@ function AppContent() {
   return (
     <div className="app-container">
       <UpdateNotifier />
+      <EmailPushWatcher
+        onOpenEmail={(intent) => {
+          setEmailLaunchIntent(intent || { tab: 'inbox', ts: Date.now() });
+          handleNavigate('email');
+        }}
+      />
       <Toaster position="bottom-right" toastOptions={{ duration: 3000, style: { background: 'var(--color-card)', color: 'var(--color-text)', border: '1px solid var(--color-border)' } }} />
       <Sidebar 
         currentView={currentView} 

@@ -27,6 +27,14 @@ const emailSendLimiter = rateLimit({
     legacyHeaders: false
 });
 
+const emailNotifyCheckLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 120,
+    message: { error: 'Demasiadas verificaciones de notificaciones de correo. Reintentando luego.' },
+    standardHeaders: true,
+    legacyHeaders: false
+});
+
 const ENTITY_MODULE_MAP = {
     daily_cut: 'summary2',
     insurance_cut: 'insurance',
@@ -57,7 +65,10 @@ const FALLBACK_PREFERENCES = {
     trashFolder: '',
     inboxLimit: 30,
     autoRefreshMinutes: 0,
-    autoIncludeTable: false
+    autoIncludeTable: false,
+    pushNotifyIncoming: true,
+    pushNotifyFailed: true,
+    pushCheckIntervalMinutes: 2
 };
 
 const hasCredentialTargetChanged = (existing, { email, authUsername, imapHost, smtpHost }) => {
@@ -159,6 +170,9 @@ const loadUserAssignedEmail = async (userId, fallbackEmail = null) => {
 const parseAccountPreferences = (row, globalSettings = FALLBACK_GLOBAL_SETTINGS) => {
     const parsed = safeJsonParse(row?.preferences_json, null);
     if (parsed && typeof parsed === 'object') {
+        const pushIntervalRaw = parsed.pushCheckIntervalMinutes === undefined || parsed.pushCheckIntervalMinutes === null
+            ? FALLBACK_PREFERENCES.pushCheckIntervalMinutes
+            : Number(parsed.pushCheckIntervalMinutes);
         return {
             ...FALLBACK_PREFERENCES,
             saveToSent: parsed.saveToSent !== false,
@@ -166,7 +180,12 @@ const parseAccountPreferences = (row, globalSettings = FALLBACK_GLOBAL_SETTINGS)
             trashFolder: String(parsed.trashFolder || ''),
             inboxLimit: Math.min(Math.max(Number.parseInt(parsed.inboxLimit, 10) || 30, 10), 50),
             autoRefreshMinutes: [0, 2, 5, 10].includes(Number(parsed.autoRefreshMinutes)) ? Number(parsed.autoRefreshMinutes) : 0,
-            autoIncludeTable: Boolean(parsed.autoIncludeTable)
+            autoIncludeTable: Boolean(parsed.autoIncludeTable),
+            pushNotifyIncoming: parsed.pushNotifyIncoming !== false,
+            pushNotifyFailed: parsed.pushNotifyFailed !== false,
+            pushCheckIntervalMinutes: [0, 1, 2, 5, 10].includes(pushIntervalRaw)
+                ? pushIntervalRaw
+                : FALLBACK_PREFERENCES.pushCheckIntervalMinutes
         };
     }
     return {
@@ -995,6 +1014,7 @@ export const registerEmailRoutes = (router) => {
                     const historyId = randomUUID();
                     const toStr = Array.isArray(body.to) ? body.to.join(', ') : String(body.to || '');
                     const ccStr = Array.isArray(body.cc) ? body.cc.join(', ') : String(body.cc || '');
+                    const subjectStr = String(body.subject || '(Sin asunto)').slice(0, 255);
                     const safeErr = String(error?.message || 'Error al enviar correo').slice(0, 500);
                     await pool.query(
                         `INSERT INTO email_send_history
@@ -1007,7 +1027,7 @@ export const registerEmailRoutes = (router) => {
                             account.email,
                             toStr.slice(0, 1000),
                             ccStr ? ccStr.slice(0, 1000) : null,
-                            String(body.subject || '(Sin asunto)').slice(0, 255),
+                            subjectStr,
                             entityType,
                             entityId,
                             JSON.stringify((Array.isArray(body.attachments) ? body.attachments : []).map((a) => ({
@@ -1017,6 +1037,19 @@ export const registerEmailRoutes = (router) => {
                             safeErr
                         ]
                     );
+
+                    // Registrar también alerta persistente en la bandeja de notificaciones del usuario
+                    try {
+                        const notifId = `email-fail-${randomUUID().slice(0, 32)}`;
+                        const notifTitle = `Correo no enviado: ${subjectStr}`.slice(0, 148);
+                        const notifMsg = `No se pudo enviar el correo "${subjectStr}" a ${toStr.slice(0, 180) || 'destinatario'} — Motivo: ${safeErr}`.slice(0, 900);
+                        await pool.query(
+                            'INSERT INTO notifications (id, userId, title, message, type) VALUES (?, ?, ?, ?, ?)',
+                            [notifId, actorId, notifTitle, notifMsg, 'danger']
+                        );
+                    } catch {
+                        // No interferir con la respuesta de error principal si la tabla notifications no está disponible
+                    }
                 } catch {
                     // noop
                 }
@@ -1049,6 +1082,91 @@ export const registerEmailRoutes = (router) => {
             res.json({ history });
         } catch (error) {
             sendApiError(res, error, 'Error al consultar historial de envíos');
+        }
+    });
+
+    // 11b. Verificación ligera de correos nuevos en INBOX y envíos fallidos para notificaciones push
+    router.get('/email/notifications/check', emailNotifyCheckLimiter, requireEmailOrExportAccess('view'), async (req, res) => {
+        try {
+            const [account, globalSettings] = await Promise.all([
+                loadUserEmailAccount(req.user.id),
+                loadEmailGlobalSettings()
+            ]);
+
+            if (!account || !account.email || !account.password) {
+                return res.json({
+                    configured: false,
+                    email: '',
+                    latestUid: 0,
+                    unseen: 0,
+                    newMessages: [],
+                    failedEmails: [],
+                    serverTime: new Date().toISOString()
+                });
+            }
+
+            const prefs = parseAccountPreferences(account, globalSettings);
+            const rawSinceUid = Number.parseInt(String(req.query.sinceUid ?? '0'), 10);
+            const sinceUid = Number.isInteger(rawSinceUid) && rawSinceUid > 0 ? rawSinceUid : 0;
+            const rawSinceFailed = String(req.query.sinceFailedAt || '').trim();
+            const parsedFailedDate = rawSinceFailed ? new Date(rawSinceFailed) : null;
+            const hasValidFailedSince = Boolean(parsedFailedDate && !Number.isNaN(parsedFailedDate.getTime()));
+
+            const isAdmin = String(req.user?.role || '').toLowerCase() === 'admin';
+            const canViewInbox = isAdmin || hasModulePermission(req.user?.permissions, 'email', 'view');
+
+            let inboxCheck = { initialized: sinceUid === 0, latestUid: sinceUid, unseen: 0, total: 0, newMessages: [] };
+            let imapError = null;
+            if (canViewInbox && prefs.pushNotifyIncoming !== false) {
+                try {
+                    const svc = await getEmailService();
+                    inboxCheck = await svc.checkNewInboxMessages(account, {
+                        sinceUid,
+                        maxMessages: 5
+                    });
+                } catch (err) {
+                    imapError = String(err?.message || 'Error al verificar buzón IMAP').slice(0, 200);
+                }
+            }
+
+            let failedEmails = [];
+            if (prefs.pushNotifyFailed !== false && hasValidFailedSince) {
+                try {
+                    const sqlSince = parsedFailedDate.toISOString().slice(0, 19).replace('T', ' ');
+                    const [failedRows] = await pool.query(
+                        `SELECT id, to_emails, subject, error_message, created_at
+                         FROM email_send_history
+                         WHERE userId = ? AND status = 'FAILED' AND created_at > ?
+                         ORDER BY created_at DESC
+                         LIMIT 5`,
+                        [req.user.id, sqlSince]
+                    );
+                    failedEmails = (failedRows || []).map((r) => ({
+                        id: r.id,
+                        to: r.to_emails || '',
+                        subject: r.subject || '(Sin asunto)',
+                        error: r.error_message || 'Error al enviar el correo',
+                        createdAt: r.created_at || null
+                    }));
+                } catch {
+                    failedEmails = [];
+                }
+            }
+
+            res.json({
+                configured: true,
+                email: account.email,
+                initialized: Boolean(inboxCheck.initialized),
+                latestUid: Number(inboxCheck.latestUid || sinceUid || 0),
+                unseen: Number(inboxCheck.unseen || 0),
+                newMessages: Array.isArray(inboxCheck.newMessages) ? inboxCheck.newMessages : [],
+                failedEmails,
+                imapError,
+                preferences: prefs,
+                serverTime: new Date().toISOString()
+            });
+        } catch (error) {
+            sendApiError(res, error, 'Error al verificar notificaciones de correo');
         }
     });
 

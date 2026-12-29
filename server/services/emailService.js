@@ -58,6 +58,7 @@ export const MAX_HTML_BODY_BYTES = 2 * 1024 * 1024; // 2 MB
 
 const VALID_TEMPLATE_KEYS = ['daily_cut', 'insurance_cut', 'summary', 'movement', 'movements_list'];
 const ALLOWED_AUTO_REFRESH = new Set([0, 2, 5, 10]);
+const ALLOWED_PUSH_INTERVALS = new Set([0, 1, 2, 5, 10]);
 
 export const DEFAULT_EMAIL_GLOBAL_SETTINGS = {
     defaultImapHost: 'box5644.bluehost.com',
@@ -81,7 +82,10 @@ export const DEFAULT_USER_EMAIL_PREFERENCES = {
     trashFolder: '',
     inboxLimit: 30,
     autoRefreshMinutes: 0,
-    autoIncludeTable: false
+    autoIncludeTable: false,
+    pushNotifyIncoming: true,
+    pushNotifyFailed: true,
+    pushCheckIntervalMinutes: 2
 };
 
 const normalizeDomainList = (raw) => {
@@ -140,13 +144,21 @@ export function normalizeEmailGlobalSettings(raw = {}) {
 export function normalizeUserEmailPreferences(raw = {}) {
     const src = raw && typeof raw === 'object' ? raw : {};
     const parsedRefresh = Number.parseInt(String(src.autoRefreshMinutes ?? 0), 10);
+    const parsedPushInterval = src.pushCheckIntervalMinutes === undefined || src.pushCheckIntervalMinutes === null
+        ? DEFAULT_USER_EMAIL_PREFERENCES.pushCheckIntervalMinutes
+        : Number.parseInt(String(src.pushCheckIntervalMinutes), 10);
     return {
         saveToSent: src.saveToSent !== false && src.saveToSent !== 0 && src.saveToSent !== '0',
         sentFolder: sanitizeHeaderValue(src.sentFolder || '', 120),
         trashFolder: sanitizeHeaderValue(src.trashFolder || '', 120),
         inboxLimit: clampInt(src.inboxLimit, 10, 50, DEFAULT_USER_EMAIL_PREFERENCES.inboxLimit),
         autoRefreshMinutes: ALLOWED_AUTO_REFRESH.has(parsedRefresh) ? parsedRefresh : 0,
-        autoIncludeTable: Boolean(src.autoIncludeTable)
+        autoIncludeTable: Boolean(src.autoIncludeTable),
+        pushNotifyIncoming: src.pushNotifyIncoming !== false && src.pushNotifyIncoming !== 0 && src.pushNotifyIncoming !== '0',
+        pushNotifyFailed: src.pushNotifyFailed !== false && src.pushNotifyFailed !== 0 && src.pushNotifyFailed !== '0',
+        pushCheckIntervalMinutes: ALLOWED_PUSH_INTERVALS.has(parsedPushInterval)
+            ? parsedPushInterval
+            : DEFAULT_USER_EMAIL_PREFERENCES.pushCheckIntervalMinutes
     };
 }
 
@@ -1154,6 +1166,121 @@ export async function fetchFolderMessagesPage(config, folder = 'INBOX', options 
 export async function fetchFolderMessages(config, folder = 'INBOX', limit = 25, deps = {}) {
     const page = await fetchFolderMessagesPage(config, folder, { limit }, deps);
     return page.messages;
+}
+
+/**
+ * Verificación ligera de correos nuevos en INBOX para notificaciones push.
+ * - Si sinceUid <= 0, devuelve solo la línea base (latestUid) sin listar correos históricos.
+ * - Si uidNext <= sinceUid + 1, responde de inmediato sin descargar sobres.
+ * - Filtra estrictamente uid > sinceUid (RFC 3501 UID FETCH <n>:* siempre incluye el último mensaje).
+ */
+export async function checkNewInboxMessages(config, options = {}, deps = {}) {
+    const rawSince = Number.parseInt(String(options.sinceUid ?? 0), 10);
+    const sinceUid = Number.isInteger(rawSince) && rawSince > 0 ? rawSince : 0;
+    const maxMessages = Math.min(Math.max(Number.parseInt(String(options.maxMessages ?? 5), 10) || 5, 1), 10);
+    const folder = String(options.folder || 'INBOX').trim() || 'INBOX';
+
+    const client = await createSafeImapClient(config, deps);
+    try {
+        await client.connect();
+        let unseen = null;
+        if (typeof client.status === 'function') {
+            try {
+                const st = await client.status(folder, { unseen: true });
+                if (st && typeof st.unseen === 'number') unseen = st.unseen;
+            } catch {
+                // Continuar aunque el servidor IMAP no soporte STATUS en paralelo
+            }
+        }
+
+        const lock = await client.getMailboxLock(folder);
+        let total = 0;
+        let latestUid = sinceUid;
+        const newMessages = [];
+        try {
+            total = Number(client.mailbox?.exists || 0);
+            const uidNext = Number(client.mailbox?.uidNext || 0);
+
+            if (total === 0) {
+                latestUid = Math.max(sinceUid, uidNext > 1 ? uidNext - 1 : 0);
+                return {
+                    initialized: sinceUid === 0,
+                    latestUid,
+                    unseen: unseen ?? 0,
+                    total: 0,
+                    newMessages: []
+                };
+            }
+
+            // Primera sincronización: establecer línea base sin disparar alertas por correos antiguos
+            if (sinceUid === 0) {
+                if (uidNext > 1) {
+                    latestUid = uidNext - 1;
+                } else {
+                    for await (const msg of client.fetch(`${total}:${total}`, { uid: true })) {
+                        const u = Number(msg?.uid || 0);
+                        if (u > latestUid) latestUid = u;
+                    }
+                }
+                return {
+                    initialized: true,
+                    latestUid,
+                    unseen: unseen ?? 0,
+                    total,
+                    newMessages: []
+                };
+            }
+
+            // Vía rápida: si uidNext ya indica que no han entrado correos nuevos, evitar FETCH
+            if (uidNext > 0 && uidNext <= sinceUid + 1) {
+                return {
+                    initialized: false,
+                    latestUid: sinceUid,
+                    unseen: unseen ?? 0,
+                    total,
+                    newMessages: []
+                };
+            }
+
+            const collected = [];
+            for await (const msg of client.fetch(`${sinceUid + 1}:*`, {
+                uid: true,
+                envelope: true,
+                flags: true,
+                bodyStructure: true,
+                size: true
+            }, { uid: true })) {
+                const u = Number(msg?.uid || 0);
+                if (u > latestUid) latestUid = u;
+                if (u > sinceUid) {
+                    collected.push(formatImapMessageSummary(msg));
+                }
+            }
+
+            collected.sort((a, b) => Number(b.uid) - Number(a.uid));
+            // Notificar solo mensajes realmente nuevos y no leídos (evita alertas si ya fueron leídos en otro equipo)
+            for (const item of collected) {
+                if (!item.isSeen && newMessages.length < maxMessages) {
+                    newMessages.push(item);
+                }
+            }
+            if (uidNext > 1 && uidNext - 1 > latestUid) {
+                latestUid = uidNext - 1;
+            }
+        } finally {
+            lock.release();
+        }
+
+        return {
+            initialized: false,
+            latestUid,
+            unseen: unseen ?? newMessages.length,
+            total,
+            newMessages
+        };
+    } finally {
+        try { await client.logout(); } catch { try { client.close?.(); } catch { /* noop */ } }
+    }
 }
 
 /**

@@ -161,3 +161,54 @@ self.addEventListener('fetch', event => {
     }))
   );
 });
+
+// Soporte de notificaciones push del sistema (correo recibido y correo no enviado)
+self.addEventListener('push', event => {
+  let payload = {};
+  try {
+    payload = event.data ? event.data.json() : {};
+  } catch {
+    try {
+      payload = { body: event.data ? event.data.text() : '' };
+    } catch {
+      payload = {};
+    }
+  }
+  const title = String(payload.title || 'Correo Corporativo — Inventario').slice(0, 120);
+  const options = {
+    body: String(payload.body || 'Tienes una actualización en tu correo corporativo.').slice(0, 260),
+    icon: payload.icon || '/pwa-icon.svg',
+    badge: payload.badge || '/favicon.svg',
+    tag: payload.tag || 'inventario-email-push',
+    renotify: Boolean(payload.renotify),
+    requireInteraction: Boolean(payload.requireInteraction),
+    data: payload.data && typeof payload.data === 'object' ? payload.data : { view: 'email', tab: 'inbox' }
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  const payload = event.notification && event.notification.data && typeof event.notification.data === 'object'
+    ? event.notification.data
+    : { view: 'email', tab: 'inbox' };
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(clientList => {
+      for (const client of clientList) {
+        if (client && 'focus' in client) {
+          client.postMessage({
+            type: 'EMAIL_NOTIFICATION_CLICK',
+            payload
+          });
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        const targetTab = encodeURIComponent(String(payload.tab || 'inbox'));
+        return self.clients.openWindow(`/?view=email&tab=${targetTab}`);
+      }
+      return undefined;
+    })
+  );
+});
