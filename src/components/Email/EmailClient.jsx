@@ -106,6 +106,7 @@ const EmailClient = ({ onPrefillMovement = null }) => {
   const [nextOffset, setNextOffset] = useState(0);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [loadingMoreMessages, setLoadingMoreMessages] = useState(false);
+  const [inboxError, setInboxError] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
   const [serverSearchActive, setServerSearchActive] = useState('');
   const [quickFilter, setQuickFilter] = useState('all'); // 'all' | 'unread' | 'attachments' | 'flagged'
@@ -123,6 +124,8 @@ const EmailClient = ({ onPrefillMovement = null }) => {
 
   const folderReqSeqRef = useRef(0);
   const detailReqSeqRef = useRef(0);
+  const flagBusyRef = useRef(new Set());
+  const kbdNavTimerRef = useRef(null);
   const attachmentBytesCacheRef = useRef(new Map());
   const readerPaneRef = useRef(null);
   const loadMessagesRef = useRef(null);
@@ -190,6 +193,16 @@ const EmailClient = ({ onPrefillMovement = null }) => {
     }
   }, []);
 
+  const adjustMailboxUnseen = useCallback((folderPath, delta) => {
+    if (!folderPath || !delta) return;
+    const targetLower = String(folderPath).toLowerCase();
+    setMailboxes((prev) => prev.map((mb) => (
+      String(mb?.path || '').toLowerCase() === targetLower
+        ? { ...mb, unseen: Math.max(0, Number(mb.unseen || 0) + delta) }
+        : mb
+    )));
+  }, []);
+
   const loadMessages = useCallback(async (folder = 'INBOX', limitOverride, opts = {}) => {
     const reqId = ++folderReqSeqRef.current;
     const limit = Math.min(Math.max(Number(limitOverride || inboxLimitRef.current || 30), 10), 50);
@@ -204,6 +217,7 @@ const EmailClient = ({ onPrefillMovement = null }) => {
       setLoadingMoreMessages(true);
     } else {
       setLoadingMessages(true);
+      setInboxError('');
       setSelectedBulkUids([]);
     }
 
@@ -221,8 +235,10 @@ const EmailClient = ({ onPrefillMovement = null }) => {
       const data = await safeReadJson(res, 'Error al cargar mensajes IMAP.');
       if (reqId !== folderReqSeqRef.current) return;
       if (!res.ok) {
-        toast.error(data.error || 'Error al cargar mensajes IMAP.');
+        const errMsg = data.error || 'Error al cargar mensajes IMAP.';
+        toast.error(errMsg);
         if (!append) {
+          setInboxError(errMsg);
           setMessages([]);
           setTotalInFolder(0);
           setHasMoreMessages(false);
@@ -231,6 +247,7 @@ const EmailClient = ({ onPrefillMovement = null }) => {
         return;
       }
 
+      setInboxError('');
       const incoming = Array.isArray(data.messages) ? data.messages : [];
       if (append) {
         setMessages((prev) => {
@@ -246,7 +263,9 @@ const EmailClient = ({ onPrefillMovement = null }) => {
       setNextOffset(Number(data.nextOffset ?? (offset + incoming.length)));
     } catch {
       if (reqId === folderReqSeqRef.current) {
-        toast.error('Error de conexión al leer correos.');
+        const errMsg = 'Error de conexión al leer correos IMAP. Verifica tu red o credenciales.';
+        toast.error(errMsg);
+        if (!append) setInboxError(errMsg);
       }
     } finally {
       if (reqId === folderReqSeqRef.current) {
@@ -325,6 +344,10 @@ const EmailClient = ({ onPrefillMovement = null }) => {
 
   const handleOpenMessage = useCallback(async (msg) => {
     if (!msg) return;
+    if (kbdNavTimerRef.current) {
+      clearTimeout(kbdNavTimerRef.current);
+      kbdNavTimerRef.current = null;
+    }
     const reqId = ++detailReqSeqRef.current;
     const folderAtClick = selectedFolder;
     setSelectedUid(msg.uid);
@@ -354,7 +377,11 @@ const EmailClient = ({ onPrefillMovement = null }) => {
         return;
       }
       setSelectedDetail(data.message);
+      const wasUnread = !msg.isSeen;
       setMessages((prev) => prev.map((m) => (m.uid === msg.uid ? { ...m, isSeen: true } : m)));
+      if (wasUnread) {
+        adjustMailboxUnseen(folderAtClick, -1);
+      }
     } catch {
       if (reqId === detailReqSeqRef.current) {
         const errMsg = 'Error de conexión al abrir el correo.';
@@ -366,10 +393,14 @@ const EmailClient = ({ onPrefillMovement = null }) => {
         setLoadingDetail(false);
       }
     }
-  }, [selectedFolder]);
+  }, [selectedFolder, adjustMailboxUnseen]);
 
   const handleToggleFlag = async (msg, flag) => {
-    if (!allowFlags) return;
+    if (!allowFlags || !msg) return;
+    const lockKey = `${selectedFolder}:${msg.uid}:${flag}`;
+    if (flagBusyRef.current.has(lockKey)) return;
+    flagBusyRef.current.add(lockKey);
+
     const isCurrentlySet = flag === '\\Flagged' ? msg.isFlagged : msg.isSeen;
     try {
       const res = await emailApiFetch(`${API_BASE_URL}/api/email/messages/${encodeURIComponent(msg.uid)}/flags`, {
@@ -391,8 +422,13 @@ const EmailClient = ({ onPrefillMovement = null }) => {
           ? { ...m, [flag === '\\Flagged' ? 'isFlagged' : 'isSeen']: !isCurrentlySet }
           : m
       )));
+      if (flag === '\\Seen') {
+        adjustMailboxUnseen(selectedFolder, isCurrentlySet ? 1 : -1);
+      }
     } catch {
       toast.error('Error al actualizar estado del correo.');
+    } finally {
+      flagBusyRef.current.delete(lockKey);
     }
   };
 
@@ -407,6 +443,7 @@ const EmailClient = ({ onPrefillMovement = null }) => {
     });
     if (!ok) return;
 
+    const targetMsg = messages.find((m) => m.uid === uid);
     try {
       const res = await emailApiFetch(
         `${API_BASE_URL}/api/email/messages/${encodeURIComponent(uid)}?folder=${encodeURIComponent(selectedFolder)}`,
@@ -420,6 +457,10 @@ const EmailClient = ({ onPrefillMovement = null }) => {
       purgeBytesCacheForMessage(attachmentBytesCacheRef.current, selectedFolder, uid);
       toast.success('Correo eliminado.');
       setMessages((prev) => prev.filter((m) => m.uid !== uid));
+      setSelectedBulkUids((prev) => prev.filter((id) => id !== uid));
+      if (targetMsg && !targetMsg.isSeen) {
+        adjustMailboxUnseen(selectedFolder, -1);
+      }
       if (selectedUid === uid) {
         closeSelectedMessage();
         setPreviewAttachmentIdx(null);
@@ -550,12 +591,13 @@ const EmailClient = ({ onPrefillMovement = null }) => {
     ));
   };
 
-  const handleBulkAction = async (action) => {
-    if (selectedBulkUids.length === 0) return;
+  const handleBulkAction = async (action, targetUids = selectedBulkUids) => {
+    const uidsToRun = Array.isArray(targetUids) ? targetUids : [];
+    if (uidsToRun.length === 0) return;
     if (action === 'delete') {
       const ok = await confirmAction({
-        title: `Eliminar ${selectedBulkUids.length} correo(s)`,
-        message: `¿Deseas mover ${selectedBulkUids.length} correo(s) seleccionado(s) a la papelera o eliminarlos?`,
+        title: `Eliminar ${uidsToRun.length} correo(s)`,
+        message: `¿Deseas mover ${uidsToRun.length} correo(s) seleccionado(s) a la papelera o eliminarlos?`,
         confirmLabel: 'Eliminar',
         cancelLabel: 'Cancelar',
         variant: 'danger'
@@ -570,7 +612,7 @@ const EmailClient = ({ onPrefillMovement = null }) => {
         includeJson: true,
         body: JSON.stringify({
           folder: selectedFolder,
-          uids: selectedBulkUids,
+          uids: uidsToRun,
           action
         })
       });
@@ -580,11 +622,14 @@ const EmailClient = ({ onPrefillMovement = null }) => {
         return;
       }
 
-      const affected = new Set(selectedBulkUids);
+      const affected = new Set(uidsToRun);
+      const affectedMsgs = messages.filter((m) => affected.has(m.uid));
       if (action === 'delete') {
-        for (const uid of selectedBulkUids) {
+        for (const uid of uidsToRun) {
           purgeBytesCacheForMessage(attachmentBytesCacheRef.current, selectedFolder, uid);
         }
+        const unreadDeleted = affectedMsgs.filter((m) => !m.isSeen).length;
+        if (unreadDeleted > 0) adjustMailboxUnseen(selectedFolder, -unreadDeleted);
         setMessages((prev) => prev.filter((m) => !affected.has(m.uid)));
         if (affected.has(selectedUid)) {
           closeSelectedMessage();
@@ -592,6 +637,10 @@ const EmailClient = ({ onPrefillMovement = null }) => {
         toast.success(`${data.count} correo(s) eliminados.`);
       } else if (action === 'mark_read' || action === 'mark_unread') {
         const seenVal = action === 'mark_read';
+        const delta = seenVal
+          ? -affectedMsgs.filter((m) => !m.isSeen).length
+          : affectedMsgs.filter((m) => m.isSeen).length;
+        if (delta !== 0) adjustMailboxUnseen(selectedFolder, delta);
         setMessages((prev) => prev.map((m) => (affected.has(m.uid) ? { ...m, isSeen: seenVal } : m)));
         toast.success(`${data.count} correo(s) marcados como ${seenVal ? 'leídos' : 'no leídos'}.`);
       } else if (action === 'flag' || action === 'unflag') {
@@ -651,12 +700,27 @@ const EmailClient = ({ onPrefillMovement = null }) => {
     return sortEmailMessages(matched, sortBy, { isOutgoing: isOutgoingFolder });
   }, [messages, searchTerm, quickFilter, serverSearchActive, sortBy, isOutgoingFolder]);
 
+  const visibleUidSet = useMemo(() => new Set(filteredMessages.map((m) => m.uid)), [filteredMessages]);
+  const visibleSelectedUids = useMemo(
+    () => selectedBulkUids.filter((uid) => visibleUidSet.has(uid)),
+    [selectedBulkUids, visibleUidSet]
+  );
+  const allVisibleSelected = useMemo(
+    () => filteredMessages.length > 0 && visibleSelectedUids.length === filteredMessages.length,
+    [filteredMessages.length, visibleSelectedUids.length]
+  );
+
   const quickMailboxTabs = useMemo(() => getQuickMailboxTabs(mailboxes), [mailboxes]);
 
   const handleSelectFolder = useCallback((nextFolder) => {
     if (!nextFolder || nextFolder === selectedFolder) return;
+    if (kbdNavTimerRef.current) {
+      clearTimeout(kbdNavTimerRef.current);
+      kbdNavTimerRef.current = null;
+    }
     closeSelectedMessage();
     setSelectedFolder(nextFolder);
+    setInboxError('');
     setSearchTerm('');
     setServerSearchActive('');
     setQuickFilter('all');
@@ -685,11 +749,19 @@ const EmailClient = ({ onPrefillMovement = null }) => {
     [hasOpenEmail, filteredMessages, selectedUid]
   );
 
-  // Atajos de teclado productivos en bandeja (Esc, J/K o ↑/↓, R responder, C redactar)
+  useEffect(() => () => {
+    if (kbdNavTimerRef.current) {
+      clearTimeout(kbdNavTimerRef.current);
+      kbdNavTimerRef.current = null;
+    }
+  }, []);
+
+  // Atajos de teclado productivos en bandeja (Esc, J/K o ↑/↓ con debounce anti-spam IMAP, R responder, C redactar)
   useEffect(() => {
     if (activeTab !== 'inbox' || !config?.isConfigured) return undefined;
     const handleKey = (e) => {
       if (showComposeModal || showConfigModal || previewAttachmentIdx !== null) return;
+      if (typeof document !== 'undefined' && document.querySelector('.modal-overlay')) return;
       const target = e.target;
       const tag = String(target?.tagName || '').toUpperCase();
       const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target?.isContentEditable);
@@ -702,10 +774,10 @@ const EmailClient = ({ onPrefillMovement = null }) => {
       if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return;
 
       const lower = e.key.toLowerCase();
-      if (lower === 'c' && allowCompose) {
+      if (lower === 'c' && allowCompose && !e.repeat) {
         e.preventDefault();
         openNewCompose();
-      } else if (lower === 'r' && hasOpenEmail && selectedDetail && allowCompose) {
+      } else if (lower === 'r' && hasOpenEmail && selectedDetail && allowCompose && !e.repeat) {
         e.preventDefault();
         setForwardTarget(null);
         setForwardAttachments([]);
@@ -715,13 +787,34 @@ const EmailClient = ({ onPrefillMovement = null }) => {
       } else if ((e.key === 'ArrowDown' || lower === 'j') && filteredMessages.length > 0) {
         e.preventDefault();
         const nextIdx = currentFilteredIndex < 0 ? 0 : Math.min(filteredMessages.length - 1, currentFilteredIndex + 1);
-        if (filteredMessages[nextIdx] && filteredMessages[nextIdx].uid !== selectedUid) {
-          handleOpenMessage(filteredMessages[nextIdx]);
+        const nextMsg = filteredMessages[nextIdx];
+        if (nextMsg && nextMsg.uid !== selectedUid) {
+          setSelectedUid(nextMsg.uid);
+          setSelectedDetailFolder(selectedFolder);
+          setSelectedDetail(null);
+          setDetailError('');
+          setLoadingDetail(true);
+          if (kbdNavTimerRef.current) clearTimeout(kbdNavTimerRef.current);
+          kbdNavTimerRef.current = setTimeout(() => {
+            kbdNavTimerRef.current = null;
+            handleOpenMessage(nextMsg);
+          }, 160);
         }
       } else if ((e.key === 'ArrowUp' || lower === 'k') && filteredMessages.length > 0 && currentFilteredIndex > 0) {
         e.preventDefault();
         const prevMsg = filteredMessages[currentFilteredIndex - 1];
-        if (prevMsg) handleOpenMessage(prevMsg);
+        if (prevMsg && prevMsg.uid !== selectedUid) {
+          setSelectedUid(prevMsg.uid);
+          setSelectedDetailFolder(selectedFolder);
+          setSelectedDetail(null);
+          setDetailError('');
+          setLoadingDetail(true);
+          if (kbdNavTimerRef.current) clearTimeout(kbdNavTimerRef.current);
+          kbdNavTimerRef.current = setTimeout(() => {
+            kbdNavTimerRef.current = null;
+            handleOpenMessage(prevMsg);
+          }, 160);
+        }
       }
     };
     window.addEventListener('keydown', handleKey);
@@ -729,6 +822,7 @@ const EmailClient = ({ onPrefillMovement = null }) => {
   }, [
     activeTab,
     config?.isConfigured,
+    selectedFolder,
     hasOpenEmail,
     isFullscreenReader,
     showComposeModal,
@@ -1021,8 +1115,8 @@ const EmailClient = ({ onPrefillMovement = null }) => {
                 )}
               </div>
 
-              {/* Barra contextual de acciones masivas */}
-              {selectedBulkUids.length > 0 && (
+              {/* Barra contextual de acciones masivas (solo correos visibles seleccionados) */}
+              {visibleSelectedUids.length > 0 && (
                 <div
                   style={{
                     display: 'flex',
@@ -1037,7 +1131,7 @@ const EmailClient = ({ onPrefillMovement = null }) => {
                   }}
                 >
                   <span style={{ fontSize: '0.78rem', fontWeight: 700 }}>
-                    {selectedBulkUids.length} seleccionado(s)
+                    {visibleSelectedUids.length} seleccionado(s)
                   </span>
                   <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
                     {allowFlags && (
@@ -1046,7 +1140,7 @@ const EmailClient = ({ onPrefillMovement = null }) => {
                           type="button"
                           className="btn btn-outline"
                           disabled={bulkBusy}
-                          onClick={() => handleBulkAction('mark_read')}
+                          onClick={() => handleBulkAction('mark_read', visibleSelectedUids)}
                           style={{ fontSize: '0.73rem', padding: '0.24rem 0.55rem', minHeight: '28px' }}
                         >
                           <MailOpen size={13} /> Marcar leídos
@@ -1055,7 +1149,7 @@ const EmailClient = ({ onPrefillMovement = null }) => {
                           type="button"
                           className="btn btn-outline"
                           disabled={bulkBusy}
-                          onClick={() => handleBulkAction('mark_unread')}
+                          onClick={() => handleBulkAction('mark_unread', visibleSelectedUids)}
                           style={{ fontSize: '0.73rem', padding: '0.24rem 0.55rem', minHeight: '28px' }}
                         >
                           No leídos
@@ -1067,10 +1161,10 @@ const EmailClient = ({ onPrefillMovement = null }) => {
                         type="button"
                         className="btn btn-danger"
                         disabled={bulkBusy}
-                        onClick={() => handleBulkAction('delete')}
+                        onClick={() => handleBulkAction('delete', visibleSelectedUids)}
                         style={{ fontSize: '0.73rem', padding: '0.24rem 0.55rem', minHeight: '28px' }}
                       >
-                        <Trash2 size={13} /> Eliminar ({selectedBulkUids.length})
+                        <Trash2 size={13} /> Eliminar ({visibleSelectedUids.length})
                       </button>
                     )}
                     <button
@@ -1097,21 +1191,20 @@ const EmailClient = ({ onPrefillMovement = null }) => {
                       <button
                         type="button"
                         onClick={() => {
-                          const allSelected = selectedBulkUids.length === filteredMessages.length && filteredMessages.length > 0;
-                          setSelectedBulkUids(allSelected ? [] : filteredMessages.map((m) => m.uid));
+                          setSelectedBulkUids(allVisibleSelected ? [] : filteredMessages.map((m) => m.uid));
                         }}
-                        title={selectedBulkUids.length === filteredMessages.length ? 'Deseleccionar todos' : 'Seleccionar todos los visibles'}
+                        title={allVisibleSelected ? 'Deseleccionar todos' : 'Seleccionar todos los visibles'}
                         aria-label="Seleccionar todos los correos visibles"
                         style={{
                           background: 'none',
                           border: 'none',
                           padding: 0,
-                          color: selectedBulkUids.length > 0 ? 'var(--color-primary)' : 'var(--color-text-muted)',
+                          color: visibleSelectedUids.length > 0 ? 'var(--color-primary)' : 'var(--color-text-muted)',
                           cursor: 'pointer',
                           display: 'inline-flex'
                         }}
                       >
-                        {selectedBulkUids.length === filteredMessages.length && filteredMessages.length > 0
+                        {allVisibleSelected
                           ? <CheckSquare size={15} />
                           : <Square size={15} />}
                       </button>
@@ -1148,6 +1241,33 @@ const EmailClient = ({ onPrefillMovement = null }) => {
                   {loadingMessages ? (
                     <div style={{ padding: '2.25rem 1rem', textAlign: 'center', color: 'var(--color-text-light)' }}>
                       <RefreshCw size={20} className="spin" /> Cargando correos...
+                    </div>
+                  ) : inboxError ? (
+                    <div style={{ padding: '2rem 1rem', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.65rem' }}>
+                      <AlertCircle size={28} style={{ color: 'var(--color-danger)' }} />
+                      <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>No se pudo conectar a la bandeja IMAP</div>
+                      <div style={{ fontSize: '0.8rem', color: 'var(--color-text-light)', maxWidth: '300px' }}>{inboxError}</div>
+                      <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', justifyContent: 'center' }}>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={() => {
+                            loadMailboxes();
+                            loadMessages(selectedFolder, undefined, { offset: 0, append: false, search: serverSearchActive, filter: quickFilter });
+                          }}
+                          style={{ fontSize: '0.78rem', padding: '0.36rem 0.78rem' }}
+                        >
+                          <RefreshCw size={14} /> Reintentar
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-outline"
+                          onClick={() => setActiveTab('settings')}
+                          style={{ fontSize: '0.78rem', padding: '0.36rem 0.78rem' }}
+                        >
+                          <SettingsIcon size={14} /> Configurar IMAP
+                        </button>
+                      </div>
                     </div>
                   ) : filteredMessages.length === 0 ? (
                     <div style={{ padding: '2.5rem 1rem', textAlign: 'center', color: 'var(--color-text-light)', fontSize: '0.88rem' }}>
@@ -1419,19 +1539,34 @@ const EmailClient = ({ onPrefillMovement = null }) => {
                         </button>
                       )}
                       {selectedDetail && allowFlags && (
-                        <button
-                          type="button"
-                          className="btn btn-outline"
-                          onClick={() => {
-                            const current = messages.find((m) => m.uid === selectedUid);
-                            if (current) handleToggleFlag(current, '\\Seen');
-                          }}
-                          title="Marcar como leído / no leído"
-                          aria-label="Marcar como leído o no leído"
-                          style={{ fontSize: '0.78rem', padding: '0.34rem 0.6rem', minHeight: '34px' }}
-                        >
-                          <MailOpen size={14} /> <span className="email-action-label-sm">Leído</span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            onClick={() => {
+                              const current = messages.find((m) => m.uid === selectedUid);
+                              if (current) handleToggleFlag(current, '\\Flagged');
+                            }}
+                            title={selectedSummaryMsg?.isFlagged ? 'Quitar destacado' : 'Destacar correo'}
+                            aria-label={selectedSummaryMsg?.isFlagged ? 'Quitar destacado' : 'Destacar correo'}
+                            style={{ fontSize: '0.78rem', padding: '0.34rem 0.55rem', minHeight: '34px', color: selectedSummaryMsg?.isFlagged ? '#eab308' : undefined }}
+                          >
+                            <Star size={14} fill={selectedSummaryMsg?.isFlagged ? '#eab308' : 'none'} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline"
+                            onClick={() => {
+                              const current = messages.find((m) => m.uid === selectedUid);
+                              if (current) handleToggleFlag(current, '\\Seen');
+                            }}
+                            title="Marcar como leído / no leído"
+                            aria-label="Marcar como leído o no leído"
+                            style={{ fontSize: '0.78rem', padding: '0.34rem 0.6rem', minHeight: '34px' }}
+                          >
+                            <MailOpen size={14} /> <span className="email-action-label-sm">Leído</span>
+                          </button>
+                        </>
                       )}
                       {selectedDetail && allowDelete && (
                         <button

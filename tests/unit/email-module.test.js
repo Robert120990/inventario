@@ -45,7 +45,10 @@ import {
     getEmailAvatarMeta,
     formatRelativeEmailDate,
     sortEmailMessages,
-    getQuickMailboxTabs
+    getQuickMailboxTabs,
+    saveEmailDraftDetailed,
+    loadEmailDraft,
+    clearEmailDraft
 } from '../../src/utils/emailSettingsUtils.js';
 import {
     plainTextToHtml,
@@ -1705,5 +1708,89 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
         assert.match(clientSrc, /email-fab-compose/);
         assert.match(clientSrc, /email-empty-reader/);
         assert.match(clientSrc, /email-reader-sender-card/);
+    });
+
+    it('Mitigaciones de errores en Correo: borradores con imágenes grandes/cuota, casos extremos, Escape aislado y guardias anti-carrera', () => {
+        // 1. Casos extremos de getEmailAvatarMeta y getQuickMailboxTabs
+        assert.equal(getEmailAvatarMeta(null).initials, '?');
+        assert.equal(getEmailAvatarMeta(undefined).initials, '?');
+        assert.equal(getEmailAvatarMeta('---').initials, '?');
+        assert.equal(getEmailAvatarMeta('🚀 Equipo').initials, 'EQ');
+
+        const spanishTabs = getQuickMailboxTabs([
+            { path: 'Bandeja de entrada', name: 'Bandeja de entrada', unseen: -3 },
+            { path: 'Elementos enviados', name: 'Elementos enviados', unseen: 0 },
+            { path: 'Elementos eliminados', name: 'Elementos eliminados', unseen: 2 }
+        ]);
+        assert.deepEqual(spanishTabs.map((t) => `${t.kind}:${t.unseen}`), [
+            'inbox:0',
+            'sent:0',
+            'trash:2'
+        ]);
+
+        // 2. saveEmailDraftDetailed protege contra truncamiento mid-HTML de imágenes grandes y QuotaExceededError
+        const originalLS = globalThis.localStorage;
+        try {
+            const store = new Map();
+            globalThis.localStorage = {
+                getItem: (k) => (store.has(k) ? store.get(k) : null),
+                setItem: (k, v) => { store.set(k, String(v)); },
+                removeItem: (k) => { store.delete(k); }
+            };
+
+            assert.equal(saveEmailDraftDetailed('u1', { to: '', subject: '', bodyHtml: '<p></p>' }).reason, 'empty');
+
+            const hugeImg = `<p>Hola mundo</p><img src="data:image/png;base64,${'A'.repeat(260000)}" alt="big" /><p>Fin</p>`;
+            const savedHuge = saveEmailDraftDetailed('u1', { to: 'a@b.com', subject: 'Prueba', bodyHtml: hugeImg });
+            assert.equal(savedHuge.ok, true);
+            const restored = loadEmailDraft('u1');
+            assert.ok(restored);
+            assert.match(restored.bodyHtml, /Hola mundo/);
+            assert.match(restored.bodyHtml, /omitida en borrador local/);
+            assert.equal(restored.bodyHtml.includes('data:image/png'), false);
+            clearEmailDraft('u1');
+
+            globalThis.localStorage = {
+                getItem: () => null,
+                setItem: () => {
+                    const err = new Error('QuotaExceeded');
+                    err.name = 'QuotaExceededError';
+                    throw err;
+                },
+                removeItem: () => {}
+            };
+            const quotaRes = saveEmailDraftDetailed('u1', { to: 'a@b.com', subject: 'Test', bodyHtml: '<p>Hola</p>' });
+            assert.equal(quotaRes.ok, false);
+            assert.equal(quotaRes.reason, 'quota');
+        } finally {
+            globalThis.localStorage = originalLS;
+        }
+
+        // 3. Guardias estructurales de resiliencia y prevención de carreras/cierres accidentales
+        const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+        const editorSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/RichEmailEditor.jsx'), 'utf8');
+        const composeSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/ComposeEmailModal.jsx'), 'utf8');
+        const sendDocSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/SendDocumentEmailModal.jsx'), 'utf8');
+        const previewSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/EmailAttachmentPreviewModal.jsx'), 'utf8');
+        const configModalSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/EmailConfigModal.jsx'), 'utf8');
+        const clientSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/EmailClient.jsx'), 'utf8');
+
+        assert.match(editorSrc, /plainDirtyRef/);
+        assert.match(editorSrc, /sourceTextareaRef/);
+        assert.match(editorSrc, /plainTextareaRef/);
+        assert.match(composeSrc, /backdropMouseDownRef/);
+        assert.match(composeSrc, /requestSafeClose/);
+        assert.match(composeSrc, /saveEmailDraftDetailed/);
+        assert.match(composeSrc, /navigator\.onLine === false/);
+        assert.match(sendDocSrc, /backdropMouseDownRef/);
+        assert.match(previewSrc, /data-email-preview-modal="true"/);
+        assert.match(previewSrc, /stopImmediatePropagation/);
+        assert.match(configModalSrc, /data-email-config-modal="true"/);
+        assert.match(clientSrc, /inboxError/);
+        assert.match(clientSrc, /adjustMailboxUnseen/);
+        assert.match(clientSrc, /flagBusyRef/);
+        assert.match(clientSrc, /kbdNavTimerRef/);
+        assert.match(clientSrc, /visibleSelectedUids/);
+        assert.match(clientSrc, /document\.querySelector\('\.modal-overlay'\)/);
     });
 });

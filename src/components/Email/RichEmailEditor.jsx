@@ -161,6 +161,9 @@ const RichEmailEditor = ({
   minHeight = 190
 }) => {
   const editorRef = useRef(null);
+  const sourceTextareaRef = useRef(null);
+  const plainTextareaRef = useRef(null);
+  const plainDirtyRef = useRef(false);
   const imageInputRef = useRef(null);
   const savedRangeRef = useRef(null);
   const lastResetKeyRef = useRef(null);
@@ -247,6 +250,15 @@ const RichEmailEditor = ({
     const clean = sanitizeEditorHtml(rawHtml);
     if (!clean) return;
 
+    const isHidden = editor.style.display === 'none' || editorMode !== 'wysiwyg';
+    if (isHidden) {
+      editor.insertAdjacentHTML('beforeend', clean);
+      setSourceCode(editor.innerHTML);
+      setPlainTextCode(htmlToPlainText(editor.innerHTML));
+      emitChange();
+      return;
+    }
+
     if (appendAtEnd) {
       editor.focus();
       const sel = window.getSelection();
@@ -283,7 +295,7 @@ const RichEmailEditor = ({
     }
 
     emitChange();
-  }, [restoreSelection, emitChange]);
+  }, [editorMode, restoreSelection, emitChange]);
 
   // Sincronizar innerHTML únicamente cuando cambie resetKey para no perder el cursor al escribir
   useEffect(() => {
@@ -294,6 +306,7 @@ const RichEmailEditor = ({
     editorRef.current.innerHTML = sanitized;
     setSourceCode(sanitized);
     setPlainTextCode(htmlToPlainText(sanitized));
+    plainDirtyRef.current = false;
     setEditorMode('wysiwyg');
     setOpenPopover(null);
     savedRangeRef.current = null;
@@ -306,12 +319,12 @@ const RichEmailEditor = ({
     if (nextMode === editorMode) return;
     setOpenPopover(null);
 
-    // Sincronizar hacia el DOM visual primero si venimos de source o plain
+    // Sincronizar hacia el DOM visual primero solo si hubo ediciones reales (evita destruir tablas al solo previsualizar Texto)
     if (editorMode === 'source' && editorRef.current) {
       const cleaned = sanitizeEditorHtml(sourceCode);
       editorRef.current.innerHTML = cleaned;
       if (typeof onChange === 'function') onChange(cleaned);
-    } else if (editorMode === 'plain' && editorRef.current) {
+    } else if (editorMode === 'plain' && plainDirtyRef.current && editorRef.current) {
       const htmlFromPlain = plainTextToHtml(plainTextCode);
       editorRef.current.innerHTML = htmlFromPlain;
       if (typeof onChange === 'function') onChange(htmlFromPlain);
@@ -321,6 +334,7 @@ const RichEmailEditor = ({
     if (nextMode === 'source') {
       setSourceCode(currentHtml);
     } else if (nextMode === 'plain') {
+      plainDirtyRef.current = false;
       setPlainTextCode(htmlToPlainText(currentHtml));
     }
     setEditorMode(nextMode);
@@ -338,6 +352,7 @@ const RichEmailEditor = ({
   };
 
   const handlePlainTextChange = (val) => {
+    plainDirtyRef.current = true;
     setPlainTextCode(val);
     const converted = plainTextToHtml(val);
     if (editorRef.current) {
@@ -358,7 +373,11 @@ const RichEmailEditor = ({
   const execCommand = (command, value = null) => {
     restoreSelection();
     if (typeof document.execCommand === 'function') {
-      document.execCommand(command, false, value);
+      try {
+        document.execCommand(command, false, value);
+      } catch {
+        // Ignorar comandos no soportados por el navegador actual
+      }
     }
     if (editorRef.current && /<font\b/i.test(editorRef.current.innerHTML)) {
       editorRef.current.innerHTML = convertLegacyFontTagsToSpans(editorRef.current.innerHTML);
@@ -452,9 +471,13 @@ const RichEmailEditor = ({
   const applyHighlightColor = (colorValue) => {
     restoreSelection();
     if (typeof document.execCommand === 'function') {
-      const applied = document.execCommand('hiliteColor', false, colorValue);
-      if (!applied) {
-        document.execCommand('backColor', false, colorValue);
+      try {
+        const applied = document.execCommand('hiliteColor', false, colorValue);
+        if (!applied) {
+          document.execCommand('backColor', false, colorValue);
+        }
+      } catch {
+        // Algunos navegadores restringen hiliteColor en selecciones colapsadas
       }
     }
     saveSelection();
@@ -465,7 +488,11 @@ const RichEmailEditor = ({
     setBlockFormat(tagValue);
     restoreSelection();
     if (typeof document.execCommand === 'function') {
-      document.execCommand('formatBlock', false, `<${tagValue}>`);
+      try {
+        document.execCommand('formatBlock', false, `<${tagValue}>`);
+      } catch {
+        // Ignorar si formatBlock falla en nodos no editables
+      }
     }
     saveSelection();
     emitChange();
@@ -597,9 +624,18 @@ const RichEmailEditor = ({
 
   const handleInsertSymbol = (sym) => {
     if (editorMode === 'plain') {
-      handlePlainTextChange(`${plainTextCode}${sym}`);
+      const ta = plainTextareaRef.current;
+      const start = typeof ta?.selectionStart === 'number' ? ta.selectionStart : plainTextCode.length;
+      const end = typeof ta?.selectionEnd === 'number' ? ta.selectionEnd : plainTextCode.length;
+      const nextVal = `${plainTextCode.slice(0, start)}${sym}${plainTextCode.slice(end)}`;
+      handlePlainTextChange(nextVal);
     } else if (editorMode === 'source') {
-      handleSourceChange(`${sourceCode}${escapeHtml(sym)}`);
+      const ta = sourceTextareaRef.current;
+      const encoded = escapeHtml(sym);
+      const start = typeof ta?.selectionStart === 'number' ? ta.selectionStart : sourceCode.length;
+      const end = typeof ta?.selectionEnd === 'number' ? ta.selectionEnd : sourceCode.length;
+      const nextVal = `${sourceCode.slice(0, start)}${encoded}${sourceCode.slice(end)}`;
+      handleSourceChange(nextVal);
     } else {
       insertHtmlAtCursor(escapeHtml(sym));
     }
@@ -1143,6 +1179,7 @@ const RichEmailEditor = ({
       {/* Vista Código Fuente HTML */}
       {editorMode === 'source' && (
         <textarea
+          ref={sourceTextareaRef}
           className="rich-email-source-textarea"
           aria-label="Código fuente HTML del correo"
           value={sourceCode}
@@ -1156,15 +1193,21 @@ const RichEmailEditor = ({
 
       {/* Vista Texto Plano */}
       {editorMode === 'plain' && (
-        <textarea
-          className="rich-email-plain-textarea"
-          aria-label="Cuerpo del mensaje en texto plano"
-          value={plainTextCode}
-          onChange={(e) => handlePlainTextChange(e.target.value)}
-          onKeyDown={handleEditorKeyDown}
-          style={{ minHeight: `${minHeight}px` }}
-          placeholder="Escribe tu mensaje en texto plano..."
-        />
+        <>
+          <div style={{ padding: '0.35rem 0.9rem', fontSize: '0.72rem', color: 'var(--color-text-light)', backgroundColor: 'rgba(var(--color-primary-rgb, 0, 103, 192), 0.06)', borderBottom: '1px solid var(--color-border)' }}>
+            Si solo previsualizas sin escribir, tus tablas y estilos HTML se conservan al volver a HTML. Si editas aquí, se enviará como texto plano.
+          </div>
+          <textarea
+            ref={plainTextareaRef}
+            className="rich-email-plain-textarea"
+            aria-label="Cuerpo del mensaje en texto plano"
+            value={plainTextCode}
+            onChange={(e) => handlePlainTextChange(e.target.value)}
+            onKeyDown={handleEditorKeyDown}
+            style={{ minHeight: `${minHeight}px` }}
+            placeholder="Escribe tu mensaje en texto plano..."
+          />
+        </>
       )}
 
       <div className="rich-email-hint">

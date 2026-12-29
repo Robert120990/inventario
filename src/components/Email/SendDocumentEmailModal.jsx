@@ -89,6 +89,7 @@ const SendDocumentEmailModal = ({
   const [subjectFocused, setSubjectFocused] = useState(false);
   const [isModalDragging, setIsModalDragging] = useState(false);
   const attachBoxRef = useRef(null);
+  const backdropMouseDownRef = useRef(false);
   const wasOpenRef = useRef(false);
   const latestInitPropsRef = useRef({
     entityType,
@@ -160,6 +161,8 @@ const SendDocumentEmailModal = ({
   useEffect(() => {
     if (!isOpen) {
       wasOpenRef.current = false;
+      setIsExpanded(false);
+      setIsModalDragging(false);
       return undefined;
     }
     if (wasOpenRef.current) return undefined;
@@ -217,13 +220,19 @@ const SendDocumentEmailModal = ({
   useEffect(() => {
     if (!isOpen || showConfigModal) return undefined;
     const handleKey = (e) => {
-      if (e.key === 'Escape' && !sending) {
+      if (e.key !== 'Escape' || sending) return;
+      if (typeof document !== 'undefined' && document.querySelector('[data-email-preview-modal="true"], [data-email-config-modal="true"]')) {
+        return;
+      }
+      if (isExpanded) {
+        setIsExpanded(false);
+      } else {
         onClose?.();
       }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, showConfigModal, sending, onClose]);
+  }, [isOpen, showConfigModal, sending, isExpanded, onClose]);
 
   const selectedGeneratedCount = useMemo(
     () => (attachmentOptions || []).filter((opt) => selectedIds[opt.id]).length,
@@ -402,12 +411,21 @@ const SendDocumentEmailModal = ({
     handleAddExtraFiles(dropped);
   };
 
+  const ccCount = splitRecipientTokens(cc).validEmails.length;
+  const bccCount = splitRecipientTokens(bcc).validEmails.length;
+
   return (
     <>
       {createPortal(
         <div
           className="modal-overlay"
-          onClick={() => { if (!sending) onClose?.(); }}
+          onMouseDown={(e) => { backdropMouseDownRef.current = e.target === e.currentTarget; }}
+          onClick={(e) => {
+            if (backdropMouseDownRef.current && e.target === e.currentTarget && !sending) {
+              onClose?.();
+            }
+            backdropMouseDownRef.current = false;
+          }}
           style={{ zIndex: 1300 }}
         >
           <div
@@ -432,7 +450,7 @@ const SendDocumentEmailModal = ({
               <div className="email-compose-header-left">
                 <button
                   type="button"
-                  className="email-compose-header-btn"
+                  className="email-compose-header-btn email-compose-expand-btn"
                   onClick={() => setIsExpanded((prev) => !prev)}
                   title={isExpanded ? 'Restaurar tamaño' : 'Ampliar ventana'}
                   aria-label={isExpanded ? 'Restaurar tamaño' : 'Ampliar ventana'}
@@ -560,17 +578,17 @@ const SendDocumentEmailModal = ({
                         )}
                         <button
                           type="button"
-                          className={`email-compose-mini-toggle${showCcField ? ' is-active' : ''}`}
+                          className={`email-compose-mini-toggle${showCcField || ccCount > 0 ? ' is-active' : ''}`}
                           onClick={() => setShowCcField((prev) => !prev)}
                         >
-                          CC
+                          CC{ccCount > 0 ? ` (${ccCount})` : ''}
                         </button>
                         <button
                           type="button"
-                          className={`email-compose-mini-toggle${showBccField ? ' is-active' : ''}`}
+                          className={`email-compose-mini-toggle${showBccField || bccCount > 0 ? ' is-active' : ''}`}
                           onClick={() => setShowBccField((prev) => !prev)}
                         >
-                          CCO
+                          CCO{bccCount > 0 ? ` (${bccCount})` : ''}
                         </button>
                       </div>
                     )}

@@ -2675,6 +2675,10 @@ input.custom-date-input[type="date"]::-webkit-clear-button {
     border-radius: 16px 16px 0 0;
   }
 
+  .email-compose-expand-btn {
+    display: none !important;
+  }
+
   .email-compose-fields-wrap {
     padding: 0.4rem 0.85rem 0.15rem 0.85rem;
   }
@@ -3225,19 +3229,23 @@ input.custom-date-input[type="date"]::-webkit-clear-button {
 }
 
 @media (max-width: 640px) {
-  .email-tabs-bar {
+  .email-tabs-bar,
+  .email-folder-pills {
     flex-wrap: nowrap;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
-    padding-bottom: 0.25rem;
+    padding-bottom: 0.2rem;
     scrollbar-width: none;
+    max-width: 100%;
   }
 
-  .email-tabs-bar::-webkit-scrollbar {
+  .email-tabs-bar::-webkit-scrollbar,
+  .email-folder-pills::-webkit-scrollbar {
     display: none;
   }
 
-  .email-tabs-bar .btn {
+  .email-tabs-bar .btn,
+  .email-folder-pill {
     flex: 0 0 auto;
     white-space: nowrap;
   }
@@ -3289,6 +3297,26 @@ input.custom-date-input[type="date"]::-webkit-clear-button {
 
   .email-reader-header {
     gap: 0.4rem;
+  }
+
+  .email-compose-accent-header {
+    padding: 0.55rem 0.65rem;
+    gap: 0.4rem;
+  }
+
+  .email-compose-sender-pill {
+    padding: 0.28rem 0.55rem;
+    font-size: 0.75rem;
+  }
+
+  .email-compose-header-btn {
+    min-width: 32px;
+    height: 32px;
+    padding: 0 0.42rem;
+  }
+
+  .email-compose-header-btn.is-send {
+    padding: 0 0.55rem;
   }
 }
 

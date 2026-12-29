@@ -244,12 +244,14 @@ const EmailAttachmentPreviewModal = ({
     if (!isOpen) return undefined;
     const onKey = (e) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation?.();
         if (nestedAttachment) setNestedAttachment(null);
         else onClose?.();
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [isOpen, nestedAttachment, onClose]);
 
   const handleDownloadCurrent = useCallback(() => {
@@ -340,6 +342,7 @@ const EmailAttachmentPreviewModal = ({
   return createPortal(
     <div
       className="modal-overlay"
+      data-email-preview-modal="true"
       onClick={() => onClose?.()}
       style={{ zIndex: 1450 }}
     >

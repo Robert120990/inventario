@@ -7,10 +7,14 @@ const EmailConfigModal = ({ isOpen = true, initialTab = 'account', onClose, onSa
   useEffect(() => {
     if (!isOpen) return undefined;
     const handleKey = (e) => {
-      if (e.key === 'Escape') onClose?.();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation?.();
+        onClose?.();
+      }
     };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
+    window.addEventListener('keydown', handleKey, true);
+    return () => window.removeEventListener('keydown', handleKey, true);
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
@@ -18,6 +22,7 @@ const EmailConfigModal = ({ isOpen = true, initialTab = 'account', onClose, onSa
   return createPortal(
     <div
       className="modal-overlay"
+      data-email-config-modal="true"
       onClick={() => onClose?.()}
       style={{ zIndex: 1350 }}
     >

@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { useInventory } from '../../context/InventoryContext';
+import { confirmAction } from '../Common/ConfirmDialog';
 import RichEmailEditor from './RichEmailEditor';
 import EmailAttachmentsBox from './EmailAttachmentsBox';
 import EmailRecipientsInput from './EmailRecipientsInput';
@@ -32,6 +33,7 @@ import {
   resolveInlineCidImages,
   loadEmailDraft,
   saveEmailDraft,
+  saveEmailDraftDetailed,
   clearEmailDraft,
   sortContactsByPriority
 } from '../../utils/emailSettingsUtils';
@@ -103,6 +105,7 @@ const ComposeEmailModal = ({
   const editorApiRef = useRef(null);
   const attachBoxRef = useRef(null);
   const overflowMenuRef = useRef(null);
+  const backdropMouseDownRef = useRef(false);
   const lastInitKeyRef = useRef(null);
   const fetchedSourcesRef = useRef({ movements: false, daily_cuts: false, insurance_cuts: false });
   const defaultTemplateRef = useRef({ to: '', cc: '', bcc: '', bodyHtml: '' });
@@ -195,6 +198,9 @@ const ComposeEmailModal = ({
     if (!isOpen) {
       lastInitKeyRef.current = null;
       fetchedSourcesRef.current = { movements: false, daily_cuts: false, insurance_cuts: false };
+      setIsExpanded(false);
+      setShowOverflowMenu(false);
+      setIsModalDragging(false);
       return;
     }
     const initKey = `${forwardFrom?.uid || 'none'}::${replyTo?.uid || 'none'}::${replyAll ? '1' : '0'}::${draftOwnerId}`;
@@ -573,6 +579,25 @@ const ComposeEmailModal = ({
     }
   }, [isOpen, showSystemPicker, replyTo, forwardFrom, suggestedSystemSubject, subjectIsAuto, subject]);
 
+  const requestSafeClose = useCallback(async () => {
+    if (sending) return;
+    if (replyTo || forwardFrom) {
+      const normalizePlain = (h) => htmlToPlainText(String(h || '')).replace(/\s+/g, ' ').trim();
+      const hasTypedReply = normalizePlain(bodyHtml) !== normalizePlain(initialHtml) || attachments.length > (Array.isArray(initialAttachments) ? initialAttachments.length : 0);
+      if (hasTypedReply) {
+        const ok = await confirmAction({
+          title: 'Descartar respuesta',
+          message: 'Tienes texto o adjuntos sin enviar en esta respuesta/reenvío. ¿Deseas cerrar y descartar los cambios?',
+          confirmLabel: 'Descartar y cerrar',
+          cancelLabel: 'Seguir editando',
+          variant: 'danger'
+        });
+        if (!ok) return;
+      }
+    }
+    onClose?.();
+  }, [sending, replyTo, forwardFrom, bodyHtml, initialHtml, attachments.length, initialAttachments, onClose]);
+
   useEffect(() => {
     if (!showOverflowMenu) return undefined;
     const handleOutside = (e) => {
@@ -587,17 +612,21 @@ const ComposeEmailModal = ({
   useEffect(() => {
     if (!isOpen) return undefined;
     const onKey = (e) => {
-      if (e.key === 'Escape' && !sending) {
-        if (showOverflowMenu) {
-          setShowOverflowMenu(false);
-        } else {
-          onClose?.();
-        }
+      if (e.key !== 'Escape' || sending) return;
+      if (typeof document !== 'undefined' && document.querySelector('[data-email-preview-modal="true"], [data-email-config-modal="true"]')) {
+        return;
+      }
+      if (showOverflowMenu) {
+        setShowOverflowMenu(false);
+      } else if (isExpanded) {
+        setIsExpanded(false);
+      } else {
+        requestSafeClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, sending, showOverflowMenu, onClose]);
+  }, [isOpen, sending, showOverflowMenu, isExpanded, requestSafeClose]);
 
   const inlineImageBytes = useMemo(() => estimateInlineDataImagesBytes(bodyHtml), [bodyHtml]);
 
@@ -817,23 +846,29 @@ const ComposeEmailModal = ({
     ? 'Reenviar Correo'
     : (replyTo ? (replyAll ? 'Responder a Todos' : 'Responder Correo') : 'Nuevo Correo');
 
+  const ccCount = splitRecipientTokens(cc).validEmails.length;
+  const bccCount = splitRecipientTokens(bcc).validEmails.length;
+
   const handleManualSaveDraft = () => {
     const effTo = mergeRecipientEmail(to, pendingTo) || to;
     const effCc = mergeRecipientEmail(cc, pendingCc) || cc;
     const effBcc = mergeRecipientEmail(bcc, pendingBcc) || bcc;
-    const saved = saveEmailDraft(draftOwnerId, {
+    const res = saveEmailDraftDetailed(draftOwnerId, {
       to: effTo,
       cc: effCc,
       bcc: effBcc,
       subject,
       bodyHtml
     });
-    if (saved) {
-      const nowIso = new Date().toISOString();
-      setDraftSavedAt(nowIso);
+    if (res.ok) {
+      setDraftSavedAt(res.updatedAt || new Date().toISOString());
       toast.success('Borrador guardado en este dispositivo.');
-    } else {
+    } else if (res.reason === 'quota') {
+      toast.error('Almacenamiento local lleno. Reduce imágenes incrustadas o limpia datos del navegador.');
+    } else if (res.reason === 'empty') {
       toast('Escribe un destinatario, asunto o mensaje antes de guardar borrador.');
+    } else {
+      toast.error('No se pudo guardar el borrador en este navegador.');
     }
   };
 
@@ -880,6 +915,14 @@ const ComposeEmailModal = ({
   const handleSubmit = async (e) => {
     e?.preventDefault?.();
     if (sending) return;
+    if (busySystemAction) {
+      toast.error('Espera a que termine de generarse el archivo del sistema antes de enviar.');
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      toast.error('Sin conexión a internet. El envío de correos SMTP requiere conexión activa.');
+      return;
+    }
 
     const pendingToParsed = splitRecipientTokens(pendingTo);
     const pendingCcParsed = splitRecipientTokens(pendingCc);
@@ -958,7 +1001,13 @@ const ComposeEmailModal = ({
   return createPortal(
     <div
       className="modal-overlay"
-      onClick={() => { if (!sending) onClose?.(); }}
+      onMouseDown={(e) => { backdropMouseDownRef.current = e.target === e.currentTarget; }}
+      onClick={(e) => {
+        if (backdropMouseDownRef.current && e.target === e.currentTarget && !sending) {
+          requestSafeClose();
+        }
+        backdropMouseDownRef.current = false;
+      }}
       style={{ zIndex: 1300 }}
     >
       <div
@@ -983,7 +1032,7 @@ const ComposeEmailModal = ({
           <div className="email-compose-header-left">
             <button
               type="button"
-              className="email-compose-header-btn"
+              className="email-compose-header-btn email-compose-expand-btn"
               onClick={() => setIsExpanded((prev) => !prev)}
               title={isExpanded ? 'Restaurar tamaño de ventana' : 'Ampliar ventana de redacción'}
               aria-label={isExpanded ? 'Restaurar tamaño de ventana' : 'Ampliar ventana de redacción'}
@@ -1002,7 +1051,7 @@ const ComposeEmailModal = ({
               type="button"
               className="email-compose-header-btn is-send"
               onClick={handleSubmit}
-              disabled={sending}
+              disabled={sending || Boolean(busySystemAction)}
               title="Enviar correo (Ctrl+Enter)"
               aria-label="Enviar correo"
             >
@@ -1026,7 +1075,7 @@ const ComposeEmailModal = ({
             <button
               type="button"
               className="email-compose-header-btn"
-              onClick={onClose}
+              onClick={requestSafeClose}
               disabled={sending}
               title="Cerrar redacción"
               aria-label="Cerrar redacción"
@@ -1084,19 +1133,19 @@ const ComposeEmailModal = ({
                   <div className="email-compose-cc-triggers" ref={overflowMenuRef} style={{ position: 'relative' }}>
                     <button
                       type="button"
-                      className={`email-compose-mini-toggle${showCcField ? ' is-active' : ''}`}
+                      className={`email-compose-mini-toggle${showCcField || ccCount > 0 ? ' is-active' : ''}`}
                       onClick={() => setShowCcField((prev) => !prev)}
                       title="Mostrar u ocultar campo Con Copia (CC)"
                     >
-                      CC
+                      CC{ccCount > 0 ? ` (${ccCount})` : ''}
                     </button>
                     <button
                       type="button"
-                      className={`email-compose-mini-toggle${showBccField ? ' is-active' : ''}`}
+                      className={`email-compose-mini-toggle${showBccField || bccCount > 0 ? ' is-active' : ''}`}
                       onClick={() => setShowBccField((prev) => !prev)}
                       title="Mostrar u ocultar campo Copia Oculta (CCO)"
                     >
-                      CCO
+                      CCO{bccCount > 0 ? ` (${bccCount})` : ''}
                     </button>
                     <button
                       type="button"
@@ -1698,7 +1747,7 @@ const ComposeEmailModal = ({
               <button
                 type="button"
                 className="btn btn-outline"
-                onClick={onClose}
+                onClick={requestSafeClose}
                 disabled={sending}
                 style={{ fontSize: '0.78rem', padding: '0.38rem 0.72rem' }}
               >

@@ -743,34 +743,59 @@ export const loadEmailDraft = (userId) => {
   }
 };
 
-export const saveEmailDraft = (userId, draft) => {
-  if (typeof localStorage === 'undefined' || !draft || typeof draft !== 'object') return false;
+const stripOversizedInlineImagesForDraft = (html) => String(html || '').replace(
+  /<img\b[^>]*\bsrc\s*=\s*(?:"data:image\/[^"]+"|'data:image\/[^']+')[^>]*>/gi,
+  '<p style="color:#64748b;font-size:12px;">[Imagen incrustada omitida en borrador local por tamaño]</p>'
+);
+
+export const saveEmailDraftDetailed = (userId, draft) => {
+  if (typeof localStorage === 'undefined' || !draft || typeof draft !== 'object') {
+    return { ok: false, reason: 'unavailable' };
+  }
   try {
+    let safeBodyHtml = String(draft.bodyHtml || '');
+    if (safeBodyHtml.length > MAX_EMAIL_DRAFT_CHARS) {
+      safeBodyHtml = stripOversizedInlineImagesForDraft(safeBodyHtml);
+    }
+    if (safeBodyHtml.length > MAX_EMAIL_DRAFT_CHARS) {
+      // Evitar truncar HTML en medio de una etiqueta: convertir a párrafos de texto seguro dentro del límite
+      const plainFallback = safeBodyHtml
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, MAX_EMAIL_DRAFT_CHARS - 200);
+      safeBodyHtml = textToSimpleParagraphs(plainFallback);
+    }
+
     const payload = {
       to: String(draft.to || '').slice(0, 1000),
       cc: String(draft.cc || '').slice(0, 1000),
       bcc: String(draft.bcc || '').slice(0, 1000),
       subject: String(draft.subject || '').slice(0, 300),
-      bodyHtml: String(draft.bodyHtml || '').slice(0, MAX_EMAIL_DRAFT_CHARS),
+      bodyHtml: safeBodyHtml,
       updatedAt: new Date().toISOString()
     };
     const hasMeaningful = Boolean(
       payload.to.trim() ||
       payload.cc.trim() ||
+      payload.bcc.trim() ||
       payload.subject.trim() ||
       payload.bodyHtml.replace(/<[^>]+>/g, '').trim()
     );
     const key = `${EMAIL_DRAFT_PREFIX}${userId || 'anon'}`;
     if (!hasMeaningful) {
       localStorage.removeItem(key);
-      return false;
+      return { ok: false, reason: 'empty' };
     }
     localStorage.setItem(key, JSON.stringify(payload));
-    return true;
-  } catch {
-    return false;
+    return { ok: true, reason: 'saved', updatedAt: payload.updatedAt };
+  } catch (err) {
+    const isQuota = err?.name === 'QuotaExceededError' || err?.code === 22 || err?.code === 1014;
+    return { ok: false, reason: isQuota ? 'quota' : 'error' };
   }
 };
+
+export const saveEmailDraft = (userId, draft) => saveEmailDraftDetailed(userId, draft).ok;
 
 export const clearEmailDraft = (userId) => {
   if (typeof localStorage === 'undefined') return;
@@ -801,8 +826,8 @@ export const getEmailAvatarMeta = (partyOrLabel) => {
   if (partyOrLabel && typeof partyOrLabel === 'object') {
     rawName = String(partyOrLabel.name || '').trim();
     rawAddr = String(partyOrLabel.address || partyOrLabel.email || '').trim();
-  } else {
-    rawName = String(partyOrLabel || '').trim();
+  } else if (partyOrLabel !== null && partyOrLabel !== undefined) {
+    rawName = String(partyOrLabel).trim();
   }
 
   const cleanLabel = rawName
@@ -814,14 +839,16 @@ export const getEmailAvatarMeta = (partyOrLabel) => {
   const sourceForInitials = cleanLabel || rawAddr.split('@')[0] || '?';
   const words = sourceForInitials
     .split(/[\s._-]+/)
-    .map((w) => w.replace(/[^a-zA-Z0-9ÁÉÍÓÚáéíóúÑñ]/g, ''))
+    .map((w) => w.replace(/[^a-zA-Z0-9ÁÉÍÓÚáéíóúÑñÜü]/g, ''))
     .filter(Boolean);
 
   let initials = '?';
   if (words.length >= 2) {
-    initials = `${words[0][0]}${words[1][0]}`.toUpperCase();
+    const firstChar = Array.from(words[0])[0] || '';
+    const secondChar = Array.from(words[1])[0] || '';
+    initials = `${firstChar}${secondChar}`.toUpperCase() || '?';
   } else if (words.length === 1) {
-    initials = words[0].slice(0, 2).toUpperCase();
+    initials = Array.from(words[0]).slice(0, 2).join('').toUpperCase() || '?';
   }
 
   const hashSeed = (rawAddr || sourceForInitials).toLowerCase();
@@ -947,10 +974,10 @@ export const getQuickMailboxTabs = (mailboxes = []) => {
   );
 
   const defs = [
-    { kind: 'inbox', label: 'Recibidos', box: findBy('\\Inbox', /^inbox$/i) || mailboxes[0] },
-    { kind: 'sent', label: 'Enviados', box: findBy('\\Sent', /(^|[./\s_-])(sent|enviados|sent items|sent mail)($|[./\s_-])/i) },
+    { kind: 'inbox', label: 'Recibidos', box: findBy('\\Inbox', /^(inbox|bandeja de entrada)$/i) || mailboxes[0] },
+    { kind: 'sent', label: 'Enviados', box: findBy('\\Sent', /(^|[./\s_-])(sent|enviados|sent items|sent mail|elementos enviados|correos enviados)($|[./\s_-])/i) },
     { kind: 'drafts', label: 'Borradores', box: findBy('\\Drafts', /(^|[./\s_-])(drafts|borradores)($|[./\s_-])/i) },
-    { kind: 'trash', label: 'Papelera', box: findBy('\\Trash', /(^|[./\s_-])(trash|papelera|deleted|bin)($|[./\s_-])/i) }
+    { kind: 'trash', label: 'Papelera', box: findBy('\\Trash', /(^|[./\s_-])(trash|papelera|deleted|elementos eliminados|basura|bin)($|[./\s_-])/i) }
   ];
 
   const seen = new Set();
@@ -964,7 +991,7 @@ export const getQuickMailboxTabs = (mailboxes = []) => {
       path: def.box.path,
       label: def.label,
       kind: def.kind,
-      unseen: Number(def.box.unseen || 0)
+      unseen: Math.max(0, Number(def.box.unseen || 0))
     });
   }
   return out;
