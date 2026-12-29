@@ -1,11 +1,11 @@
 {
   "major": 2,
   "minor": 7,
-  "build": 191,
-  "version": "2.7.191",
-  "displayVersion": "v2.7.191",
+  "build": 193,
+  "version": "2.7.193",
+  "displayVersion": "v2.7.193",
   "shortDisplay": "v2.7",
-  "commit": "a478f45",
-  "timestamp": 1798222368170,
-  "updatedAt": "2026-12-25T18:12:48.170Z"
+  "commit": "1794bf7",
+  "timestamp": 1798556148492,
+  "updatedAt": "2026-12-29T14:55:48.492Z"
 }

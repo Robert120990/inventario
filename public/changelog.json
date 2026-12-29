@@ -1,5 +1,41 @@
 [
   {
+    "id": "1794bf7",
+    "version": "v2.7.193",
+    "commit": "1794bf7",
+    "fullCommit": "1794bf74808bea954105faf2aa6c6b3090375393",
+    "description": "Importar y priorizar contactos de enviados y recibidos (somoscmi y sipesv)",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-29",
+    "time": "08:55",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "feature",
+        "text": "Importar y priorizar contactos de enviados y recibidos (somoscmi y sipesv)"
+      }
+    ]
+  },
+  {
+    "id": "fd484b9",
+    "version": "v2.7.192",
+    "commit": "fd484b9",
+    "fullCommit": "fd484b9a134d4c5530b5c5ab111687d2f9f8f351",
+    "description": "Bump version to v2.7.191",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-25",
+    "time": "12:12",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "improvement",
+        "text": "Bump version to v2.7.191"
+      }
+    ]
+  },
+  {
     "id": "a478f45",
     "version": "v2.7.191",
     "commit": "a478f45",
@@ -152,7 +188,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-12-24",
     "time": "12:43",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -170,7 +206,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-12-23",
     "time": "13:44",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -2664,42 +2700,6 @@
       {
         "type": "improvement",
         "text": "Add insurance report menu item"
-      }
-    ]
-  },
-  {
-    "id": "800625c",
-    "version": "v2.7.43",
-    "commit": "800625c",
-    "fullCommit": "800625c86d02a17c1d123d6c133a305d9a297001",
-    "description": "Register insurance report view",
-    "author": "Ing. Raúl Sosa",
-    "date": "2026-08-11",
-    "time": "22:09",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Register insurance report view"
-      }
-    ]
-  },
-  {
-    "id": "2c0ae2e",
-    "version": "v2.7.42",
-    "commit": "2c0ae2e",
-    "fullCommit": "2c0ae2e62a8f87c95ed3bede3e7928d00442da85",
-    "description": "Add insurance cutoff report",
-    "author": "Ing. Raúl Sosa",
-    "date": "2026-08-11",
-    "time": "22:08",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Add insurance cutoff report"
       }
     ]
   }
