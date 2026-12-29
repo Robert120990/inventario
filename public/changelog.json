@@ -1,5 +1,41 @@
 [
   {
+    "id": "f71b5ec",
+    "version": "v2.7.199",
+    "commit": "f71b5ec",
+    "fullCommit": "f71b5ecd40b4813ebe2103c3b7d1c6e278bc9c9d",
+    "description": "Habilitar notificaciones push para correos recibidos y correos no enviados",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-29",
+    "time": "10:12",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "feature",
+        "text": "Habilitar notificaciones push para correos recibidos y correos no enviados"
+      }
+    ]
+  },
+  {
+    "id": "5b973df",
+    "version": "v2.7.198",
+    "commit": "5b973df",
+    "fullCommit": "5b973df0957e79a39cadb7593395f80d6e93b226",
+    "description": "Bump version to v2.7.197",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-29",
+    "time": "09:13",
+    "isOfficial": true,
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "improvement",
+        "text": "Bump version to v2.7.197"
+      }
+    ]
+  },
+  {
     "id": "077ab34",
     "version": "v2.7.197",
     "commit": "077ab34",
@@ -152,7 +188,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-12-24",
     "time": "13:33",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -170,7 +206,7 @@
     "author": "Ing. Raúl Sosa",
     "date": "2026-12-24",
     "time": "13:29",
-    "isOfficial": true,
+    "isOfficial": false,
     "isGitCommit": true,
     "changes": [
       {
@@ -2664,42 +2700,6 @@
       {
         "type": "improvement",
         "text": "Merge: búsqueda parcial y menú de seguro"
-      }
-    ]
-  },
-  {
-    "id": "672afec",
-    "version": "v2.7.49",
-    "commit": "672afec",
-    "fullCommit": "672afec67a575a8eee25a24b994486219f849678",
-    "description": "Destaca el reporte de corte de seguro en el menú",
-    "author": "Ing. Raúl Sosa",
-    "date": "2026-08-11",
-    "time": "22:27",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Destaca el reporte de corte de seguro en el menú"
-      }
-    ]
-  },
-  {
-    "id": "eb702ca",
-    "version": "v2.7.48",
-    "commit": "eb702ca",
-    "fullCommit": "eb702ca2fa6f91588ab783a289e3f7eeb079cb87",
-    "description": "Mejora la búsqueda por palabras parciales",
-    "author": "Ing. Raúl Sosa",
-    "date": "2026-08-11",
-    "time": "22:27",
-    "isOfficial": false,
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Mejora la búsqueda por palabras parciales"
       }
     ]
   }
