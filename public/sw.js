@@ -1,5 +1,5 @@
 const CACHE_NAME = 'inventario-shell-v5-ondemand';
-const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg', '/pwa-icon.svg'];
+const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg', '/pwa-icon.svg', '/pwa-icon-192.png'];
 
 const isValidStaticAssetResponse = (pathname, response) => {
   if (!response || !response.ok) return false;
@@ -177,8 +177,8 @@ self.addEventListener('push', event => {
   const title = String(payload.title || 'Correo Corporativo — Inventario').slice(0, 120);
   const options = {
     body: String(payload.body || 'Tienes una actualización en tu correo corporativo.').slice(0, 260),
-    icon: payload.icon || '/pwa-icon.svg',
-    badge: payload.badge || '/favicon.svg',
+    icon: payload.icon || '/pwa-icon-192.png',
+    badge: payload.badge || '/pwa-icon-192.png',
     tag: payload.tag || 'inventario-email-push',
     renotify: Boolean(payload.renotify),
     requireInteraction: Boolean(payload.requireInteraction),

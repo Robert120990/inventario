@@ -29,7 +29,7 @@ const emailSendLimiter = rateLimit({
 
 const emailNotifyCheckLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 120,
+    max: 240,
     message: { error: 'Demasiadas verificaciones de notificaciones de correo. Reintentando luego.' },
     standardHeaders: true,
     legacyHeaders: false
@@ -68,7 +68,8 @@ const FALLBACK_PREFERENCES = {
     autoIncludeTable: false,
     pushNotifyIncoming: true,
     pushNotifyFailed: true,
-    pushCheckIntervalMinutes: 2
+    pushSoundEnabled: true,
+    pushCheckIntervalMinutes: 1
 };
 
 const hasCredentialTargetChanged = (existing, { email, authUsername, imapHost, smtpHost }) => {
@@ -183,7 +184,8 @@ const parseAccountPreferences = (row, globalSettings = FALLBACK_GLOBAL_SETTINGS)
             autoIncludeTable: Boolean(parsed.autoIncludeTable),
             pushNotifyIncoming: parsed.pushNotifyIncoming !== false,
             pushNotifyFailed: parsed.pushNotifyFailed !== false,
-            pushCheckIntervalMinutes: [0, 1, 2, 5, 10].includes(pushIntervalRaw)
+            pushSoundEnabled: parsed.pushSoundEnabled !== false,
+            pushCheckIntervalMinutes: [0, 0.5, 1, 2, 5, 10].includes(pushIntervalRaw)
                 ? pushIntervalRaw
                 : FALLBACK_PREFERENCES.pushCheckIntervalMinutes
         };
@@ -1132,14 +1134,15 @@ export const registerEmailRoutes = (router) => {
             let failedEmails = [];
             if (prefs.pushNotifyFailed !== false && hasValidFailedSince) {
                 try {
-                    const sqlSince = parsedFailedDate.toISOString().slice(0, 19).replace('T', ' ');
+                    // Comparar por UNIX_TIMESTAMP(created_at) para evitar desfases entre zona horaria MySQL y UTC
+                    const sinceEpochSec = Math.floor(parsedFailedDate.getTime() / 1000);
                     const [failedRows] = await pool.query(
                         `SELECT id, to_emails, subject, error_message, created_at
                          FROM email_send_history
-                         WHERE userId = ? AND status = 'FAILED' AND created_at > ?
+                         WHERE userId = ? AND status = 'FAILED' AND UNIX_TIMESTAMP(created_at) >= ?
                          ORDER BY created_at DESC
                          LIMIT 5`,
-                        [req.user.id, sqlSince]
+                        [req.user.id, sinceEpochSec]
                     );
                     failedEmails = (failedRows || []).map((r) => ({
                         id: r.id,

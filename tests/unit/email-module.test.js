@@ -40,7 +40,8 @@ import {
     loadEmailPushState,
     saveEmailPushState,
     showSystemPushNotification,
-    notifyEmailSendFailed
+    notifyEmailSendFailed,
+    updateUnreadDesktopBadge
 } from '../../src/utils/emailPushNotifications.js';
 import {
     renderEmailTemplate,
@@ -1805,11 +1806,19 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
     });
 
     it('Notificaciones Push de Correo: detección IMAP ligera (checkNewInboxMessages), alertas de correo no enviado, SW y payloads', async () => {
-        // 1. Preferencias de push normalizadas con validación estricta de intervalos
+        // 1. Preferencias de push y escritorio normalizadas con validación estricta de intervalos (incl. 30 s = 0.5)
         const prefsDefault = normalizeUserEmailPreferences({});
         assert.equal(prefsDefault.pushNotifyIncoming, true);
         assert.equal(prefsDefault.pushNotifyFailed, true);
-        assert.equal(prefsDefault.pushCheckIntervalMinutes, 2);
+        assert.equal(prefsDefault.pushSoundEnabled, true);
+        assert.equal(prefsDefault.pushCheckIntervalMinutes, 1);
+
+        const prefsFast = normalizeUserEmailPreferences({
+            pushSoundEnabled: false,
+            pushCheckIntervalMinutes: 0.5
+        });
+        assert.equal(prefsFast.pushSoundEnabled, false);
+        assert.equal(prefsFast.pushCheckIntervalMinutes, 0.5);
 
         const prefsInvalid = normalizeUserEmailPreferences({
             pushNotifyIncoming: false,
@@ -1818,7 +1827,7 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
         });
         assert.equal(prefsInvalid.pushNotifyIncoming, false);
         assert.equal(prefsInvalid.pushNotifyFailed, true);
-        assert.equal(prefsInvalid.pushCheckIntervalMinutes, 2);
+        assert.equal(prefsInvalid.pushCheckIntervalMinutes, 1);
 
         // 2. checkNewInboxMessages: línea base inicial no dispara alertas viejas, fast-path sin FETCH y filtro estricto uid > sinceUid
         const baseCfg = {
@@ -1972,25 +1981,39 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
         assert.equal(failPayload.data.tab, 'history');
         assert.match(failPayload.body, /SMTP timeout/);
 
-        // Simular entorno browser con Notification granted y SW showNotification
+        // Simular entorno escritorio (new window.Notification nativo) + respaldo móvil/Android (Service Worker) + badge de escritorio
         const origWindow = globalThis.window;
         const origNavigator = globalThis.navigator;
+        const origDocument = globalThis.document;
         const origLS = globalThis.localStorage;
         try {
             const store = new Map();
+            const desktopShown = [];
             const swShown = [];
+            let appBadgeValue = null;
             globalThis.localStorage = {
                 getItem: (k) => (store.has(k) ? store.get(k) : null),
                 setItem: (k, v) => { store.set(k, String(v)); },
                 removeItem: (k) => { store.delete(k); }
             };
+            globalThis.document = { title: 'Inventario Corporativo' };
+
+            function FakeDesktopNotification(title, opts) {
+                desktopShown.push({ title, opts });
+                this.close = () => {};
+            }
+            FakeDesktopNotification.permission = 'granted';
+
             globalThis.window = {
-                Notification: { permission: 'granted' },
-                dispatchEvent: () => {}
+                Notification: FakeDesktopNotification,
+                dispatchEvent: () => {},
+                focus: () => {}
             };
             Object.defineProperty(globalThis, 'navigator', {
                 configurable: true,
                 value: {
+                    setAppBadge: async (n) => { appBadgeValue = n; },
+                    clearAppBadge: async () => { appBadgeValue = 0; },
                     serviceWorker: {
                         getRegistration: async () => ({
                             showNotification: async (title, opts) => { swShown.push({ title, opts }); }
@@ -1999,11 +2022,37 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
                 }
             });
 
-            const pushRes = await showSystemPushNotification(singlePayload);
-            assert.equal(pushRes.shown, true);
-            assert.equal(pushRes.via, 'service-worker');
-            assert.equal(swShown.length, 1);
+            // 4a. Canal nativo de Escritorio (Windows/macOS) con icono PNG 192x192
+            const desktopRes = await showSystemPushNotification(singlePayload);
+            assert.equal(desktopRes.shown, true);
+            assert.equal(desktopRes.via, 'desktop-notification');
+            assert.equal(desktopShown.length, 1);
+            assert.equal(desktopShown[0].opts.icon, '/pwa-icon-192.png');
+            assert.equal(desktopShown[0].opts.silent, false);
 
+            // 4b. Respaldo Service Worker cuando el constructor lanza TypeError (ej. Android Chrome / PWA móvil)
+            function ThrowingMobileNotification() {
+                throw new TypeError('Illegal constructor');
+            }
+            ThrowingMobileNotification.permission = 'granted';
+            globalThis.window.Notification = ThrowingMobileNotification;
+
+            const swRes = await showSystemPushNotification(singlePayload);
+            assert.equal(swRes.shown, true);
+            assert.equal(swRes.via, 'service-worker');
+            assert.equal(swShown.length, 1);
+            assert.equal(swShown[0].opts.icon, '/pwa-icon-192.png');
+
+            // 4c. Badge de pestaña y barra de tareas
+            updateUnreadDesktopBadge(4);
+            assert.equal(globalThis.document.title, '(4) Inventario Corporativo');
+            assert.equal(appBadgeValue, 4);
+            updateUnreadDesktopBadge(0);
+            assert.equal(globalThis.document.title, 'Inventario Corporativo');
+            assert.equal(appBadgeValue, 0);
+
+            // 4d. Deduplicación de correo fallido
+            globalThis.window.Notification = FakeDesktopNotification;
             const failPush = await notifyEmailSendFailed({
                 to: 'cliente@empresa.com',
                 subject: 'Corte',
@@ -2011,7 +2060,8 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
                 userId: 7,
                 email: 'ops@sipesv.com',
                 historyId: 'fail-77',
-                enabled: true
+                enabled: true,
+                playSound: false
             });
             assert.equal(failPush.shown, true);
             const pushState = loadEmailPushState(7, 'ops@sipesv.com');
@@ -2020,20 +2070,26 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
             assert.equal(loadEmailPushState(7, 'ops@sipesv.com').lastSeenUid, 104);
         } finally {
             globalThis.window = origWindow;
+            globalThis.document = origDocument;
             Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNavigator });
             globalThis.localStorage = origLS;
         }
 
-        // 5. Verificar Service Worker (push + notificationclick) y montaje de EmailPushWatcher en App.jsx
+        // 5. Verificar icono PNG real para Windows, corrección UNIX_TIMESTAMP, SW y montaje en UI
         const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
         const swSrc = fs.readFileSync(path.join(rootDir, 'public/sw.js'), 'utf8');
         const appSrc = fs.readFileSync(path.join(rootDir, 'src/App.jsx'), 'utf8');
         const composeSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/ComposeEmailModal.jsx'), 'utf8');
         const sendDocSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/SendDocumentEmailModal.jsx'), 'utf8');
+        const emailRouteSrc = fs.readFileSync(path.join(rootDir, 'server/routes/email.js'), 'utf8');
+        const pngIconBuf = fs.readFileSync(path.join(rootDir, 'public/pwa-icon-192.png'));
 
+        assert.equal(pngIconBuf.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', 'pwa-icon-192.png debe ser un PNG válido para Windows Toast');
+        assert.match(emailRouteSrc, /UNIX_TIMESTAMP\(created_at\)/);
         assert.match(swSrc, /addEventListener\('push'/);
         assert.match(swSrc, /addEventListener\('notificationclick'/);
         assert.match(swSrc, /EMAIL_NOTIFICATION_CLICK/);
+        assert.match(swSrc, /pwa-icon-192\.png/);
         assert.match(appSrc, /EmailPushWatcher/);
         assert.match(composeSrc, /notifyEmailSendFailed/);
         assert.match(sendDocSrc, /notifyEmailSendFailed/);

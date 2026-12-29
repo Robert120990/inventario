@@ -31,7 +31,13 @@ import {
   getNotificationPermission,
   requestPushNotificationPermission,
   showSystemPushNotification,
-  notifyEmailConfigUpdated
+  playEmailNotificationSound,
+  notifyEmailConfigUpdated,
+  triggerManualEmailPushCheck,
+  loadEmailPushState,
+  saveEmailPushState,
+  buildIncomingEmailNotificationPayload,
+  updateUnreadDesktopBadge
 } from '../../utils/emailPushNotifications';
 import {
   fetchEmailAttachmentBytes,
@@ -96,6 +102,7 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
 
   const [activeTab, setActiveTab] = useState('inbox'); // 'inbox' | 'history' | 'settings'
   const [pushPerm, setPushPerm] = useState(() => getNotificationPermission());
+  const [hidePushBanner, setHidePushBanner] = useState(false);
   const [config, setConfig] = useState(null);
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [showConfigModal, setShowConfigModal] = useState(false);
@@ -140,10 +147,12 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
   const inboxLimitRef = useRef(30);
   const serverSearchRef = useRef('');
   const quickFilterRef = useRef('all');
+  const configRef = useRef(null);
 
   useEffect(() => {
+    configRef.current = config;
     inboxLimitRef.current = Number(config?.preferences?.inboxLimit || 30);
-  }, [config?.preferences?.inboxLimit]);
+  }, [config]);
 
   useEffect(() => {
     serverSearchRef.current = serverSearchActive;
@@ -195,7 +204,12 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
       const res = await emailApiFetch(`${API_BASE_URL}/api/email/mailboxes`);
       if (!res.ok) return;
       const data = await safeReadJson(res);
-      setMailboxes(Array.isArray(data.mailboxes) ? data.mailboxes : []);
+      const list = Array.isArray(data.mailboxes) ? data.mailboxes : [];
+      setMailboxes(list);
+      const inboxBox = list.find((mb) => mb?.specialUse === '\\Inbox' || /^inbox$/i.test(String(mb?.path || '')));
+      if (inboxBox && typeof inboxBox.unseen === 'number') {
+        updateUnreadDesktopBadge(inboxBox.unseen);
+      }
     } catch {
       // noop
     }
@@ -204,12 +218,21 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
   const adjustMailboxUnseen = useCallback((folderPath, delta) => {
     if (!folderPath || !delta) return;
     const targetLower = String(folderPath).toLowerCase();
-    setMailboxes((prev) => prev.map((mb) => (
-      String(mb?.path || '').toLowerCase() === targetLower
-        ? { ...mb, unseen: Math.max(0, Number(mb.unseen || 0) + delta) }
-        : mb
-    )));
+    setMailboxes((prev) => {
+      const next = prev.map((mb) => (
+        String(mb?.path || '').toLowerCase() === targetLower
+          ? { ...mb, unseen: Math.max(0, Number(mb.unseen || 0) + delta) }
+          : mb
+      ));
+      const inboxBox = next.find((mb) => mb?.specialUse === '\\Inbox' || /^inbox$/i.test(String(mb?.path || '')));
+      if (inboxBox && typeof inboxBox.unseen === 'number') {
+        updateUnreadDesktopBadge(inboxBox.unseen);
+      }
+      return next;
+    });
   }, []);
+
+  const currentUserId = currentUser?.id || null;
 
   const loadMessages = useCallback(async (folder = 'INBOX', limitOverride, opts = {}) => {
     const reqId = ++folderReqSeqRef.current;
@@ -265,6 +288,47 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
         });
       } else {
         setMessages(incoming);
+        // Sincronizar línea base y disparar notificación de escritorio inmediata si al recargar INBOX entraron correos nuevos
+        if (
+          String(folder || '').toUpperCase() === 'INBOX'
+          && !serverSearch
+          && filterMode === 'all'
+          && incoming.length > 0
+          && configRef.current?.email
+          && currentUserId
+        ) {
+          const mailAddr = configRef.current.email;
+          const prefs = configRef.current.preferences || {};
+          const prevState = loadEmailPushState(currentUserId, mailAddr);
+          const maxUid = incoming.reduce((mx, m) => Math.max(mx, Number(m?.uid || 0)), 0);
+          if (prevState.lastSeenUid > 0 && maxUid > prevState.lastSeenUid) {
+            const notifiedSet = new Set(prevState.notifiedUids.map((u) => Number(u)));
+            const freshUnread = incoming.filter(
+              (m) => Number(m?.uid || 0) > prevState.lastSeenUid && !m.isSeen && !notifiedSet.has(Number(m.uid))
+            );
+            saveEmailPushState(currentUserId, mailAddr, {
+              lastSeenUid: maxUid,
+              notifiedUids: [...prevState.notifiedUids, ...freshUnread.map((m) => Number(m.uid))],
+              lastPollAt: Date.now()
+            });
+            if (freshUnread.length > 0 && prefs.pushNotifyIncoming !== false) {
+              const payload = buildIncomingEmailNotificationPayload(freshUnread, mailAddr);
+              if (payload) {
+                if (getNotificationPermission() === 'granted') {
+                  showSystemPushNotification({
+                    ...payload,
+                    playSound: prefs.pushSoundEnabled !== false,
+                    soundKind: 'incoming'
+                  });
+                } else if (prefs.pushSoundEnabled !== false) {
+                  playEmailNotificationSound('incoming');
+                }
+              }
+            }
+          } else if (prevState.lastSeenUid === 0 && maxUid > 0) {
+            saveEmailPushState(currentUserId, mailAddr, { lastSeenUid: maxUid });
+          }
+        }
       }
       setTotalInFolder(Number(data.total ?? incoming.length));
       setHasMoreMessages(Boolean(data.hasMore));
@@ -281,7 +345,7 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
         setLoadingMoreMessages(false);
       }
     }
-  }, []);
+  }, [currentUserId]);
 
   useEffect(() => {
     loadMessagesRef.current = loadMessages;
@@ -362,38 +426,46 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
     const current = getNotificationPermission();
     setPushPerm(current);
     if (current === 'unsupported') {
-      toast.error('Este navegador no soporta notificaciones push nativas.');
+      toast.error('Este navegador no soporta notificaciones de escritorio.');
       return;
     }
     if (current === 'denied') {
-      toast.error('Notificaciones bloqueadas por el navegador. Habilítalas desde el candado de la barra de direcciones.');
+      toast.error('Notificaciones bloqueadas en el navegador. Haz clic en el icono de candado junto a la URL y permite Notificaciones.');
       return;
     }
     if (current === 'granted') {
       const shown = await showSystemPushNotification({
-        title: 'Notificaciones Push activas',
-        body: 'Recibirás alertas al llegar nuevos correos o cuando un correo no se pueda enviar.',
-        tag: `inv-email-push-check-${Date.now()}`,
-        data: { view: 'email', tab: 'inbox' }
+        title: 'Notificaciones de Escritorio activas',
+        body: 'Recibirás avisos en tu escritorio al llegar nuevos correos o cuando un envío falle.',
+        tag: `inv-email-desktop-test-${Date.now()}`,
+        data: { view: 'email', tab: 'inbox' },
+        playSound: config?.preferences?.pushSoundEnabled !== false,
+        soundKind: 'incoming'
       });
+      triggerManualEmailPushCheck();
       if (shown.shown) {
-        toast.success('Notificaciones Push activas (aviso de prueba enviado).');
+        toast.success('Aviso de prueba enviado al escritorio. Si no ves el globo, verifica que "No molestar" de Windows esté desactivado.');
+      } else {
+        toast.error('El sistema operativo o navegador no permitió mostrar la notificación de escritorio.');
       }
       return;
     }
     const res = await requestPushNotificationPermission();
     setPushPerm(res.permission);
     if (res.permission === 'granted') {
-      toast.success('Notificaciones Push activadas para correo recibido y correo no enviado.');
+      setHidePushBanner(true);
+      toast.success('Notificaciones de escritorio activadas para correos recibidos y no enviados.');
       notifyEmailConfigUpdated();
-      showSystemPushNotification({
-        title: 'Notificaciones Push activadas',
-        body: 'Te avisaremos al recibir correos nuevos o si un envío falla.',
-        tag: 'inv-email-push-enabled',
-        data: { view: 'email', tab: 'inbox' }
+      await showSystemPushNotification({
+        title: 'Notificaciones de Escritorio activadas',
+        body: 'Te avisaremos en tu escritorio al recibir correos nuevos o si un envío falla.',
+        tag: 'inv-email-desktop-enabled',
+        data: { view: 'email', tab: 'inbox' },
+        playSound: true,
+        soundKind: 'incoming'
       });
     } else if (res.permission === 'denied') {
-      toast.error('Permiso denegado. Puedes cambiarlo desde la configuración del navegador.');
+      toast.error('Permiso denegado. Puedes cambiarlo desde el candado de la barra de direcciones.');
     }
   };
 
@@ -978,14 +1050,14 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
           {pushPerm !== 'unsupported' && (
             <button
               type="button"
-              className="btn btn-outline"
+              className={`btn ${pushPerm === 'default' ? 'btn-primary' : 'btn-outline'}`}
               onClick={handleTogglePushButton}
               title={
                 pushPerm === 'granted'
-                  ? 'Notificaciones Push activas (clic para probar aviso)'
+                  ? 'Notificaciones de escritorio activas (clic para probar aviso y verificar correos)'
                   : (pushPerm === 'denied'
                     ? 'Notificaciones bloqueadas en el navegador'
-                    : 'Activar notificaciones push al recibir correos o si falla un envío')
+                    : 'Activar notificaciones en escritorio al recibir correos o si falla un envío')
               }
               style={
                 pushPerm === 'granted'
@@ -994,7 +1066,7 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
               }
             >
               {pushPerm === 'granted' ? <BellRing size={16} /> : (pushPerm === 'denied' ? <BellOff size={16} /> : <Bell size={16} />)}
-              <span>{pushPerm === 'granted' ? 'Push Activo' : (pushPerm === 'denied' ? 'Push Bloqueado' : 'Activar Push')}</span>
+              <span>{pushPerm === 'granted' ? 'Escritorio Activo' : (pushPerm === 'denied' ? 'Push Bloqueado' : 'Activar en Escritorio')}</span>
             </button>
           )}
           <button
@@ -1021,6 +1093,50 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
           )}
         </div>
       </div>
+
+      {/* Banner visible para activar notificaciones de escritorio en 1 clic */}
+      {config?.isConfigured && pushPerm === 'default' && !hidePushBanner && activeTab === 'inbox' && (
+        <div
+          style={{
+            marginBottom: '0.85rem',
+            padding: '0.65rem 0.95rem',
+            borderRadius: 'var(--radius)',
+            backgroundColor: 'rgba(var(--color-primary-rgb, 0, 103, 192), 0.1)',
+            border: '1px solid rgba(var(--color-primary-rgb, 0, 103, 192), 0.3)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.75rem',
+            flexWrap: 'wrap'
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', minWidth: 0, flex: '1 1 240px', fontSize: '0.82rem' }}>
+            <BellRing size={18} style={{ color: 'var(--color-primary)', flexShrink: 0 }} />
+            <span>
+              <strong>Notificaciones de Escritorio:</strong> actívalas para recibir avisos nativos en Windows/Mac al instante cuando llegue un correo nuevo o si un correo no se envía.
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexShrink: 0 }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleTogglePushButton}
+              style={{ fontSize: '0.78rem', padding: '0.36rem 0.8rem' }}
+            >
+              <BellRing size={14} /> Activar ahora
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => setHidePushBanner(true)}
+              aria-label="Ocultar aviso de notificaciones"
+              style={{ fontSize: '0.76rem', padding: '0.32rem 0.55rem' }}
+            >
+              Después
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Pestañas */}
       <div className="email-tabs-bar">

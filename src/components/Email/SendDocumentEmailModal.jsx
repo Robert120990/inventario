@@ -294,7 +294,8 @@ const SendDocumentEmailModal = ({
         error: offlineMsg,
         userId: currentUser?.id,
         email: config?.email,
-        enabled: config?.preferences?.pushNotifyFailed !== false
+        enabled: config?.preferences?.pushNotifyFailed !== false,
+        playSound: config?.preferences?.pushSoundEnabled !== false
       });
       return;
     }
@@ -390,7 +391,8 @@ const SendDocumentEmailModal = ({
           error: errMsg,
           userId: currentUser?.id,
           email: config?.email,
-          enabled: config?.preferences?.pushNotifyFailed !== false
+          enabled: config?.preferences?.pushNotifyFailed !== false,
+          playSound: config?.preferences?.pushSoundEnabled !== false
         });
         fetchNotifications?.();
         return;
@@ -408,7 +410,8 @@ const SendDocumentEmailModal = ({
         error: errMsg,
         userId: currentUser?.id,
         email: config?.email,
-        enabled: config?.preferences?.pushNotifyFailed !== false
+        enabled: config?.preferences?.pushNotifyFailed !== false,
+        playSound: config?.preferences?.pushSoundEnabled !== false
       });
     } finally {
       setSending(false);

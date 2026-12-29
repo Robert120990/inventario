@@ -930,7 +930,8 @@ const ComposeEmailModal = ({
         error: offlineMsg,
         userId: currentUser?.id,
         email: emailConfig?.email,
-        enabled: emailConfig?.preferences?.pushNotifyFailed !== false
+        enabled: emailConfig?.preferences?.pushNotifyFailed !== false,
+        playSound: emailConfig?.preferences?.pushSoundEnabled !== false
       });
       return;
     }
@@ -1000,7 +1001,8 @@ const ComposeEmailModal = ({
           error: errMsg,
           userId: currentUser?.id,
           email: emailConfig?.email,
-          enabled: emailConfig?.preferences?.pushNotifyFailed !== false
+          enabled: emailConfig?.preferences?.pushNotifyFailed !== false,
+          playSound: emailConfig?.preferences?.pushSoundEnabled !== false
         });
         fetchNotifications?.();
         return;
@@ -1021,7 +1023,8 @@ const ComposeEmailModal = ({
         error: netErr,
         userId: currentUser?.id,
         email: emailConfig?.email,
-        enabled: emailConfig?.preferences?.pushNotifyFailed !== false
+        enabled: emailConfig?.preferences?.pushNotifyFailed !== false,
+        playSound: emailConfig?.preferences?.pushSoundEnabled !== false
       });
     } finally {
       setSending(false);

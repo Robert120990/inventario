@@ -79,7 +79,8 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
     autoIncludeTable: false,
     pushNotifyIncoming: true,
     pushNotifyFailed: true,
-    pushCheckIntervalMinutes: 2
+    pushSoundEnabled: true,
+    pushCheckIntervalMinutes: 1
   });
   const [pushPermission, setPushPermission] = useState(() => getNotificationPermission());
 
@@ -153,7 +154,7 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
 
       if (data.preferences && typeof data.preferences === 'object') {
         const pushInt = data.preferences.pushCheckIntervalMinutes === undefined || data.preferences.pushCheckIntervalMinutes === null
-          ? 2
+          ? 1
           : Number(data.preferences.pushCheckIntervalMinutes);
         setPreferences({
           saveToSent: data.preferences.saveToSent !== false,
@@ -164,7 +165,8 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
           autoIncludeTable: Boolean(data.preferences.autoIncludeTable),
           pushNotifyIncoming: data.preferences.pushNotifyIncoming !== false,
           pushNotifyFailed: data.preferences.pushNotifyFailed !== false,
-          pushCheckIntervalMinutes: [0, 1, 2, 5, 10].includes(pushInt) ? pushInt : 2
+          pushSoundEnabled: data.preferences.pushSoundEnabled !== false,
+          pushCheckIntervalMinutes: [0, 0.5, 1, 2, 5, 10].includes(pushInt) ? pushInt : 1
         });
       }
 
@@ -988,12 +990,12 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
                         : (pushPermission === 'denied'
                           ? <BellOff size={15} style={{ color: 'var(--color-danger)' }} />
                           : <Bell size={15} style={{ color: 'var(--color-primary)' }} />)}
-                      Notificaciones Push (Correo Recibido y Correo No Enviado)
+                      Notificaciones de Escritorio y Push (Correo Recibido y No Enviado)
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
                       <span className={`badge ${pushPermission === 'granted' ? 'badge-success' : (pushPermission === 'denied' ? 'badge-danger' : 'badge-gray')}`} style={{ fontSize: '0.71rem' }}>
                         {pushPermission === 'granted'
-                          ? 'Permitidas'
+                          ? 'Escritorio Permitido'
                           : (pushPermission === 'denied'
                             ? 'Bloqueadas en navegador'
                             : (pushPermission === 'unsupported' ? 'No soportado' : 'Pendiente de permiso'))}
@@ -1006,12 +1008,14 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
                             const res = await requestPushNotificationPermission();
                             setPushPermission(res.permission);
                             if (res.permission === 'granted') {
-                              toast.success('Notificaciones push activadas.');
+                              toast.success('Notificaciones de escritorio activadas.');
+                              notifyEmailConfigUpdated();
                               showSystemPushNotification({
-                                title: 'Notificaciones Push activadas',
-                                body: 'Recibirás avisos al llegar nuevos correos o si un envío falla.',
-                                tag: 'inv-email-push-welcome',
-                                data: { view: 'email', tab: 'inbox' }
+                                title: 'Notificaciones de Escritorio activadas',
+                                body: 'Recibirás avisos en Windows/Mac al llegar nuevos correos o si un envío falla.',
+                                tag: 'inv-email-desktop-welcome',
+                                data: { view: 'email', tab: 'inbox' },
+                                playSound: preferences.pushSoundEnabled
                               });
                             } else if (res.permission === 'denied') {
                               toast.error('Permiso bloqueado. Habilita notificaciones en el candado de la barra de direcciones.');
@@ -1019,7 +1023,7 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
                           }}
                           style={{ fontSize: '0.74rem', padding: '0.26rem 0.62rem', minHeight: '28px' }}
                         >
-                          <BellRing size={13} /> Activar Push
+                          <BellRing size={13} /> Activar en Escritorio
                         </button>
                       )}
                       {pushPermission === 'granted' && (
@@ -1028,17 +1032,21 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
                           className="btn btn-outline"
                           onClick={async () => {
                             const shown = await showSystemPushNotification({
-                              title: 'Prueba de notificación push — Correo',
-                              body: 'Las alertas de correo recibido y correo no enviado están funcionando correctamente.',
-                              tag: `inv-email-push-test-${Date.now()}`,
-                              data: { view: 'email', tab: 'inbox' }
+                              title: 'Prueba de notificación de escritorio — Correo',
+                              body: 'Las alertas de correo recibido y correo no enviado están funcionando en tu escritorio.',
+                              tag: `inv-email-desktop-test-${Date.now()}`,
+                              data: { view: 'email', tab: 'inbox' },
+                              playSound: preferences.pushSoundEnabled
                             });
-                            if (shown.shown) toast.success('Notificación de prueba enviada.');
-                            else toast.error('No se pudo mostrar la notificación en este navegador.');
+                            if (shown.shown) {
+                              toast.success('Aviso enviado al escritorio. Si no ves el globo, verifica "No molestar" en Windows.');
+                            } else {
+                              toast.error('No se pudo mostrar la notificación en este navegador.');
+                            }
                           }}
                           style={{ fontSize: '0.74rem', padding: '0.26rem 0.62rem', minHeight: '28px' }}
                         >
-                          Probar aviso
+                          Probar en Escritorio
                         </button>
                       )}
                     </div>
@@ -1056,8 +1064,9 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
                         onChange={(e) => setPreferences((p) => ({ ...p, pushCheckIntervalMinutes: Number(e.target.value) }))}
                         style={{ marginBottom: 0, fontSize: '0.83rem' }}
                       >
-                        <option value={1}>Cada 1 minuto</option>
-                        <option value={2}>Cada 2 minutos (recomendado)</option>
+                        <option value={0.5}>Cada 30 segundos (tiempo real)</option>
+                        <option value={1}>Cada 1 minuto (recomendado)</option>
+                        <option value={2}>Cada 2 minutos</option>
                         <option value={5}>Cada 5 minutos</option>
                         <option value={10}>Cada 10 minutos</option>
                         <option value={0}>Desactivado</option>
@@ -1070,7 +1079,7 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
                           checked={preferences.pushNotifyIncoming}
                           onChange={(e) => setPreferences((p) => ({ ...p, pushNotifyIncoming: e.target.checked }))}
                         />
-                        Notificar al recibir nuevos correos en INBOX
+                        Notificar en escritorio al recibir nuevos correos en INBOX
                       </label>
                       <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', cursor: 'pointer' }}>
                         <input
@@ -1080,8 +1089,19 @@ const EmailSettingsPanel = ({ embedded = false, initialTab = 'account', onSaved,
                         />
                         Notificar inmediatamente cuando un correo no se pueda enviar
                       </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={preferences.pushSoundEnabled}
+                          onChange={(e) => setPreferences((p) => ({ ...p, pushSoundEnabled: e.target.checked }))}
+                        />
+                        Reproducir tono de aviso al llegar correo o fallar un envío
+                      </label>
                     </div>
                   </div>
+                  <p style={{ margin: '0.55rem 0 0', fontSize: '0.72rem', color: 'var(--color-text-light)' }}>
+                    <strong>Consejo Windows / Mac:</strong> si activaste el permiso pero no aparece el globo en la esquina del escritorio, verifica en <em>Configuración de Windows → Sistema → Notificaciones</em> que tu navegador (Chrome/Edge) tenga permisos activos y que el modo <em>No molestar / Asistente de concentración</em> esté apagado.
+                  </p>
                 </div>
 
                 <div className="form-group" style={{ marginBottom: 0 }}>

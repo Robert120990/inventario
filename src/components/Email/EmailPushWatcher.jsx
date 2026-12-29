@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { toast } from 'react-hot-toast';
 import { useInventory } from '../../context/InventoryContext';
 import { emailApiFetch, safeReadJson } from '../../utils/emailSettingsUtils';
@@ -8,7 +8,9 @@ import {
   saveEmailPushState,
   buildIncomingEmailNotificationPayload,
   buildFailedEmailNotificationPayload,
-  showSystemPushNotification
+  showSystemPushNotification,
+  playEmailNotificationSound,
+  updateUnreadDesktopBadge
 } from '../../utils/emailPushNotifications';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
@@ -16,7 +18,7 @@ const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 /**
  * Monitor global ligero de correo en segundo plano:
  * - Detecta nuevos correos recibidos en INBOX y envíos fallidos (no enviados)
- * - Emite notificaciones Push nativas (vía Service Worker o Notification API)
+ * - Emite notificaciones nativas de Escritorio (Windows/macOS) y Push en móvil/PWA + sonido + badge de pestaña/barra de tareas
  * - Escucha clics en notificaciones para abrir directamente Correo Corporativo (Bandeja o Historial)
  */
 const EmailPushWatcher = ({ onOpenEmail }) => {
@@ -33,7 +35,7 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
     fetchNotificationsRef.current = fetchNotifications;
   }, [fetchNotifications]);
 
-  // Escuchar clics desde notificaciones del Service Worker y del fallback window.Notification
+  // Escuchar clics desde notificaciones de Escritorio (window.Notification) y Service Worker
   useEffect(() => {
     const handleOpenPayload = (payload) => {
       if (!payload || typeof payload !== 'object') return;
@@ -84,15 +86,19 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
   const allowEmail = Boolean(userId && canView('email'));
 
   useEffect(() => {
-    if (!allowEmail) return undefined;
+    if (!allowEmail) {
+      updateUnreadDesktopBadge(0);
+      return undefined;
+    }
 
     let cancelled = false;
     let timerId = null;
     let initTimerId = null;
-    let intervalMinutes = 2;
+    let intervalMinutes = 1;
     let configuredEmail = '';
     let pushNotifyIncoming = true;
     let pushNotifyFailed = true;
+    let pushSoundEnabled = true;
 
     const clearTimer = () => {
       if (initTimerId) {
@@ -105,15 +111,16 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
       }
     };
 
-    const runCheck = async () => {
+    const runCheck = async ({ force = false } = {}) => {
       if (cancelled || inFlightRef.current) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      if (!configuredEmail || intervalMinutes <= 0) return;
+      if (!configuredEmail) return;
+      if (!force && intervalMinutes <= 0) return;
       if (!pushNotifyIncoming && !pushNotifyFailed) return;
 
       const prevState = loadEmailPushState(userId, configuredEmail);
-      // Deduplicación entre múltiples pestañas abiertas: evitar sondeos duplicados en < 45 s
-      if (prevState.lastPollAt && (Date.now() - prevState.lastPollAt) < 45 * 1000) {
+      // Deduplicación ligera entre pestañas (12 s); omitida si el usuario solicitó verificación manual
+      if (!force && prevState.lastPollAt && (Date.now() - prevState.lastPollAt) < 12 * 1000) {
         return;
       }
 
@@ -153,17 +160,49 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
           lastPollAt: Date.now()
         });
 
-        // 1. Notificar correos nuevos recibidos (solo si ya existe línea base previa)
+        if (typeof data.unseen === 'number') {
+          updateUnreadDesktopBadge(data.unseen);
+        }
+
+        // 1. Notificar correos nuevos recibidos (escritorio + sonido + toast interactivo)
         if (!data.initialized && pushNotifyIncoming && unseenIncoming.length > 0) {
           const payload = buildIncomingEmailNotificationPayload(unseenIncoming, emailAddr);
           if (payload) {
             if (getNotificationPermission() === 'granted') {
-              showSystemPushNotification(payload);
+              showSystemPushNotification({
+                ...payload,
+                playSound: pushSoundEnabled,
+                soundKind: 'incoming'
+              });
+            } else if (pushSoundEnabled) {
+              playEmailNotificationSound('incoming');
             }
-            toast(
-              `${payload.title}: ${payload.body}`,
-              { icon: '📩', duration: 5000 }
-            );
+
+            toast((t) => (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', maxWidth: '340px' }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontWeight: 700, fontSize: '0.82rem' }}>{payload.title}</div>
+                  <div style={{ fontSize: '0.76rem', opacity: 0.85, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {payload.body}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    toast.dismiss(t.id);
+                    onOpenEmailRef.current?.({
+                      tab: 'inbox',
+                      uid: payload.data?.uid || null,
+                      ts: Date.now()
+                    });
+                  }}
+                  style={{ padding: '0.24rem 0.55rem', fontSize: '0.74rem', minHeight: '28px', flexShrink: 0 }}
+                >
+                  Abrir
+                </button>
+              </div>
+            ), { icon: '📩', duration: 7000 });
           }
           if (typeof CustomEvent === 'function') {
             window.dispatchEvent(new CustomEvent('email:new-messages', {
@@ -182,9 +221,15 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
               historyId: fail.id
             });
             if (getNotificationPermission() === 'granted') {
-              showSystemPushNotification(payload);
+              showSystemPushNotification({
+                ...payload,
+                playSound: pushSoundEnabled,
+                soundKind: 'failed'
+              });
+            } else if (pushSoundEnabled) {
+              playEmailNotificationSound('failed');
             }
-            toast.error(`${payload.title}: ${fail.subject}`, { duration: 6000 });
+            toast.error(`${payload.title}: ${fail.subject}`, { duration: 7000 });
           }
           fetchNotificationsRef.current?.();
         }
@@ -195,7 +240,7 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
       }
     };
 
-    const bootstrapAndSchedule = async () => {
+    const bootstrapAndSchedule = async ({ forceImmediate = false } = {}) => {
       clearTimer();
       if (cancelled) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
@@ -206,22 +251,23 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
         const cfg = await safeReadJson(res);
         if (!cfg || cfg._nonJson || !cfg.isConfigured || !cfg.email || cancelled) {
           configuredEmail = '';
+          updateUnreadDesktopBadge(0);
           return;
         }
         configuredEmail = cfg.email;
         const prefs = cfg.preferences || {};
         pushNotifyIncoming = prefs.pushNotifyIncoming !== false;
         pushNotifyFailed = prefs.pushNotifyFailed !== false;
+        pushSoundEnabled = prefs.pushSoundEnabled !== false;
         const rawInt = prefs.pushCheckIntervalMinutes === undefined || prefs.pushCheckIntervalMinutes === null
-          ? 2
+          ? 1
           : Number(prefs.pushCheckIntervalMinutes);
-        intervalMinutes = [0, 1, 2, 5, 10].includes(rawInt) ? rawInt : 2;
+        intervalMinutes = [0, 0.5, 1, 2, 5, 10].includes(rawInt) ? rawInt : 1;
 
         if (intervalMinutes <= 0 || (!pushNotifyIncoming && !pushNotifyFailed)) {
           return;
         }
 
-        // Inicializar línea base de forma silenciosa tras 4 segundos para no competir con el arranque
         const existingState = loadEmailPushState(userId, configuredEmail);
         if (!existingState.lastFailedCheckAt) {
           saveEmailPushState(userId, configuredEmail, { lastFailedCheckAt: new Date().toISOString() });
@@ -229,12 +275,12 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
 
         initTimerId = setTimeout(() => {
           initTimerId = null;
-          if (!cancelled) runCheck();
-        }, 4000);
+          if (!cancelled) runCheck({ force: forceImmediate });
+        }, forceImmediate ? 250 : 2000);
 
         timerId = setInterval(() => {
           if (!cancelled) runCheck();
-        }, intervalMinutes * 60 * 1000);
+        }, Math.max(30 * 1000, Math.round(intervalMinutes * 60 * 1000)));
       } catch {
         // noop
       }
@@ -243,10 +289,13 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
     bootstrapAndSchedule();
 
     const handleConfigUpdated = () => {
-      bootstrapAndSchedule();
+      bootstrapAndSchedule({ forceImmediate: true });
+    };
+    const handleForceCheck = () => {
+      runCheck({ force: true });
     };
     const handleOnline = () => {
-      runCheck();
+      runCheck({ force: true });
     };
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -255,6 +304,7 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
     };
 
     window.addEventListener('email:config-updated', handleConfigUpdated);
+    window.addEventListener('email:force-check', handleForceCheck);
     window.addEventListener('online', handleOnline);
     document.addEventListener('visibilitychange', handleVisibility);
 
@@ -262,6 +312,7 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
       cancelled = true;
       clearTimer();
       window.removeEventListener('email:config-updated', handleConfigUpdated);
+      window.removeEventListener('email:force-check', handleForceCheck);
       window.removeEventListener('online', handleOnline);
       document.removeEventListener('visibilitychange', handleVisibility);
     };

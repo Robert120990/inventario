@@ -58,7 +58,7 @@ export const MAX_HTML_BODY_BYTES = 2 * 1024 * 1024; // 2 MB
 
 const VALID_TEMPLATE_KEYS = ['daily_cut', 'insurance_cut', 'summary', 'movement', 'movements_list'];
 const ALLOWED_AUTO_REFRESH = new Set([0, 2, 5, 10]);
-const ALLOWED_PUSH_INTERVALS = new Set([0, 1, 2, 5, 10]);
+const ALLOWED_PUSH_INTERVALS = new Set([0, 0.5, 1, 2, 5, 10]);
 
 export const DEFAULT_EMAIL_GLOBAL_SETTINGS = {
     defaultImapHost: 'box5644.bluehost.com',
@@ -85,7 +85,8 @@ export const DEFAULT_USER_EMAIL_PREFERENCES = {
     autoIncludeTable: false,
     pushNotifyIncoming: true,
     pushNotifyFailed: true,
-    pushCheckIntervalMinutes: 2
+    pushSoundEnabled: true,
+    pushCheckIntervalMinutes: 1
 };
 
 const normalizeDomainList = (raw) => {
@@ -146,7 +147,7 @@ export function normalizeUserEmailPreferences(raw = {}) {
     const parsedRefresh = Number.parseInt(String(src.autoRefreshMinutes ?? 0), 10);
     const parsedPushInterval = src.pushCheckIntervalMinutes === undefined || src.pushCheckIntervalMinutes === null
         ? DEFAULT_USER_EMAIL_PREFERENCES.pushCheckIntervalMinutes
-        : Number.parseInt(String(src.pushCheckIntervalMinutes), 10);
+        : Number(src.pushCheckIntervalMinutes);
     return {
         saveToSent: src.saveToSent !== false && src.saveToSent !== 0 && src.saveToSent !== '0',
         sentFolder: sanitizeHeaderValue(src.sentFolder || '', 120),
@@ -156,6 +157,7 @@ export function normalizeUserEmailPreferences(raw = {}) {
         autoIncludeTable: Boolean(src.autoIncludeTable),
         pushNotifyIncoming: src.pushNotifyIncoming !== false && src.pushNotifyIncoming !== 0 && src.pushNotifyIncoming !== '0',
         pushNotifyFailed: src.pushNotifyFailed !== false && src.pushNotifyFailed !== 0 && src.pushNotifyFailed !== '0',
+        pushSoundEnabled: src.pushSoundEnabled !== false && src.pushSoundEnabled !== 0 && src.pushSoundEnabled !== '0',
         pushCheckIntervalMinutes: ALLOWED_PUSH_INTERVALS.has(parsedPushInterval)
             ? parsedPushInterval
             : DEFAULT_USER_EMAIL_PREFERENCES.pushCheckIntervalMinutes

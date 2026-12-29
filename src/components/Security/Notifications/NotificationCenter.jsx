@@ -99,33 +99,37 @@ const NotificationCenter = () => {
                 }
                 if (pushPerm === 'granted') {
                   const res = await showSystemPushNotification({
-                    title: 'Notificaciones Push activas',
-                    body: 'Recibirás alertas al llegar nuevos correos o cuando un correo no se pueda enviar.',
+                    title: 'Notificaciones de Escritorio activas',
+                    body: 'Recibirás alertas en tu escritorio al llegar nuevos correos o cuando un correo no se pueda enviar.',
                     tag: `inv-notif-test-${Date.now()}`,
-                    data: { view: 'email', tab: 'inbox' }
+                    data: { view: 'email', tab: 'inbox' },
+                    playSound: true
                   });
-                  if (res.shown) toast.success('Notificación push de prueba enviada.');
+                  if (res.shown) {
+                    toast.success('Notificación enviada al escritorio. Si no ves el globo, verifica "No molestar" en Windows.');
+                  }
                   return;
                 }
                 const res = await requestPushNotificationPermission();
                 setPushPerm(res.permission);
                 if (res.permission === 'granted') {
-                  toast.success('Notificaciones Push activadas para correo recibido y correo no enviado.');
+                  toast.success('Notificaciones de Escritorio activadas para correo recibido y correo no enviado.');
                   showSystemPushNotification({
-                    title: 'Notificaciones Push activadas',
-                    body: 'Ahora recibirás alertas de correo recibido y correos no enviados.',
+                    title: 'Notificaciones de Escritorio activadas',
+                    body: 'Ahora recibirás alertas en tu escritorio de correo recibido y correos no enviados.',
                     tag: 'inv-notif-welcome',
-                    data: { view: 'email', tab: 'inbox' }
+                    data: { view: 'email', tab: 'inbox' },
+                    playSound: true
                   });
                 } else if (res.permission === 'denied') {
                   toast.error('Permiso denegado por el navegador.');
                 }
               }}
               style={pushPerm === 'granted' ? { color: 'var(--color-success)', borderColor: 'var(--color-success)' } : undefined}
-              title={pushPerm === 'granted' ? 'Clic para enviar una notificación push de prueba' : 'Activar notificaciones push del navegador'}
+              title={pushPerm === 'granted' ? 'Clic para enviar una notificación de prueba al escritorio' : 'Activar notificaciones de escritorio del navegador'}
             >
               {pushPerm === 'granted' ? <BellRing size={16} /> : (pushPerm === 'denied' ? <BellOff size={16} /> : <Bell size={16} />)}
-              {pushPerm === 'granted' ? 'Push Activo' : (pushPerm === 'denied' ? 'Push Bloqueado' : 'Activar Push')}
+              {pushPerm === 'granted' ? 'Escritorio Activo' : (pushPerm === 'denied' ? 'Push Bloqueado' : 'Activar en Escritorio')}
             </button>
           )}
           <button type="button" className="btn btn-outline" onClick={handleMarkAll}>

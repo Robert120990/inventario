@@ -1,5 +1,6 @@
 const PUSH_STATE_PREFIX = 'inv_email_push_state_v1_';
 const MAX_TRACKED_IDS = 80;
+const DESKTOP_ICON_URL = '/pwa-icon-192.png';
 
 const sanitizeNotificationText = (value, maxLen = 180) => String(value ?? '')
   .replace(/[\r\n\t]+/g, ' ')
@@ -96,7 +97,7 @@ export const buildIncomingEmailNotificationPayload = (messages = [], mailboxEmai
     const msg = list[0];
     const sender = sanitizeNotificationText(msg?.from?.name || msg?.from?.address || 'Nuevo remitente', 80);
     const subject = sanitizeNotificationText(msg?.subject || '(Sin asunto)', 130);
-    const attSuffix = msg?.hasAttachments ? ' 📎' : '';
+    const attSuffix = msg?.hasAttachments ? ' (con adjunto)' : '';
     return {
       title: `Nuevo correo de ${sender}`,
       body: `${subject}${attSuffix}`,
@@ -145,8 +146,72 @@ export const buildFailedEmailNotificationPayload = ({ to = '', subject = '', err
 };
 
 /**
- * Muestra una notificación push nativa usando el Service Worker (PWA / escritorio / móvil)
- * con respaldo directo a `new Notification(...)` cuando el SW no está activo (p. ej. desarrollo local).
+ * Reproduce un aviso sonoro discreto con Web Audio API (sin archivos MP3 externos).
+ */
+export const playEmailNotificationSound = (kind = 'incoming') => {
+  if (typeof window === 'undefined') return false;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return false;
+  try {
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const notes = kind === 'failed'
+      ? [{ freq: 392, start: 0, dur: 0.14 }, { freq: 311, start: 0.16, dur: 0.2 }]
+      : [{ freq: 659.25, start: 0, dur: 0.11 }, { freq: 880, start: 0.12, dur: 0.16 }];
+
+    for (const n of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = kind === 'failed' ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(n.freq, now + n.start);
+      gain.gain.setValueAtTime(0.001, now + n.start);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + n.start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + n.start + n.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + n.start);
+      osc.stop(now + n.start + n.dur + 0.02);
+    }
+    setTimeout(() => {
+      try { ctx.close?.(); } catch { /* noop */ }
+    }, 600);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+let baseDocumentTitle = null;
+
+/**
+ * Actualiza el contador de correos no leídos en el título de la pestaña y el badge de barra de tareas (Windows/macOS/PWA).
+ */
+export const updateUnreadDesktopBadge = (count = 0) => {
+  const n = Math.max(0, Number.parseInt(String(count || 0), 10) || 0);
+  if (typeof document !== 'undefined') {
+    if (baseDocumentTitle === null) {
+      baseDocumentTitle = String(document.title || 'Inventario').replace(/^\(\d+\)\s*/, '').trim() || 'Inventario';
+    }
+    document.title = n > 0 ? `(${n}) ${baseDocumentTitle}` : baseDocumentTitle;
+  }
+  if (typeof navigator !== 'undefined') {
+    try {
+      if (n > 0 && typeof navigator.setAppBadge === 'function') {
+        navigator.setAppBadge(n).catch?.(() => {});
+      } else if (n === 0 && typeof navigator.clearAppBadge === 'function') {
+        navigator.clearAppBadge().catch?.(() => {});
+      }
+    } catch {
+      // noop
+    }
+  }
+};
+
+/**
+ * Emite una notificación nativa de Escritorio (Windows 10/11 Action Center, macOS Notification Center)
+ * y Push en móviles/PWA:
+ * - En escritorio usa directamente `new window.Notification(...)` con icono PNG 192x192 para entrega inmediata sin depender de SW inactivo.
+ * - En móviles/Android Chrome (donde el constructor está restringido) o cuando no existe constructor, recurre automáticamente a `ServiceWorkerRegistration.showNotification(...)`.
  */
 export const showSystemPushNotification = async ({
   title,
@@ -154,55 +219,70 @@ export const showSystemPushNotification = async ({
   tag = 'inv-email-push',
   data = { view: 'email', tab: 'inbox' },
   requireInteraction = false,
-  renotify = true
+  renotify = true,
+  playSound = false,
+  soundKind = 'incoming'
 } = {}) => {
-  if (!title || getNotificationPermission() !== 'granted') {
-    return { shown: false, reason: getNotificationPermission() };
+  if (!title) return { shown: false, reason: 'empty' };
+
+  if (playSound) {
+    playEmailNotificationSound(soundKind);
   }
 
-  const options = {
-    body: sanitizeNotificationText(body, 260),
-    icon: '/pwa-icon.svg',
-    badge: '/favicon.svg',
-    tag,
-    renotify,
+  const perm = getNotificationPermission();
+  if (perm !== 'granted') {
+    return { shown: false, reason: perm };
+  }
+
+  const cleanTitle = sanitizeNotificationText(title, 120);
+  const cleanBody = sanitizeNotificationText(body, 260);
+  const cleanTag = String(tag || '').trim() || 'inv-email-push';
+  const desktopOptions = {
+    body: cleanBody,
+    icon: DESKTOP_ICON_URL,
+    badge: DESKTOP_ICON_URL,
+    tag: cleanTag,
+    renotify: Boolean(renotify),
     requireInteraction: Boolean(requireInteraction),
+    silent: false,
     data
   };
 
+  // 1. Notificación nativa de escritorio directa (Windows/macOS/Linux Chrome, Edge, Firefox, Safari)
+  if (typeof window !== 'undefined' && typeof window.Notification === 'function') {
+    try {
+      const notif = new window.Notification(cleanTitle, desktopOptions);
+      notif.onclick = () => {
+        try { window.focus?.(); } catch { /* noop */ }
+        if (typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('email:notification-click', { detail: data }));
+        }
+        try { notif.close?.(); } catch { /* noop */ }
+      };
+      return { shown: true, via: 'desktop-notification' };
+    } catch {
+      // En Android Chrome / PWA móvil `new Notification()` lanza TypeError -> continuar con Service Worker
+    }
+  }
+
+  // 2. Respaldo / canal móvil PWA mediante Service Worker activo
   try {
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       const reg = await navigator.serviceWorker.getRegistration();
       if (reg && typeof reg.showNotification === 'function') {
-        await reg.showNotification(sanitizeNotificationText(title, 120), options);
+        await reg.showNotification(cleanTitle, desktopOptions);
         return { shown: true, via: 'service-worker' };
       }
     }
   } catch {
-    // Fallback al constructor nativo Notification
+    // noop
   }
 
-  try {
-    const notif = new window.Notification(sanitizeNotificationText(title, 120), options);
-    notif.onclick = () => {
-      try {
-        window.focus?.();
-      } catch {
-        // noop
-      }
-      if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
-        window.dispatchEvent(new CustomEvent('email:notification-click', { detail: data }));
-      }
-      notif.close?.();
-    };
-    return { shown: true, via: 'window-notification' };
-  } catch {
-    return { shown: false, reason: 'error' };
-  }
+  return { shown: false, reason: 'error' };
 };
 
 /**
- * Dispara notificación push inmediata cuando un correo falla al enviarse y registra el ID
+ * Dispara notificación de escritorio inmediata cuando un correo falla al enviarse y registra el ID
  * para evitar duplicados en el monitor en segundo plano.
  */
 export const notifyEmailSendFailed = async ({
@@ -212,7 +292,8 @@ export const notifyEmailSendFailed = async ({
   userId = null,
   email = '',
   historyId = '',
-  enabled = true
+  enabled = true,
+  playSound = true
 } = {}) => {
   if (!enabled) return { shown: false, reason: 'disabled' };
   if (userId && historyId) {
@@ -223,11 +304,17 @@ export const notifyEmailSendFailed = async ({
     });
   }
   const payload = buildFailedEmailNotificationPayload({ to, subject, error, historyId });
-  return showSystemPushNotification(payload);
+  return showSystemPushNotification({ ...payload, playSound, soundKind: 'failed' });
 };
 
 export const notifyEmailConfigUpdated = () => {
   if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
     window.dispatchEvent(new CustomEvent('email:config-updated'));
+  }
+};
+
+export const triggerManualEmailPushCheck = () => {
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('email:force-check'));
   }
 };
