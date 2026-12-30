@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { useInventory } from '../../context/InventoryContext';
+import { confirmAction } from '../Common/ConfirmDialog';
 import EmailConfigModal from './EmailConfigModal';
 import RichEmailEditor from './RichEmailEditor';
 import EmailAttachmentsBox from './EmailAttachmentsBox';
@@ -24,6 +25,7 @@ import {
 } from '../../utils/emailHtmlUtils';
 import {
   resolveDocumentEmailDefaults,
+  extractUnresolvedTemplateVariables,
   mergeRecipientEmail,
   splitRecipientTokens,
   emailApiFetch,
@@ -219,14 +221,15 @@ const SendDocumentEmailModal = ({
 
     fetchEmailConfig().then((cfg) => {
       if (cancelled) return;
+      const latestSnap = latestInitPropsRef.current;
       const resolved = resolveDocumentEmailDefaults({
-        entityType: snap.entityType,
+        entityType: latestSnap.entityType,
         config: cfg,
-        defaultToOverride: snap.defaultTo,
-        fallbackSubject: snap.defaultSubject,
-        fallbackBody: snap.defaultBody,
-        variables: snap.templateVariables,
-        attachmentOptions: snap.attachmentOptions
+        defaultToOverride: latestSnap.defaultTo,
+        fallbackSubject: latestSnap.defaultSubject,
+        fallbackBody: latestSnap.defaultBody,
+        variables: latestSnap.templateVariables,
+        attachmentOptions: latestSnap.attachmentOptions
       });
       setTo(resolved.to);
       setCc(resolved.cc);
@@ -236,8 +239,8 @@ const SendDocumentEmailModal = ({
       setSubject(resolved.subject);
       setSaveToSent(resolved.saveToSent);
       setSelectedIds(resolved.selectedIds);
-      const htmlWithTable = resolved.autoIncludeTable && snap.documentTableHtml
-        ? `${resolved.bodyHtml}${snap.documentTableHtml}`
+      const htmlWithTable = resolved.autoIncludeTable && latestSnap.documentTableHtml
+        ? `${resolved.bodyHtml}${latestSnap.documentTableHtml}`
         : resolved.bodyHtml;
       setInitialHtml(htmlWithTable);
       setBodyHtml(htmlWithTable);
@@ -461,6 +464,22 @@ const SendDocumentEmailModal = ({
     if (chosenOptions.length + extraFiles.length > maxFiles) {
       toast.error(`Máximo ${maxFiles} archivos adjuntos por correo.`);
       return;
+    }
+
+    const plainPreview = htmlToPlainText(bodyHtml);
+    const unresolvedTokens = Array.from(new Set([
+      ...extractUnresolvedTemplateVariables(subject),
+      ...extractUnresolvedTemplateVariables(plainPreview)
+    ]));
+    if (unresolvedTokens.length > 0) {
+      const proceed = await confirmAction({
+        title: 'Variables de plantilla sin completar',
+        message: `El correo todavía contiene marcadores sin reemplazar (${unresolvedTokens.map((k) => `{{${k}}}`).join(', ')}). ¿Deseas enviarlo así de todos modos?`,
+        confirmLabel: 'Enviar así',
+        cancelLabel: 'Revisar mensaje',
+        variant: 'warning'
+      });
+      if (!proceed) return;
     }
 
     setSending(true);

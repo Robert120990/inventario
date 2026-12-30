@@ -159,17 +159,53 @@ export const getDocumentTemplateDef = (entityType) => (
   DOCUMENT_TEMPLATE_DEFS.find((d) => d.key === entityType) || null
 );
 
+const TEMPLATE_TOKEN_RE = /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g;
+
+/**
+ * Verifica si un texto o HTML contiene marcadores de plantilla sin reemplazar ({{clave}}).
+ */
+export const hasUnresolvedTemplateVariables = (text) => (
+  /\{\{\s*[a-zA-Z0-9_]+\s*\}\}/.test(String(text ?? ''))
+);
+
+/**
+ * Extrae las claves únicas de marcadores {{clave}} aún sin reemplazar.
+ */
+export const extractUnresolvedTemplateVariables = (text) => {
+  const source = String(text ?? '');
+  const keys = new Set();
+  for (const match of source.matchAll(TEMPLATE_TOKEN_RE)) {
+    if (match[1]) keys.add(match[1]);
+  }
+  return Array.from(keys);
+};
+
+const lookupTemplateVariable = (variables, lowerMap, key) => {
+  if (Object.prototype.hasOwnProperty.call(variables, key) && variables[key] !== undefined && variables[key] !== null) {
+    return variables[key];
+  }
+  const lowerVal = lowerMap.get(String(key).toLowerCase());
+  if (lowerVal !== undefined && lowerVal !== null) {
+    return lowerVal;
+  }
+  return undefined;
+};
+
 /**
  * Reemplaza marcadores {{clave}} en asunto o cuerpo de plantilla.
  */
 export const renderEmailTemplate = (template, variables = {}) => {
   const source = String(template ?? '');
   if (!source || !variables || typeof variables !== 'object') return source;
-  return source.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (match, key) => {
-    if (Object.prototype.hasOwnProperty.call(variables, key) && variables[key] !== undefined && variables[key] !== null) {
-      return String(variables[key]);
+  const lowerMap = new Map();
+  for (const [k, v] of Object.entries(variables)) {
+    if (v !== undefined && v !== null) {
+      lowerMap.set(String(k).toLowerCase(), v);
     }
-    return match;
+  }
+  return source.replace(TEMPLATE_TOKEN_RE, (match, key) => {
+    const val = lookupTemplateVariable(variables, lowerMap, key);
+    return val !== undefined ? String(val) : match;
   });
 };
 
@@ -179,6 +215,24 @@ const escapeBasicHtml = (value) => String(value ?? '')
   .replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;')
   .replace(/'/g, '&#39;');
+
+/**
+ * Reemplaza marcadores {{clave}} dentro de un fragmento HTML escapando los valores insertados.
+ */
+export const renderHtmlEmailTemplate = (html, variables = {}) => {
+  const source = String(html ?? '');
+  if (!source || !variables || typeof variables !== 'object') return source;
+  const lowerMap = new Map();
+  for (const [k, v] of Object.entries(variables)) {
+    if (v !== undefined && v !== null) {
+      lowerMap.set(String(k).toLowerCase(), v);
+    }
+  }
+  return source.replace(TEMPLATE_TOKEN_RE, (match, key) => {
+    const val = lookupTemplateVariable(variables, lowerMap, key);
+    return val !== undefined ? escapeBasicHtml(String(val)) : match;
+  });
+};
 
 const textToSimpleParagraphs = (text) => {
   const normalized = String(text ?? '').replace(/\r\n?/g, '\n');

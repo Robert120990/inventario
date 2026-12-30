@@ -1,5 +1,23 @@
 [
   {
+    "id": "d950e4c",
+    "commit": "d950e4c",
+    "fullCommit": "d950e4c7a9a09e394e8836519839f226145f1362",
+    "description": "Corregir overlay de adjuntos, integrar Copiloto IA Gemini y mejoras de correo",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-30",
+    "time": "09:51",
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "feature",
+        "text": "Corregir overlay de adjuntos, integrar Copiloto IA Gemini y mejoras de correo"
+      }
+    ],
+    "version": "v2.7.207",
+    "isOfficial": true
+  },
+  {
     "id": "2a3d828",
     "commit": "2a3d828",
     "fullCommit": "2a3d8289ff95b0914bc75b27203fa4c42613b616",
@@ -177,7 +195,7 @@
       }
     ],
     "version": "v2.7.197",
-    "isOfficial": true
+    "isOfficial": false
   },
   {
     "id": "b204ce3",
@@ -2683,24 +2701,6 @@
       }
     ],
     "version": "v2.7.58",
-    "isOfficial": false
-  },
-  {
-    "id": "fc642fc",
-    "commit": "fc642fc",
-    "fullCommit": "fc642fc857d77ca37497000a2548de7000234984",
-    "description": "Cambio de variables de entorno",
-    "author": "Roberto",
-    "date": "2026-03-19",
-    "time": "21:11",
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Cambio de variables de entorno"
-      }
-    ],
-    "version": "v2.7.57",
     "isOfficial": false
   }
 ]

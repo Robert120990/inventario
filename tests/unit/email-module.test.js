@@ -55,7 +55,11 @@ import {
     runEmailAiAssist
 } from '../../server/services/emailAiService.js';
 import {
+    DOCUMENT_TEMPLATE_DEFS,
     renderEmailTemplate,
+    renderHtmlEmailTemplate,
+    hasUnresolvedTemplateVariables,
+    extractUnresolvedTemplateVariables,
     resolveDocumentEmailDefaults,
     mergeRecipientEmail,
     splitRecipientTokens,
@@ -96,13 +100,19 @@ import {
     formatUploadedFilesEmailSubject,
     buildDynamicComposeSubject,
     buildDailyCutEmailTables,
+    buildDailyCutTemplateVariables,
     generateDailyCutAttachmentFile,
     buildInsuranceCutEmailTables,
+    buildInsuranceCutTemplateVariables,
     generateInsuranceCutAttachmentFile,
     buildSingleMovementEmailTable,
+    buildSingleMovementTemplateVariables,
     generateSingleMovementAttachmentFile,
     buildMovementsListEmailTable,
-    generateMovementsListAttachmentFile
+    buildMovementsListTemplateVariables,
+    generateMovementsListAttachmentFile,
+    buildSummaryEmailData,
+    buildSummaryTemplateVariables
 } from '../../src/utils/emailSystemDataBuilders.js';
 import {
     detectPreviewKind,
@@ -2392,5 +2402,174 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
         assert.match(clientSrc, /Resumen Ejecutivo IA/);
         assert.match(watcherSrc, /getDesktopNotificationsEnabled/);
         assert.match(notifCenterSrc, /setDesktopNotificationsEnabled/);
+    });
+
+    it('Plantillas de correo en ComposeEmailModal resuelven variables reales de cortes, movimientos y resumen sin dejar {{marcadores}}', () => {
+        // 1. Utilidades de detección y render seguro (texto + HTML + insensible a mayúsculas)
+        assert.equal(hasUnresolvedTemplateVariables('Total: {{total}}'), true);
+        assert.equal(hasUnresolvedTemplateVariables('Total: $125.00'), false);
+        assert.deepEqual(
+            extractUnresolvedTemplateVariables('{{cliente}} del {{fecha_inicio}} al {{fecha_fin}} ({{cliente}})'),
+            ['cliente', 'fecha_inicio', 'fecha_fin']
+        );
+        assert.equal(
+            renderEmailTemplate('Cliente: {{CLIENTE}} · Total: {{ total }}', { cliente: 'Avícola', total: '$50.00' }),
+            'Cliente: Avícola · Total: $50.00'
+        );
+        assert.equal(
+            renderHtmlEmailTemplate('<p>Cliente: {{cliente}}</p>', { cliente: 'A & B <S.A.>' }),
+            '<p>Cliente: A &amp; B &lt;S.A.&gt;</p>'
+        );
+
+        const getDef = (key) => DOCUMENT_TEMPLATE_DEFS.find((d) => d.key === key);
+
+        // 2. Corte Diario completo (daily_cut)
+        const dailyCutFull = {
+            id: 'cut-1',
+            title: 'Corte 01/12/2026 al 15/12/2026',
+            clientName: 'AVICOLA SALVADOREÑA S.A. DE C.V.',
+            startDate: '2026-12-01',
+            endDate: '2026-12-15',
+            isLocked: true,
+            congeladosData: [
+                { fecha: '2026-12-01', stockInicial: 10000, entradas: 2000, salidas: 0, stockFinal: 12000, precio: 0.001, totalMonto: 12.00 },
+                { fecha: '2026-12-02', stockInicial: 12000, entradas: 0, salidas: 0, stockFinal: 12000, precio: 0.001, totalMonto: 12.00 }
+            ],
+            preparadosData: [
+                { fecha: '2026-12-01', stockInicial: 100, entradas: 0, salidas: 0, stockFinal: 100, precio: 0.038, totalMonto: 3.80 }
+            ],
+            servicesData: [
+                { date: '2026-12-02', description: 'Recepción extraordinaria', quantity: 1, unitPrice: 25, value: 25 }
+            ]
+        };
+        const dailyVars = buildDailyCutTemplateVariables(dailyCutFull);
+        assert.equal(dailyVars.cliente, 'AVICOLA SALVADOREÑA S.A. DE C.V.');
+        assert.equal(dailyVars.dias, '15');
+        assert.equal(dailyVars.almacenaje, '$27.80');
+        assert.equal(dailyVars.servicios, '$25.00');
+        assert.equal(dailyVars.subtotal, '$52.80');
+        assert.equal(dailyVars.iva, '$6.86');
+        assert.equal(dailyVars.total, '$59.66');
+
+        const dailyDef = getDef('daily_cut');
+        const renderedDailySubj = renderEmailTemplate(dailyDef.defaultSubject, dailyVars);
+        const renderedDailyBody = renderEmailTemplate(dailyDef.defaultBody, dailyVars);
+        assert.equal(hasUnresolvedTemplateVariables(renderedDailySubj), false);
+        assert.equal(hasUnresolvedTemplateVariables(renderedDailyBody), false);
+        assert.match(renderedDailyBody, /AVICOLA SALVADOREÑA/);
+        assert.match(renderedDailyBody, /Almacenaje: \$27\.80/);
+        assert.match(renderedDailyBody, /Total General: \$59\.66/);
+
+        // 2b. Corte Diario en modo resumen (isSummaryOnly con totalsData)
+        const dailyCutSummary = {
+            id: 'cut-sum',
+            title: 'Corte Resumen',
+            startDate: '2026-12-16',
+            endDate: '2026-12-30',
+            isSummaryOnly: true,
+            congeladosData: [],
+            preparadosData: [],
+            servicesData: [],
+            totals: {
+                totalAlmacenaje: 100,
+                serviciosMonto: 20,
+                subtotal: 120,
+                iva: 15.6,
+                totalGeneral: 135.6
+            }
+        };
+        const summaryCutVars = buildDailyCutTemplateVariables(dailyCutSummary);
+        assert.equal(summaryCutVars.almacenaje, '$100.00');
+        assert.equal(summaryCutVars.servicios, '$20.00');
+        assert.equal(summaryCutVars.total, '$135.60');
+        assert.equal(hasUnresolvedTemplateVariables(renderEmailTemplate(dailyDef.defaultBody, summaryCutVars)), false);
+
+        // 3. Corte de Seguro (insurance_cut)
+        const insuranceCut = {
+            id: 'ins-1',
+            title: 'Corte Seguro Diciembre 2026',
+            customerName: 'AVICOLA SALVADOREÑA S.A. DE C.V.',
+            warehouseName: 'ALMACENADORA LIL',
+            cutoffDate: '2026-12-30',
+            premiumRate: 0.10,
+            rowsData: [
+                { code: 'SKU-1', material: 'Pechuga', units: 10, pounds: 500, baskets: 5, insuredValue: 10000, premium: 10 }
+            ]
+        };
+        const insVars = buildInsuranceCutTemplateVariables(insuranceCut);
+        const insDef = getDef('insurance_cut');
+        assert.equal(insVars.valor_asegurado, '$10000.00');
+        assert.equal(insVars.prima, '$10.00');
+        assert.equal(insVars.iva, '$1.30');
+        assert.equal(insVars.total, '$11.30');
+        assert.equal(hasUnresolvedTemplateVariables(renderEmailTemplate(insDef.defaultSubject, insVars)), false);
+        assert.equal(hasUnresolvedTemplateVariables(renderEmailTemplate(insDef.defaultBody, insVars)), false);
+
+        // 4. Resumen de Actividad (summary)
+        const sampleProducts = [
+            { id: 'p1', sku: 'P001', description: 'Pollo Entero', category: 'CONGELADOS', stockUnits: 50, stockPounds: 1000, stockBaskets: 20, price: 2 }
+        ];
+        const sampleMovements = [
+            {
+                id: 'm1',
+                date: '2026-12-10',
+                type: 'in',
+                refType: 'Envío',
+                refNumber: 'ENV-100',
+                items: [{ productId: 'p1', qtyUnits: 10, qtyPounds: 250.5, qtyBaskets: 4 }],
+                services: [{ description: 'Descarga', quantity: 1, unitPrice: 15, value: 15 }]
+            }
+        ];
+        const summaryBuilt = buildSummaryEmailData({
+            products: sampleProducts,
+            movements: sampleMovements,
+            categoryUnits: { CONGELADOS: 'pounds' },
+            startDate: '2026-12-01',
+            endDate: '2026-12-30'
+        });
+        const summaryVars = buildSummaryTemplateVariables({
+            products: sampleProducts,
+            movements: sampleMovements,
+            categoryUnits: { CONGELADOS: 'pounds' },
+            startDate: '2026-12-01',
+            endDate: '2026-12-30'
+        });
+        const summaryDef = getDef('summary');
+        assert.equal(summaryVars.almacenaje, '$2000.00');
+        assert.equal(summaryVars.servicios, '$15.00');
+        assert.equal(summaryVars.subtotal, '$2015.00');
+        assert.match(summaryBuilt.summaryOnlyHtml, /Resumen de Actividad/);
+        assert.equal(hasUnresolvedTemplateVariables(renderEmailTemplate(summaryDef.defaultSubject, summaryVars)), false);
+        assert.equal(hasUnresolvedTemplateVariables(renderEmailTemplate(summaryDef.defaultBody, summaryVars)), false);
+
+        // 5. Nota de Movimiento (movement) y Listado de Movimientos (movements_list)
+        const movVars = buildSingleMovementTemplateVariables(sampleMovements[0], { products: sampleProducts });
+        const movDef = getDef('movement');
+        assert.equal(movVars.referencia, 'Envío #ENV-100');
+        assert.equal(movVars.unidades, '10');
+        assert.equal(movVars.cestas, '4');
+        assert.equal(hasUnresolvedTemplateVariables(renderEmailTemplate(movDef.defaultSubject, movVars)), false);
+        assert.equal(hasUnresolvedTemplateVariables(renderEmailTemplate(movDef.defaultBody, movVars)), false);
+
+        const listVars = buildMovementsListTemplateVariables(sampleMovements, {
+            products: sampleProducts,
+            startDate: '2026-12-01',
+            endDate: '2026-12-30'
+        });
+        const listDef = getDef('movements_list');
+        assert.equal(listVars.cantidad, '1');
+        assert.equal(listVars.unidades, '10');
+        assert.equal(hasUnresolvedTemplateVariables(renderEmailTemplate(listDef.defaultSubject, listVars)), false);
+        assert.equal(hasUnresolvedTemplateVariables(renderEmailTemplate(listDef.defaultBody, listVars)), false);
+
+        // 6. Contratos de integración en ComposeEmailModal y SendDocumentEmailModal
+        const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+        const composeSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/ComposeEmailModal.jsx'), 'utf8');
+        const sendDocSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/SendDocumentEmailModal.jsx'), 'utf8');
+        assert.match(composeSrc, /renderEmailTemplate/);
+        assert.match(composeSrc, /renderHtmlEmailTemplate/);
+        assert.match(composeSrc, /buildSummaryEmailData/);
+        assert.match(composeSrc, /extractUnresolvedTemplateVariables/);
+        assert.match(sendDocSrc, /extractUnresolvedTemplateVariables/);
     });
 });

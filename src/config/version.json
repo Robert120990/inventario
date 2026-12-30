@@ -1,12 +1,12 @@
 {
   "major": 2,
   "minor": 7,
-  "build": 207,
-  "version": "2.7.207",
-  "displayVersion": "v2.7.207",
+  "build": 208,
+  "version": "2.7.208",
+  "displayVersion": "v2.7.208",
   "shortDisplay": "v2.7",
   "commit": "pending",
-  "baseCommit": "2a3d828",
-  "timestamp": 1798645917928,
-  "updatedAt": "2026-12-30T15:51:57.928Z"
+  "baseCommit": "d950e4c",
+  "timestamp": 1798650768362,
+  "updatedAt": "2026-12-30T17:12:48.362Z"
 }

@@ -27,6 +27,10 @@ import {
 } from '../../utils/emailHtmlUtils';
 import {
   DOCUMENT_TEMPLATE_DEFS,
+  renderEmailTemplate,
+  renderHtmlEmailTemplate,
+  hasUnresolvedTemplateVariables,
+  extractUnresolvedTemplateVariables,
   mergeRecipientEmail,
   resolveReplyRecipients,
   splitRecipientTokens,
@@ -53,8 +57,10 @@ import {
   buildSingleMovementEmailTable,
   generateSingleMovementAttachmentFile,
   buildMovementsListEmailTable,
-  generateMovementsListAttachmentFile
+  generateMovementsListAttachmentFile,
+  buildSummaryEmailData
 } from '../../utils/emailSystemDataBuilders';
+import { CONTRACT_INFO } from '../../utils/contractRates';
 import { formatDate, formatCurrency } from '../../utils/formatUtils';
 import { notifyEmailSendFailed } from '../../utils/emailPushNotifications';
 
@@ -94,11 +100,13 @@ const ComposeEmailModal = ({
     currentUser = null,
     movements = [],
     products = [],
+    categoryUnits = {},
     dailyCuts = [],
     insuranceCuts = [],
     users = [],
     settings = {},
     contractRates,
+    fetchProducts,
     fetchMovements,
     fetchDailyCuts,
     fetchDailyCutById,
@@ -117,9 +125,13 @@ const ComposeEmailModal = ({
   const lastInitKeyRef = useRef(null);
   const fetchedSourcesRef = useRef({ movements: false, daily_cuts: false, insurance_cuts: false });
   const defaultTemplateRef = useRef({ to: '', cc: '', bcc: '', bodyHtml: '' });
+  const templateApplySeqRef = useRef(0);
+  const appliedTemplateSnapshotRef = useRef(null);
   const draftOwnerId = currentUser?.id || 'anon';
   const [restoredDraftAt, setRestoredDraftAt] = useState(null);
   const [draftSavedAt, setDraftSavedAt] = useState(null);
+  const [activeTemplateKey, setActiveTemplateKey] = useState('');
+  const [applyingTemplate, setApplyingTemplate] = useState(false);
 
   const [isExpanded, setIsExpanded] = useState(false);
   const [showCcField, setShowCcField] = useState(false);
@@ -183,6 +195,9 @@ const ComposeEmailModal = ({
   const canUseInsuranceCuts = typeof canView === 'function'
     ? canView('insurance')
     : false;
+  const canUseSummary = typeof canView === 'function'
+    ? canView('summary')
+    : false;
   const hasAnySystemPickerSource = canUseMovements || canUseDailyCuts || canUseInsuranceCuts;
 
   const maxFiles = Math.min(Number(emailConfig?.globalSettings?.maxAttachmentsCount || MAX_EMAIL_ATTACHMENTS), MAX_EMAIL_ATTACHMENTS);
@@ -212,6 +227,10 @@ const ComposeEmailModal = ({
     if (!isOpen) {
       lastInitKeyRef.current = null;
       fetchedSourcesRef.current = { movements: false, daily_cuts: false, insurance_cuts: false };
+      templateApplySeqRef.current += 1;
+      appliedTemplateSnapshotRef.current = null;
+      setActiveTemplateKey('');
+      setApplyingTemplate(false);
       setIsExpanded(false);
       setShowOverflowMenu(false);
       setIsModalDragging(false);
@@ -244,6 +263,9 @@ const ComposeEmailModal = ({
     setShowQuickContacts(false);
     setIsModalDragging(false);
     setDraftSavedAt(null);
+    setActiveTemplateKey('');
+    setApplyingTemplate(false);
+    appliedTemplateSnapshotRef.current = null;
     setMovementSearch('');
     setDailyCutSearch('');
     setInsuranceCutSearch('');
@@ -590,7 +612,7 @@ const ComposeEmailModal = ({
 
   // Actualizar el asunto en vivo cuando el usuario cambia de día, movimiento, rango o tipo de corte en el selector
   useEffect(() => {
-    if (!isOpen || !showSystemPicker || replyTo || forwardFrom) return;
+    if (!isOpen || !showSystemPicker || replyTo || forwardFrom || activeTemplateKey) return;
     if (!suggestedSystemSubject) return;
     if (subjectIsAuto || !subject.trim() || AUTO_SUBJECT_PATTERN.test(subject.trim())) {
       if (subject !== suggestedSystemSubject) {
@@ -598,7 +620,7 @@ const ComposeEmailModal = ({
         setSubjectIsAuto(true);
       }
     }
-  }, [isOpen, showSystemPicker, replyTo, forwardFrom, suggestedSystemSubject, subjectIsAuto, subject]);
+  }, [isOpen, showSystemPicker, replyTo, forwardFrom, activeTemplateKey, suggestedSystemSubject, subjectIsAuto, subject]);
 
   const requestSafeClose = useCallback(async () => {
     if (sending) return;
@@ -722,25 +744,388 @@ const ComposeEmailModal = ({
     toast.success('Tabla de datos insertada en el cuerpo del correo.');
   }, [applyAutoSubjectIfAllowed, bodyHtml]);
 
-  const resolveFullDailyCut = async (cutId) => {
-    const base = dailyCuts.find((c) => String(c.id) === String(cutId));
+  const getEffectiveSignatureHtml = useCallback(() => {
+    const effectiveSigText = signature || emailConfig?.signature || emailConfig?.globalSettings?.defaultSignature || '';
+    const effectiveSigHtml = emailConfig?.signature_html
+      || (effectiveSigText ? `<p style="margin: 12px 0 8px 0; color: #475569;">--<br>${escapeHtml(effectiveSigText).replace(/\r\n?|\n/g, '<br>')}</p>` : '')
+      || emailConfig?.globalSettings?.defaultSignatureHtml
+      || '';
+    return effectiveSigHtml ? `<div style="margin-top: 12px;">${effectiveSigHtml}</div>` : '';
+  }, [signature, emailConfig]);
+
+  const resolveFullDailyCut = useCallback(async (cutId, poolList = dailyCuts) => {
+    const list = Array.isArray(poolList) ? poolList : [];
+    const base = list.find((c) => String(c.id) === String(cutId));
     if (!base) return null;
     if (base.isSummaryOnly && typeof fetchDailyCutById === 'function') {
       const loaded = await fetchDailyCutById(base.id);
       return loaded || base;
     }
     return base;
-  };
+  }, [dailyCuts, fetchDailyCutById]);
 
-  const resolveFullInsuranceCut = async (cutId) => {
-    const base = insuranceCuts.find((c) => String(c.id) === String(cutId));
+  const resolveFullInsuranceCut = useCallback(async (cutId, poolList = insuranceCuts) => {
+    const list = Array.isArray(poolList) ? poolList : [];
+    const base = list.find((c) => String(c.id) === String(cutId));
     if (!base) return null;
     if ((!Array.isArray(base.rowsData) || base.rowsData.length === 0) && typeof fetchInsuranceCutById === 'function') {
       const loaded = await fetchInsuranceCutById(base.id);
       return loaded || base;
     }
     return base;
-  };
+  }, [insuranceCuts, fetchInsuranceCutById]);
+
+  const hydratePendingTemplateVariables = useCallback((variables, extraTableHtmlToAppend = '') => {
+    if (!variables || typeof variables !== 'object') return false;
+    const subjectHasTokens = hasUnresolvedTemplateVariables(subject);
+    const bodyHasTokens = hasUnresolvedTemplateVariables(bodyHtml);
+    if (!subjectHasTokens && !bodyHasTokens) return false;
+
+    if (subjectHasTokens) {
+      const nextSubj = renderEmailTemplate(subject, variables);
+      if (nextSubj !== subject) {
+        setSubject(nextSubj);
+        setSubjectIsAuto(false);
+      }
+    }
+    if (bodyHasTokens) {
+      const renderedHtml = renderHtmlEmailTemplate(bodyHtml, variables);
+      const nextHtml = extraTableHtmlToAppend ? `${renderedHtml}${extraTableHtmlToAppend}` : renderedHtml;
+      setInitialHtml(nextHtml);
+      setBodyHtml(nextHtml);
+      setEditorResetKey((k) => k + 1);
+      return true;
+    }
+    return false;
+  }, [subject, bodyHtml]);
+
+  const handleApplyDocumentTemplate = useCallback(async (tplKey, options = {}) => {
+    if (!tplKey) return;
+    const { silent = false, preserveRecipients = false } = options;
+    const userTpl = emailConfig?.templates?.[tplKey];
+    const def = DOCUMENT_TEMPLATE_DEFS.find((d) => d.key === tplKey);
+    if (!def && !userTpl) return;
+
+    const seq = ++templateApplySeqRef.current;
+    setApplyingTemplate(true);
+    try {
+      const defaultClientName = contractRates?.clientName || CONTRACT_INFO.clientName;
+      let variables = {};
+      let tableHtml = '';
+      let sourceLabel = '';
+      let warning = '';
+      let sourceSignature = tplKey;
+
+      if (tplKey === 'daily_cut') {
+        if (!canUseDailyCuts) {
+          variables = { cliente: defaultClientName };
+          warning = 'Plantilla insertada sin datos del corte: tu usuario no tiene permiso para consultar Cortes Diarios.';
+        } else {
+          let cutsPool = Array.isArray(dailyCuts) ? dailyCuts : [];
+          if (cutsPool.length === 0 && typeof fetchDailyCuts === 'function') {
+            const fetched = await fetchDailyCuts({ summary: true });
+            if (Array.isArray(fetched)) cutsPool = fetched;
+          }
+          const sortedCuts = [...cutsPool].sort((a, b) => (
+            String(b.endDate || b.startDate || b.created_at || '').localeCompare(
+              String(a.endDate || a.startDate || a.created_at || '')
+            )
+          ));
+          const targetCut = sortedCuts.find((c) => String(c.id) === String(selectedDailyCutId)) || sortedCuts[0] || null;
+          if (!targetCut) {
+            variables = { cliente: defaultClientName };
+            warning = 'No hay Cortes Diarios guardados para llenar las variables de la plantilla.';
+          } else {
+            const fullCut = await resolveFullDailyCut(targetCut.id, cutsPool) || targetCut;
+            const built = buildDailyCutEmailTables(fullCut, { includeDetail: false, contractRates });
+            variables = built.templateVariables || {};
+            tableHtml = built.summaryOnlyHtml || '';
+            sourceLabel = fullCut.title || built.subject || '';
+            sourceSignature = `daily_cut:${fullCut.id}`;
+            if (seq === templateApplySeqRef.current) {
+              setPickerSource('daily_cuts');
+              setSelectedDailyCutId(String(fullCut.id));
+              if (!silent && hasAnySystemPickerSource) setShowSystemPicker(true);
+            }
+          }
+        }
+      } else if (tplKey === 'insurance_cut') {
+        if (!canUseInsuranceCuts) {
+          variables = { cliente: defaultClientName };
+          warning = 'Plantilla insertada sin datos del corte: tu usuario no tiene permiso para consultar Cortes de Seguro.';
+        } else {
+          let cutsPool = Array.isArray(insuranceCuts) ? insuranceCuts : [];
+          if (cutsPool.length === 0 && typeof fetchInsuranceCuts === 'function') {
+            const fetched = await fetchInsuranceCuts();
+            if (Array.isArray(fetched)) cutsPool = fetched;
+          }
+          const sortedCuts = [...cutsPool].sort((a, b) => (
+            String(b.cutoffDate || b.created_at || '').localeCompare(
+              String(a.cutoffDate || a.created_at || '')
+            )
+          ));
+          const targetCut = sortedCuts.find((c) => String(c.id) === String(selectedInsuranceCutId)) || sortedCuts[0] || null;
+          if (!targetCut) {
+            variables = { cliente: defaultClientName };
+            warning = 'No hay Cortes de Seguro guardados para llenar las variables de la plantilla.';
+          } else {
+            const fullCut = await resolveFullInsuranceCut(targetCut.id, cutsPool) || targetCut;
+            const built = buildInsuranceCutEmailTables(fullCut, { includeDetail: false, contractRates });
+            variables = built.templateVariables || {};
+            tableHtml = built.summaryOnlyHtml || '';
+            sourceLabel = fullCut.title || built.subject || '';
+            sourceSignature = `insurance_cut:${fullCut.id}`;
+            if (seq === templateApplySeqRef.current) {
+              setPickerSource('insurance_cuts');
+              setSelectedInsuranceCutId(String(fullCut.id));
+              if (!silent && hasAnySystemPickerSource) setShowSystemPicker(true);
+            }
+          }
+        }
+      } else if (tplKey === 'summary') {
+        if (!canUseSummary && !canUseMovements) {
+          variables = { cliente: defaultClientName };
+          warning = 'Plantilla insertada sin totales: tu usuario no tiene permiso para consultar el Resumen de Actividad.';
+        } else {
+          let effectiveMovements = Array.isArray(movements) ? movements : [];
+          let effectiveProducts = Array.isArray(products) ? products : [];
+          const loads = [];
+          if (effectiveMovements.length === 0 && typeof fetchMovements === 'function') {
+            loads.push(fetchMovements().then((res) => { if (Array.isArray(res)) effectiveMovements = res; }));
+          }
+          if (effectiveProducts.length === 0 && typeof fetchProducts === 'function') {
+            loads.push(fetchProducts().then((res) => { if (Array.isArray(res)) effectiveProducts = res; }));
+          }
+          if (loads.length > 0) await Promise.all(loads);
+          const built = buildSummaryEmailData({
+            products: effectiveProducts,
+            movements: effectiveMovements,
+            categoryUnits,
+            startDate: movStartDate,
+            endDate: movEndDate,
+            contractRates
+          });
+          variables = built.templateVariables || {};
+          tableHtml = built.summaryOnlyHtml || '';
+          sourceLabel = `${built.templateVariables.fecha_inicio} al ${built.templateVariables.fecha_fin}`;
+          sourceSignature = `summary:${built.startDate}:${built.endDate}`;
+        }
+      } else if (tplKey === 'movement') {
+        if (!canUseMovements) {
+          warning = 'Plantilla insertada sin datos: tu usuario no tiene permiso para consultar Movimientos.';
+        } else {
+          let effectiveMovements = Array.isArray(movements) ? movements : [];
+          let effectiveProducts = Array.isArray(products) ? products : [];
+          const loads = [];
+          if (effectiveMovements.length === 0 && typeof fetchMovements === 'function') {
+            loads.push(fetchMovements().then((res) => { if (Array.isArray(res)) effectiveMovements = res; }));
+          }
+          if (effectiveProducts.length === 0 && typeof fetchProducts === 'function') {
+            loads.push(fetchProducts().then((res) => { if (Array.isArray(res)) effectiveProducts = res; }));
+          }
+          if (loads.length > 0) await Promise.all(loads);
+          const sortedMovs = [...effectiveMovements].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+          const targetMov = sortedMovs.find((m) => String(m.id) === String(selectedMovementId)) || sortedMovs[0] || null;
+          if (!targetMov) {
+            warning = 'No hay movimientos registrados para llenar las variables de la plantilla.';
+          } else {
+            const built = buildSingleMovementEmailTable(targetMov, {
+              products: effectiveProducts,
+              settings,
+              contractRates
+            });
+            variables = built.templateVariables || {};
+            tableHtml = built.html || '';
+            sourceLabel = built.subject || `#${targetMov.refNumber || targetMov.id}`;
+            sourceSignature = `movement:${targetMov.id}`;
+            if (seq === templateApplySeqRef.current) {
+              setPickerSource('movements');
+              setMovementMode('single');
+              setSelectedMovementId(String(targetMov.id));
+              if (!silent && hasAnySystemPickerSource) setShowSystemPicker(true);
+            }
+          }
+        }
+      } else if (tplKey === 'movements_list') {
+        if (!canUseMovements) {
+          warning = 'Plantilla insertada sin datos: tu usuario no tiene permiso para consultar Movimientos.';
+        } else {
+          let effectiveMovements = Array.isArray(movements) ? movements : [];
+          let effectiveProducts = Array.isArray(products) ? products : [];
+          const loads = [];
+          if (effectiveMovements.length === 0 && typeof fetchMovements === 'function') {
+            loads.push(fetchMovements().then((res) => { if (Array.isArray(res)) effectiveMovements = res; }));
+          }
+          if (effectiveProducts.length === 0 && typeof fetchProducts === 'function') {
+            loads.push(fetchProducts().then((res) => { if (Array.isArray(res)) effectiveProducts = res; }));
+          }
+          if (loads.length > 0) await Promise.all(loads);
+          const filtered = [...effectiveMovements]
+            .filter((m) => {
+              const d = String(m.date || '').slice(0, 10);
+              if (movStartDate && d < movStartDate) return false;
+              if (movEndDate && d > movEndDate) return false;
+              if (movTypeFilter !== 'all' && m.type !== movTypeFilter) return false;
+              return true;
+            })
+            .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+          const built = buildMovementsListEmailTable(filtered, {
+            products: effectiveProducts,
+            startDate: movStartDate,
+            endDate: movEndDate,
+            typeFilter: movTypeFilter
+          });
+          variables = built.templateVariables || {};
+          tableHtml = built.html || '';
+          sourceLabel = `${filtered.length} movimiento(s)`;
+          sourceSignature = `movements_list:${movStartDate}:${movEndDate}:${movTypeFilter}:${filtered.length}`;
+          if (filtered.length === 0) {
+            warning = 'No hay movimientos en el rango seleccionado; los totales se muestran en 0.';
+          }
+          if (seq === templateApplySeqRef.current) {
+            setPickerSource('movements');
+            setMovementMode('range');
+            if (!silent && hasAnySystemPickerSource) setShowSystemPicker(true);
+          }
+        }
+      }
+
+      if (seq !== templateApplySeqRef.current) return;
+
+      const rawSubject = (userTpl?.subject && String(userTpl.subject).trim())
+        ? userTpl.subject
+        : (def?.defaultSubject || '');
+      const rawBody = (userTpl?.body && String(userTpl.body).trim())
+        ? userTpl.body
+        : (def?.defaultBody || '');
+
+      const renderedSubject = renderEmailTemplate(rawSubject, variables);
+      const renderedBody = renderEmailTemplate(rawBody, variables);
+
+      if (renderedSubject) {
+        setSubject(renderedSubject);
+        setSubjectIsAuto(false);
+      }
+      if (!preserveRecipients) {
+        if (userTpl?.to) setTo(userTpl.to);
+        if (userTpl?.cc) {
+          setCc(userTpl.cc);
+          setShowCcField(true);
+        }
+        if (userTpl?.bcc) {
+          setBcc(userTpl.bcc);
+          setShowBccField(true);
+        }
+      }
+
+      const autoIncludeTable = typeof userTpl?.includeTable === 'boolean'
+        ? userTpl.includeTable
+        : Boolean(emailConfig?.preferences?.autoIncludeTable);
+      const sigHtml = getEffectiveSignatureHtml();
+      const nextHtml = `${plainTextToHtml(renderedBody)}${sigHtml}${autoIncludeTable && tableHtml ? tableHtml : ''}`;
+      const normalizedPlain = htmlToPlainText(nextHtml).replace(/\s+/g, ' ').trim();
+
+      setInitialHtml(nextHtml);
+      setBodyHtml(nextHtml);
+      setEditorResetKey((k) => k + 1);
+      setActiveTemplateKey(tplKey);
+      appliedTemplateSnapshotRef.current = {
+        tplKey,
+        renderedPlainText: normalizedPlain,
+        sourceSignature
+      };
+
+      if (!silent) {
+        if (warning) {
+          toast(warning, { icon: '⚠️' });
+        } else if (sourceLabel) {
+          toast.success(`Plantilla "${def?.label || tplKey}" aplicada (${sourceLabel}).`);
+        } else {
+          toast.success(`Plantilla "${def?.label || tplKey}" aplicada.`);
+        }
+      }
+    } catch (err) {
+      if (seq === templateApplySeqRef.current && !silent) {
+        toast.error(err?.message || 'No se pudieron cargar los datos para la plantilla.');
+      }
+    } finally {
+      if (seq === templateApplySeqRef.current) {
+        setApplyingTemplate(false);
+      }
+    }
+  }, [
+    emailConfig,
+    contractRates,
+    canUseDailyCuts,
+    canUseInsuranceCuts,
+    canUseSummary,
+    canUseMovements,
+    hasAnySystemPickerSource,
+    dailyCuts,
+    insuranceCuts,
+    movements,
+    products,
+    categoryUnits,
+    settings,
+    selectedDailyCutId,
+    selectedInsuranceCutId,
+    selectedMovementId,
+    movStartDate,
+    movEndDate,
+    movTypeFilter,
+    fetchDailyCuts,
+    fetchInsuranceCuts,
+    fetchMovements,
+    fetchProducts,
+    resolveFullDailyCut,
+    resolveFullInsuranceCut,
+    getEffectiveSignatureHtml
+  ]);
+
+  // Si el usuario cambió el registro seleccionado en el selector del sistema tras aplicar una plantilla
+  // y aún no ha editado el texto manualmente (o quedan marcadores {{...}}), actualizar la plantilla en vivo.
+  useEffect(() => {
+    if (!isOpen || replyTo || forwardFrom || !activeTemplateKey || applyingTemplate) return;
+    const snap = appliedTemplateSnapshotRef.current;
+    if (!snap || snap.tplKey !== activeTemplateKey) return;
+
+    let currentSig = '';
+    if (activeTemplateKey === 'daily_cut' && pickerSource === 'daily_cuts' && selectedDailyCutId) {
+      currentSig = `daily_cut:${selectedDailyCutId}`;
+    } else if (activeTemplateKey === 'insurance_cut' && pickerSource === 'insurance_cuts' && selectedInsuranceCutId) {
+      currentSig = `insurance_cut:${selectedInsuranceCutId}`;
+    } else if (activeTemplateKey === 'movement' && pickerSource === 'movements' && movementMode === 'single' && selectedMovementId) {
+      currentSig = `movement:${selectedMovementId}`;
+    } else if (activeTemplateKey === 'movements_list' && pickerSource === 'movements' && movementMode === 'range') {
+      currentSig = `movements_list:${movStartDate}:${movEndDate}:${movTypeFilter}:${rangeFilteredMovements.length}`;
+    }
+    if (!currentSig || currentSig === snap.sourceSignature) return;
+
+    const currentPlain = htmlToPlainText(String(bodyHtml || '')).replace(/\s+/g, ' ').trim();
+    const untouched = currentPlain === snap.renderedPlainText;
+    const stillHasTokens = hasUnresolvedTemplateVariables(subject) || hasUnresolvedTemplateVariables(currentPlain);
+    if (untouched || stillHasTokens) {
+      handleApplyDocumentTemplate(activeTemplateKey, { silent: true, preserveRecipients: true });
+    }
+  }, [
+    isOpen,
+    replyTo,
+    forwardFrom,
+    activeTemplateKey,
+    applyingTemplate,
+    pickerSource,
+    movementMode,
+    selectedDailyCutId,
+    selectedInsuranceCutId,
+    selectedMovementId,
+    movStartDate,
+    movEndDate,
+    movTypeFilter,
+    rangeFilteredMovements.length,
+    bodyHtml,
+    subject,
+    handleApplyDocumentTemplate
+  ]);
 
   const handleSystemAction = async (actionType, format = 'table') => {
     setBusySystemAction(`${actionType}:${format}`);
@@ -755,7 +1140,13 @@ const ComposeEmailModal = ({
           if (actionType === 'insert' || actionType === 'copy') {
             const built = buildSingleMovementEmailTable(mov, { products, settings, contractRates });
             if (actionType === 'insert') {
-              insertTableIntoMessage(built.html, built.subject);
+              const replaced = hydratePendingTemplateVariables(built.templateVariables, built.html);
+              if (replaced) {
+                if (built.subject) applyAutoSubjectIfAllowed(built.subject);
+                toast.success('Plantilla completada y tabla de datos insertada en el correo.');
+              } else {
+                insertTableIntoMessage(built.html, built.subject);
+              }
             } else {
               const cp = await copyRichTableToClipboard({ html: built.html });
               if (cp.ok) toast.success('Datos del movimiento copiados (listos para pegar en Excel o Correo).');
@@ -764,6 +1155,7 @@ const ComposeEmailModal = ({
           } else {
             const file = await generateSingleMovementAttachmentFile(mov, format, { products, settings, contractRates });
             const built = buildSingleMovementEmailTable(mov, { products, settings, contractRates });
+            hydratePendingTemplateVariables(built.templateVariables);
             applyAutoSubjectIfAllowed(built.subject);
             appendGeneratedAttachment(file);
           }
@@ -772,15 +1164,21 @@ const ComposeEmailModal = ({
             toast.error('No hay movimientos en el rango seleccionado.');
             return;
           }
+          const built = buildMovementsListEmailTable(rangeFilteredMovements, {
+            products,
+            startDate: movStartDate,
+            endDate: movEndDate,
+            typeFilter: movTypeFilter
+          });
           if (actionType === 'insert' || actionType === 'copy') {
-            const built = buildMovementsListEmailTable(rangeFilteredMovements, {
-              products,
-              startDate: movStartDate,
-              endDate: movEndDate,
-              typeFilter: movTypeFilter
-            });
             if (actionType === 'insert') {
-              insertTableIntoMessage(built.html, built.subject);
+              const replaced = hydratePendingTemplateVariables(built.templateVariables, built.html);
+              if (replaced) {
+                if (built.subject) applyAutoSubjectIfAllowed(built.subject);
+                toast.success('Plantilla completada y tabla de datos insertada en el correo.');
+              } else {
+                insertTableIntoMessage(built.html, built.subject);
+              }
             } else {
               const cp = await copyRichTableToClipboard({ html: built.html });
               if (cp.ok) toast.success(`Tabla de ${rangeFilteredMovements.length} movimiento(s) copiada al portapapeles.`);
@@ -793,6 +1191,7 @@ const ComposeEmailModal = ({
               contractRates,
               typeFilter: movTypeFilter
             });
+            hydratePendingTemplateVariables(built.templateVariables);
             applyAutoSubjectIfAllowed(formatMovementsListEmailSubject({
               count: rangeFilteredMovements.length,
               startDate: movStartDate,
@@ -808,10 +1207,16 @@ const ComposeEmailModal = ({
           toast.error('Selecciona un corte diario.');
           return;
         }
+        const built = buildDailyCutEmailTables(cut, { includeDetail: includeFullCutDetail, contractRates });
         if (actionType === 'insert' || actionType === 'copy') {
-          const built = buildDailyCutEmailTables(cut, { includeDetail: includeFullCutDetail, contractRates });
           if (actionType === 'insert') {
-            insertTableIntoMessage(built.html, built.subject);
+            const replaced = hydratePendingTemplateVariables(built.templateVariables, built.html);
+            if (replaced) {
+              if (built.subject) applyAutoSubjectIfAllowed(built.subject);
+              toast.success('Plantilla completada y tabla del corte insertada en el correo.');
+            } else {
+              insertTableIntoMessage(built.html, built.subject);
+            }
           } else {
             const cp = await copyRichTableToClipboard({ html: built.html });
             if (cp.ok) toast.success('Datos del corte copiados (listos para pegar en Excel o Correo).');
@@ -819,6 +1224,7 @@ const ComposeEmailModal = ({
           }
         } else {
           const file = await generateDailyCutAttachmentFile(cut, format, { contractRates });
+          hydratePendingTemplateVariables(built.templateVariables);
           applyAutoSubjectIfAllowed(formatCutEmailSubject(cut));
           appendGeneratedAttachment(file);
         }
@@ -828,10 +1234,16 @@ const ComposeEmailModal = ({
           toast.error('Selecciona un corte de seguro.');
           return;
         }
+        const built = buildInsuranceCutEmailTables(cut, { includeDetail: includeFullCutDetail, contractRates });
         if (actionType === 'insert' || actionType === 'copy') {
-          const built = buildInsuranceCutEmailTables(cut, { includeDetail: includeFullCutDetail, contractRates });
           if (actionType === 'insert') {
-            insertTableIntoMessage(built.html, built.subject);
+            const replaced = hydratePendingTemplateVariables(built.templateVariables, built.html);
+            if (replaced) {
+              if (built.subject) applyAutoSubjectIfAllowed(built.subject);
+              toast.success('Plantilla completada y tabla del corte de seguro insertada en el correo.');
+            } else {
+              insertTableIntoMessage(built.html, built.subject);
+            }
           } else {
             const cp = await copyRichTableToClipboard({ html: built.html });
             if (cp.ok) toast.success('Datos del corte de seguro copiados (listos para pegar en Excel o Correo).');
@@ -839,6 +1251,7 @@ const ComposeEmailModal = ({
           }
         } else {
           const file = await generateInsuranceCutAttachmentFile(cut, format, { contractRates });
+          hydratePendingTemplateVariables(built.templateVariables);
           applyAutoSubjectIfAllowed(formatInsuranceCutEmailSubject(cut));
           appendGeneratedAttachment(file);
         }
@@ -938,6 +1351,8 @@ const ComposeEmailModal = ({
     setInitialHtml(base.bodyHtml || '');
     setBodyHtml(base.bodyHtml || '');
     setEditorResetKey((k) => k + 1);
+    setActiveTemplateKey('');
+    appliedTemplateSnapshotRef.current = null;
     setShowOverflowMenu(false);
     toast.success('Borrador descartado.');
   };
@@ -961,43 +1376,6 @@ const ComposeEmailModal = ({
     if (dropped.length === 0) return;
     e.preventDefault();
     handleAddFiles(dropped);
-  };
-
-  const getEffectiveSignatureHtml = () => {
-    const effectiveSigText = signature || emailConfig?.signature || emailConfig?.globalSettings?.defaultSignature || '';
-    const effectiveSigHtml = emailConfig?.signature_html
-      || (effectiveSigText ? `<p style="margin: 12px 0 8px 0; color: #475569;">--<br>${escapeHtml(effectiveSigText).replace(/\r\n?|\n/g, '<br>')}</p>` : '')
-      || emailConfig?.globalSettings?.defaultSignatureHtml
-      || '';
-    return effectiveSigHtml ? `<div style="margin-top: 12px;">${effectiveSigHtml}</div>` : '';
-  };
-
-  const handleApplyDocumentTemplate = (tplKey) => {
-    if (!tplKey) return;
-    const userTpl = emailConfig?.templates?.[tplKey];
-    const def = DOCUMENT_TEMPLATE_DEFS.find((d) => d.key === tplKey);
-    if (!def && !userTpl) return;
-    const tplSubject = userTpl?.subject || def?.defaultSubject || '';
-    const tplBody = userTpl?.body || def?.defaultBody || '';
-    if (tplSubject) {
-      setSubject(tplSubject);
-      setSubjectIsAuto(false);
-    }
-    if (userTpl?.to) setTo(userTpl.to);
-    if (userTpl?.cc) {
-      setCc(userTpl.cc);
-      setShowCcField(true);
-    }
-    if (userTpl?.bcc) {
-      setBcc(userTpl.bcc);
-      setShowBccField(true);
-    }
-    const sigHtml = getEffectiveSignatureHtml();
-    const nextHtml = `${plainTextToHtml(tplBody)}${sigHtml}`;
-    setInitialHtml(nextHtml);
-    setBodyHtml(nextHtml);
-    setEditorResetKey((k) => k + 1);
-    toast.success(`Plantilla "${def?.label || tplKey}" aplicada.`);
   };
 
   const handleAiAssist = async (mode) => {
@@ -1116,6 +1494,22 @@ const ComposeEmailModal = ({
     if (attachedBytes + inlineImageBytes > maxTotalBytes) {
       toast.error(`Los adjuntos e imágenes incrustadas exceden el límite máximo de ${(maxTotalBytes / (1024 * 1024)).toFixed(0)} MB.`);
       return;
+    }
+
+    const plainTextPreview = htmlToPlainText(bodyHtml);
+    const unresolvedTokens = Array.from(new Set([
+      ...extractUnresolvedTemplateVariables(subject),
+      ...extractUnresolvedTemplateVariables(plainTextPreview)
+    ]));
+    if (unresolvedTokens.length > 0) {
+      const proceed = await confirmAction({
+        title: 'Variables de plantilla sin completar',
+        message: `El correo todavía contiene marcadores sin reemplazar (${unresolvedTokens.map((k) => `{{${k}}}`).join(', ')}). ¿Deseas enviarlo así de todos modos?`,
+        confirmLabel: 'Enviar así',
+        cancelLabel: 'Revisar mensaje',
+        variant: 'warning'
+      });
+      if (!proceed) return;
     }
 
     setSending(true);
@@ -1540,22 +1934,36 @@ const ComposeEmailModal = ({
             >
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', alignItems: 'center', justifyContent: 'space-between' }}>
                 {!replyTo && !forwardFrom ? (
-                  <select
-                    aria-label="Insertar plantilla de correo"
-                    className="form-select"
-                    defaultValue=""
-                    onChange={(e) => {
-                      handleApplyDocumentTemplate(e.target.value);
-                      e.target.value = '';
-                    }}
-                    disabled={sending || aiLoading}
-                    style={{ width: 'auto', maxWidth: '100%', minHeight: '32px', padding: '0.25rem 0.65rem', fontSize: '0.76rem', marginBottom: 0 }}
-                  >
-                    <option value="">Insertar plantilla...</option>
-                    {DOCUMENT_TEMPLATE_DEFS.map((t) => (
-                      <option key={t.key} value={t.key}>{t.label}</option>
-                    ))}
-                  </select>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', alignItems: 'center' }}>
+                    <select
+                      aria-label="Insertar plantilla de correo"
+                      className="form-select"
+                      defaultValue=""
+                      onChange={(e) => {
+                        handleApplyDocumentTemplate(e.target.value);
+                        e.target.value = '';
+                      }}
+                      disabled={sending || aiLoading || applyingTemplate}
+                      style={{ width: 'auto', maxWidth: '100%', minHeight: '32px', padding: '0.25rem 0.65rem', fontSize: '0.76rem', marginBottom: 0 }}
+                    >
+                      <option value="">{applyingTemplate ? 'Cargando datos de plantilla...' : 'Insertar plantilla...'}</option>
+                      {DOCUMENT_TEMPLATE_DEFS.map((t) => (
+                        <option key={t.key} value={t.key}>{t.label}</option>
+                      ))}
+                    </select>
+                    {activeTemplateKey && (
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        onClick={() => handleApplyDocumentTemplate(activeTemplateKey, { preserveRecipients: true })}
+                        disabled={sending || aiLoading || applyingTemplate}
+                        title="Volver a llenar la plantilla con el registro actualmente seleccionado"
+                        style={{ fontSize: '0.72rem', padding: '0.24rem 0.55rem', minHeight: '32px' }}
+                      >
+                        <RefreshCw size={12} className={applyingTemplate ? 'spin' : ''} /> Actualizar datos
+                      </button>
+                    )}
+                  </div>
                 ) : <span />}
 
                 <button

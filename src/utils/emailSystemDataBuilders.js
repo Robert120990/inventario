@@ -1,6 +1,7 @@
 import { formatDate, formatCurrency, formatPrice } from './formatUtils.js';
 import { CONTRACT_INFO, resolveServiceDetails } from './contractRates.js';
 import { ensureCascadingIntegrity, calculateStorageTotals } from './summary2Engine.js';
+import { calculateSummaryReport } from './summaryReportUtils.js';
 import { buildSummaryTableHtml } from './emailHtmlUtils.js';
 import {
   buildMovementNoteData,
@@ -364,13 +365,32 @@ export const buildDailyCutEmailTables = (cut = {}, { includeDetail = true, contr
     }
   };
 
+  const templateVariables = {
+    cliente: clientName,
+    titulo: cut?.title || 'Cuadro Cliente Cuarto Frío',
+    fecha_inicio: startDate ? formatDate(startDate) : '',
+    fecha_fin: endDate ? formatDate(endDate) : '',
+    dias: String(daysCount),
+    almacenaje: `$${formatCurrency(reportTotalAlmacenaje)}`,
+    servicios: `$${formatCurrency(totalServicios)}`,
+    subtotal: `$${formatCurrency(reportSubtotal)}`,
+    iva: `$${formatCurrency(reportIva)}`,
+    total: `$${formatCurrency(reportGrandTotal)}`
+  };
+
   return {
     html: `${summaryHtml}${detailHtml}`,
     summaryOnlyHtml: summaryHtml,
     subject,
     summaryParams,
-    excelParams
+    excelParams,
+    templateVariables
   };
+};
+
+export const buildDailyCutTemplateVariables = (cut, { contractRates = CONTRACT_INFO } = {}) => {
+  if (!cut) return null;
+  return buildDailyCutEmailTables(cut, { includeDetail: false, contractRates }).templateVariables;
 };
 
 export const generateDailyCutAttachmentFile = async (cut, format = 'pdf', options = {}) => {
@@ -531,13 +551,31 @@ export const buildInsuranceCutEmailTables = (cut = {}, { includeDetail = true, c
     ivaRate
   };
 
+  const templateVariables = {
+    cliente: customerName,
+    titulo: cut?.title || `Corte de Seguro ${periodLabel}`,
+    periodo: periodLabel,
+    fecha_corte: cutoffDate ? formatDate(cutoffDate) : '',
+    almacen: warehouseName,
+    valor_asegurado: `$${formatCurrency(totalInsuredValue)}`,
+    prima: `$${formatCurrency(totalPremium)}`,
+    iva: `$${formatCurrency(totalIva)}`,
+    total: `$${formatCurrency(totalWithIva)}`
+  };
+
   return {
     html: `${summaryHtml}${detailHtml}`,
     summaryOnlyHtml: summaryHtml,
     subject,
     excelParams,
-    pdfParams
+    pdfParams,
+    templateVariables
   };
+};
+
+export const buildInsuranceCutTemplateVariables = (cut, { contractRates = CONTRACT_INFO } = {}) => {
+  if (!cut) return null;
+  return buildInsuranceCutEmailTables(cut, { includeDetail: false, contractRates }).templateVariables;
 };
 
 export const generateInsuranceCutAttachmentFile = async (cut, format = 'pdf', options = {}) => {
@@ -561,7 +599,7 @@ export const buildSingleMovementEmailTable = (
   movement,
   { products = [], settings = {}, contractRates = CONTRACT_INFO } = {}
 ) => {
-  if (!movement) return { html: '', subject: '' };
+  if (!movement) return { html: '', subject: '', templateVariables: null };
   const noteData = buildMovementNoteData({
     movement,
     products,
@@ -631,6 +669,15 @@ export const buildSingleMovementEmailTable = (
     });
   }
 
+  const templateVariables = {
+    tipo_nota: noteData.noteShortLabel || noteData.noteTitle || 'Comprobante',
+    referencia: refLabel,
+    fecha: noteData.formattedDate || (movement.date ? formatDate(movement.date) : ''),
+    unidades: Number(noteData.totals?.totalUnits || 0).toLocaleString('en-US'),
+    libras: formatMovementPounds(noteData.totals?.totalPounds || 0),
+    cestas: Number(noteData.totals?.totalBaskets || 0).toLocaleString('en-US')
+  };
+
   return {
     html: `${itemsHtml}${servicesHtml}`,
     subject,
@@ -640,8 +687,17 @@ export const buildSingleMovementEmailTable = (
       settings,
       contractRates,
       includeServices: true
-    }
+    },
+    templateVariables
   };
+};
+
+export const buildSingleMovementTemplateVariables = (
+  movement,
+  { products = [], settings = {}, contractRates = CONTRACT_INFO } = {}
+) => {
+  if (!movement) return null;
+  return buildSingleMovementEmailTable(movement, { products, settings, contractRates }).templateVariables;
 };
 
 export const generateSingleMovementAttachmentFile = async (movement, format = 'pdf', ctx = {}) => {
@@ -742,6 +798,16 @@ export const buildMovementsListEmailTable = (
     ]]
   });
 
+  const templateVariables = {
+    cantidad: String(list.length),
+    rango: (startDate || endDate)
+      ? `${startDate ? formatDate(startDate) : 'Inicio'} al ${endDate ? formatDate(endDate) : 'Actual'}`
+      : 'Todos los registros filtrados',
+    unidades: totalUnits.toLocaleString('en-US'),
+    libras: totalPounds.toLocaleString('en-US', { maximumFractionDigits: 2 }),
+    cestas: totalBaskets.toLocaleString('en-US')
+  };
+
   return {
     html,
     subject: formatMovementsListEmailSubject({
@@ -749,9 +815,140 @@ export const buildMovementsListEmailTable = (
       startDate,
       endDate,
       typeFilter
-    })
+    }),
+    templateVariables
   };
 };
+
+export const buildMovementsListTemplateVariables = (
+  movementsList = [],
+  { products = [], startDate = '', endDate = '', typeFilter = 'all' } = {}
+) => buildMovementsListEmailTable(movementsList, {
+  products,
+  startDate,
+  endDate,
+  typeFilter,
+  maxRows: 1
+}).templateVariables;
+
+const getLocalIsoDate = (dateObj = new Date()) => {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+/**
+ * Calcula variables y tabla resumen para la plantilla "Resumen de Actividad" (summary)
+ * a partir de productos, movimientos y unidades por categoría.
+ */
+export const buildSummaryEmailData = ({
+  products = [],
+  movements = [],
+  categoryUnits = {},
+  startDate = '',
+  endDate = '',
+  contractRates = CONTRACT_INFO
+} = {}) => {
+  const rates = contractRates || CONTRACT_INFO;
+  const ivaRate = Number(rates.ivaRate ?? CONTRACT_INFO.ivaRate ?? 0.13);
+  const ivaPercent = Math.round(ivaRate * 100);
+  const clientName = rates.clientName || CONTRACT_INFO.clientName;
+
+  const today = new Date();
+  const firstOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
+  let resolvedStart = String(startDate || '').slice(0, 10) || getLocalIsoDate(firstOfMonth);
+  let resolvedEnd = String(endDate || '').slice(0, 10) || getLocalIsoDate(today);
+  if (resolvedStart > resolvedEnd) {
+    const tmp = resolvedStart;
+    resolvedStart = resolvedEnd;
+    resolvedEnd = tmp;
+  }
+
+  const summaryData = calculateSummaryReport({
+    products,
+    movements,
+    categoryUnits,
+    startDate: resolvedStart,
+    endDate: resolvedEnd
+  });
+
+  const groupedData = {};
+  summaryData.forEach((item) => {
+    if (!groupedData[item.categoria]) {
+      groupedData[item.categoria] = { totalStock: 0, totalMonto: 0 };
+    }
+    groupedData[item.categoria].totalStock += Number(item.stockFinal || 0);
+    groupedData[item.categoria].totalMonto = round2(groupedData[item.categoria].totalMonto + round2(item.total));
+  });
+
+  const servicesData = [];
+  (Array.isArray(movements) ? movements : []).forEach((m) => {
+    const mDateStr = String(m?.date || '').slice(0, 10);
+    if (mDateStr && mDateStr >= resolvedStart && mDateStr <= resolvedEnd && Array.isArray(m.services)) {
+      m.services.forEach((s) => {
+        const res = resolveServiceDetails(s);
+        servicesData.push({
+          date: mDateStr,
+          description: res.description,
+          quantity: res.quantity,
+          unitPrice: res.unitPrice,
+          value: Number(res.value || 0),
+          ref: m.refNumber
+        });
+      });
+    }
+  });
+
+  const totalServicios = round2(servicesData.reduce((acc, curr) => acc + round2(curr.value), 0));
+  const invTotal = round2(summaryData.reduce((acc, curr) => acc + round2(curr.total), 0));
+  const reportSubtotal = round2(invTotal + totalServicios);
+  const reportIva = round2(reportSubtotal * ivaRate);
+  const reportGrandTotal = round2(reportSubtotal + reportIva);
+
+  const catRows = Object.keys(groupedData).map((cat) => [
+    cat,
+    Number(groupedData[cat].totalStock || 0).toLocaleString('en-US', { maximumFractionDigits: 3 }),
+    `$${formatCurrency(groupedData[cat].totalMonto)}`
+  ]);
+  catRows.push(['Valoración Inventario', '—', `$${formatCurrency(invTotal)}`]);
+  catRows.push(['Servicios Extraordinarios', `${servicesData.length} reg.`, `$${formatCurrency(totalServicios)}`]);
+  catRows.push(['Subtotal', '—', `$${formatCurrency(reportSubtotal)}`]);
+  catRows.push([`IVA (${ivaPercent}%)`, '—', `$${formatCurrency(reportIva)}`]);
+
+  const summaryOnlyHtml = buildSummaryTableHtml({
+    title: 'Resumen de Actividad por Categoría',
+    subtitle: `${clientName} · Del ${formatDate(resolvedStart)} al ${formatDate(resolvedEnd)}`,
+    columns: [
+      { label: 'Categoría / Concepto', align: 'left' },
+      { label: 'Stock Final / Cant.', align: 'right' },
+      { label: 'Monto (USD)', align: 'right' }
+    ],
+    rows: catRows,
+    footerRows: [['GRAN TOTAL', '', `$${formatCurrency(reportGrandTotal)}`]]
+  });
+
+  const templateVariables = {
+    cliente: clientName,
+    fecha_inicio: formatDate(resolvedStart),
+    fecha_fin: formatDate(resolvedEnd),
+    almacenaje: `$${formatCurrency(invTotal)}`,
+    servicios: `$${formatCurrency(totalServicios)}`,
+    subtotal: `$${formatCurrency(reportSubtotal)}`,
+    iva: `$${formatCurrency(reportIva)}`,
+    total: `$${formatCurrency(reportGrandTotal)}`
+  };
+
+  return {
+    startDate: resolvedStart,
+    endDate: resolvedEnd,
+    summaryOnlyHtml,
+    subject: `Resumen de Actividad (${formatDate(resolvedStart)} al ${formatDate(resolvedEnd)})`,
+    templateVariables
+  };
+};
+
+export const buildSummaryTemplateVariables = (params = {}) => buildSummaryEmailData(params).templateVariables;
 
 export const generateMovementsListAttachmentFile = async (movementsList = [], format = 'xlsx', ctx = {}) => {
   const fmt = String(format || 'xlsx').toLowerCase();
