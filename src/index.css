@@ -1117,6 +1117,7 @@ tr:hover td {
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   padding: 1.5rem;
+  overscroll-behavior: contain;
 }
 
 .modal-content {
@@ -2014,6 +2015,15 @@ input.custom-date-input[type="date"]::-webkit-clear-button {
     margin: 0 !important;
   }
 
+  .modal-content.modal-shell-flex.email-compose-modal,
+  .modal-content.modal-shell-flex.email-compose-modal.is-expanded {
+    height: 100vh !important;
+    height: 100dvh !important;
+    max-height: 100vh !important;
+    max-height: 100dvh !important;
+    border-radius: 0 !important;
+  }
+
   .modal-shell-header {
     padding: 0.5rem 0.9rem !important;
   }
@@ -2673,30 +2683,125 @@ input.custom-date-input[type="date"]::-webkit-clear-button {
   flex-shrink: 0;
 }
 
+.email-show-mobile-only {
+  display: none !important;
+}
+
 @media (max-width: 768px) {
   .rich-email-doc-table-btn {
     margin-left: 0;
   }
 
   .email-compose-modal,
-  .email-compose-modal.is-expanded {
-    width: 100%;
-    max-width: 100%;
-    max-height: 95dvh;
-    border-radius: 16px 16px 0 0;
+  .email-compose-modal.is-expanded,
+  .modal-content.modal-shell-flex.email-compose-modal,
+  .modal-content.modal-shell-flex.email-compose-modal.is-expanded {
+    width: 100% !important;
+    max-width: 100% !important;
+    height: 100vh !important;
+    height: 100dvh !important;
+    max-height: 100vh !important;
+    max-height: 100dvh !important;
+    border-radius: 0 !important;
+    overscroll-behavior: contain;
   }
 
   .email-compose-expand-btn {
     display: none !important;
   }
 
-  .email-compose-fields-wrap {
-    padding: 0.4rem 0.85rem 0.15rem 0.85rem;
+  .email-hide-mobile {
+    display: none !important;
   }
 
-  .email-compose-bottom-bar,
+  .email-show-mobile-only {
+    display: inline-flex !important;
+  }
+
+  .email-compose-accent-header {
+    padding: calc(0.45rem + env(safe-area-inset-top, 0px)) 0.7rem 0.45rem 0.7rem;
+  }
+
+  .email-compose-fields-wrap {
+    padding: 0.3rem 0.75rem 0.1rem 0.75rem;
+  }
+
+  .email-compose-quickbar,
+  .email-system-picker-card,
+  .email-doc-formats-card {
+    margin: 0 0.75rem 0.4rem 0.75rem !important;
+  }
+
+  .email-doc-formats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 0.35rem !important;
+  }
+
+  .email-system-picker-body {
+    padding: 0.6rem !important;
+    gap: 0.45rem !important;
+  }
+
+  .email-system-picker-actions {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 0.38rem !important;
+  }
+
+  .email-system-picker-actions > .btn:first-child {
+    grid-column: 1 / -1;
+  }
+
+  .email-system-picker-actions .btn {
+    width: 100%;
+    justify-content: center;
+    font-size: 0.72rem !important;
+    padding: 0.34rem 0.45rem !important;
+    min-height: 36px !important;
+  }
+
+  .rich-email-editor.is-minimal .rich-email-toolbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding: 0.32rem 0.5rem;
+    gap: 0.18rem;
+  }
+
+  .rich-email-editor.is-minimal .rich-email-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .rich-email-editor.is-minimal .rich-email-toolbar > * {
+    flex: 0 0 auto;
+  }
+
+  .rich-email-editor.is-minimal .rich-email-content {
+    padding: 0.75rem 0.85rem;
+    min-height: 240px !important;
+  }
+
+  .rich-email-editor.is-minimal .rich-email-hint {
+    display: none;
+  }
+
   .email-compose-attach-tray {
-    padding: 0.55rem 0.85rem;
+    padding: 0.5rem 0.75rem;
+  }
+
+  .email-compose-bottom-bar {
+    flex-wrap: nowrap;
+    padding: 0.45rem 0.75rem calc(0.45rem + env(safe-area-inset-bottom, 0px));
+    gap: 0.45rem;
+  }
+
+  .email-compose-bottom-bar .btn {
+    min-height: 36px !important;
+    padding: 0.36rem 0.72rem !important;
+    font-size: 0.79rem !important;
+    white-space: nowrap;
   }
 }
 
@@ -3311,7 +3416,7 @@ input.custom-date-input[type="date"]::-webkit-clear-button {
   }
 
   .email-compose-accent-header {
-    padding: 0.55rem 0.65rem;
+    padding: calc(0.45rem + env(safe-area-inset-top, 0px)) 0.65rem 0.45rem 0.65rem;
     gap: 0.4rem;
   }
 
@@ -3431,6 +3536,11 @@ input.custom-date-input[type="date"]::-webkit-clear-button {
   .modal-scroll-body {
     padding-left: 0.7rem !important;
     padding-right: 0.7rem !important;
+  }
+
+  .email-compose-modal .modal-scroll-body {
+    padding-left: 0 !important;
+    padding-right: 0 !important;
   }
 
   .modal-shell-footer {

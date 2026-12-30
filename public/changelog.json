@@ -1,5 +1,23 @@
 [
   {
+    "id": "55854a9",
+    "commit": "55854a9",
+    "fullCommit": "55854a9d11c97c634a02d04838ea428588306e26",
+    "description": "Resolver variables reales al aplicar plantillas en el redactor de correo",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-30",
+    "time": "11:12",
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "fix",
+        "text": "Resolver variables reales al aplicar plantillas en el redactor de correo"
+      }
+    ],
+    "version": "v2.7.208",
+    "isOfficial": true
+  },
+  {
     "id": "d950e4c",
     "commit": "d950e4c",
     "fullCommit": "d950e4c7a9a09e394e8836519839f226145f1362",
@@ -177,7 +195,7 @@
       }
     ],
     "version": "v2.7.198",
-    "isOfficial": true
+    "isOfficial": false
   },
   {
     "id": "7c7df31",
@@ -2683,24 +2701,6 @@
       }
     ],
     "version": "v2.7.59",
-    "isOfficial": false
-  },
-  {
-    "id": "ab446e9",
-    "commit": "ab446e9",
-    "fullCommit": "ab446e957f6f13189a8451c490d51cabeee9086e",
-    "description": "Cambio de conexion",
-    "author": "Roberto",
-    "date": "2026-03-19",
-    "time": "21:26",
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Cambio de conexion"
-      }
-    ],
-    "version": "v2.7.58",
     "isOfficial": false
   }
 ]

@@ -2572,4 +2572,39 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
         assert.match(composeSrc, /extractUnresolvedTemplateVariables/);
         assert.match(sendDocSrc, /extractUnresolvedTemplateVariables/);
     });
+
+    it('Redactor de correo en móvil preserva visibilidad del cuerpo (barra de herramientas en 1 fila, adjuntos desplazables y barra inferior compacta)', () => {
+        const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+        const composeSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/ComposeEmailModal.jsx'), 'utf8');
+        const sendDocSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/SendDocumentEmailModal.jsx'), 'utf8');
+        const cssSrc = fs.readFileSync(path.join(rootDir, 'src/index.css'), 'utf8');
+
+        // 1. EmailAttachmentsBox debe vivir dentro de .modal-scroll-body (antes del cierre del scroll y de email-compose-bottom-bar)
+        const composeScrollIdx = composeSrc.indexOf('className="modal-scroll-body"');
+        const composeAttachIdx = composeSrc.indexOf('<EmailAttachmentsBox');
+        const composeBottomIdx = composeSrc.indexOf('className="email-compose-bottom-bar"');
+        assert.ok(composeScrollIdx > 0 && composeAttachIdx > composeScrollIdx && composeAttachIdx < composeBottomIdx);
+
+        const composeBetweenAttachAndBottom = composeSrc.slice(composeAttachIdx, composeBottomIdx);
+        assert.match(composeBetweenAttachAndBottom, /\/>\s*<\/div>/);
+
+        const sendScrollIdx = sendDocSrc.indexOf('className="modal-scroll-body"');
+        const sendAttachIdx = sendDocSrc.indexOf('<EmailAttachmentsBox');
+        const sendBottomIdx = sendDocSrc.indexOf('className="email-compose-bottom-bar"');
+        assert.ok(sendScrollIdx > 0 && sendAttachIdx > sendScrollIdx && sendAttachIdx < sendBottomIdx);
+        const sendBetweenAttachAndBottom = sendDocSrc.slice(sendAttachIdx, sendBottomIdx);
+        assert.match(sendBetweenAttachAndBottom, /\/>\s*<\/div>/);
+
+        // 2. En móvil, aplicar plantilla no fuerza la apertura del selector gigante de sistema
+        assert.match(composeSrc, /isCompactViewport/);
+        assert.match(composeSrc, /email-system-picker-actions/);
+        assert.match(composeSrc, /email-show-mobile-only/);
+
+        // 3. Reglas CSS móviles: 100dvh, overscroll-behavior: contain, toolbar horizontal de 1 fila, bottom-bar compacta y sin doble padding <=400px
+        assert.match(cssSrc, /\.modal-content\.modal-shell-flex\.email-compose-modal[\s\S]*height:\s*100dvh\s*!important/);
+        assert.match(cssSrc, /\.rich-email-editor\.is-minimal\s+\.rich-email-toolbar\s*\{[\s\S]*flex-wrap:\s*nowrap;[\s\S]*overflow-x:\s*auto;/);
+        assert.match(cssSrc, /\.rich-email-editor\.is-minimal\s+\.rich-email-hint\s*\{[\s\S]*display:\s*none;/);
+        assert.match(cssSrc, /\.email-system-picker-actions\s*\{[\s\S]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
+        assert.match(cssSrc, /\.email-compose-modal\s+\.modal-scroll-body\s*\{[\s\S]*padding-left:\s*0\s*!important;[\s\S]*padding-right:\s*0\s*!important;/);
+    });
 });

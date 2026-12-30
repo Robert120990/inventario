@@ -946,11 +946,11 @@ const SendDocumentEmailModal = ({
 
                 {/* Archivos del sistema para adjuntar */}
                 {attachmentOptions.length > 0 && (
-                  <div style={{ margin: '0 1.25rem 0.5rem 1.25rem', padding: '0.65rem 0.8rem', borderRadius: 'var(--radius)', border: '1px solid var(--color-border)', backgroundColor: 'var(--color-surface)', flexShrink: 0 }}>
+                  <div className="email-doc-formats-card" style={{ margin: '0 1.25rem 0.5rem 1.25rem', padding: '0.65rem 0.8rem', borderRadius: 'var(--radius)', border: '1px solid var(--color-border)', backgroundColor: 'var(--color-surface)', flexShrink: 0 }}>
                     <div style={{ fontWeight: 700, fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '0.4rem', marginBottom: '0.45rem' }}>
                       <Paperclip size={14} style={{ color: 'var(--color-primary)' }} /> Formatos a generar y adjuntar ({selectedGeneratedCount})
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 190px), 1fr))', gap: '0.45rem' }}>
+                    <div className="email-doc-formats-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 190px), 1fr))', gap: '0.45rem' }}>
                       {attachmentOptions.map((opt) => (
                         <label
                           key={opt.id}
@@ -984,7 +984,7 @@ const SendDocumentEmailModal = ({
                   </div>
                 )}
 
-                <div style={{ flex: '1 1 auto', display: 'flex', flexDirection: 'column', minHeight: isExpanded ? '280px' : '195px' }}>
+                <div className="email-compose-editor-slot" style={{ flex: '1 1 auto', display: 'flex', flexDirection: 'column', minHeight: isExpanded ? '280px' : '195px' }}>
                   <RichEmailEditor
                     variant="minimal"
                     initialHtml={initialHtml}
@@ -996,22 +996,23 @@ const SendDocumentEmailModal = ({
                     minHeight={isExpanded ? 260 : 185}
                   />
                 </div>
+
+                {/* Adjuntos adicionales dentro del flujo desplazable para no bloquear el cuerpo en móvil */}
+                <EmailAttachmentsBox
+                  ref={attachBoxRef}
+                  compact
+                  files={extraFiles}
+                  onAddFiles={handleAddExtraFiles}
+                  onRemoveFile={removeExtraFile}
+                  reservedCount={selectedGeneratedCount}
+                  inlineImageBytes={inlineImageBytes}
+                  maxFiles={maxFiles}
+                  maxTotalBytes={maxTotalBytes}
+                />
               </div>
 
-              <EmailAttachmentsBox
-                ref={attachBoxRef}
-                compact
-                files={extraFiles}
-                onAddFiles={handleAddExtraFiles}
-                onRemoveFile={removeExtraFile}
-                reservedCount={selectedGeneratedCount}
-                inlineImageBytes={inlineImageBytes}
-                maxFiles={maxFiles}
-                maxTotalBytes={maxTotalBytes}
-              />
-
               <div className="email-compose-bottom-bar">
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'nowrap', minWidth: 0 }}>
                   <button
                     type="submit"
                     className="btn btn-primary"
@@ -1019,23 +1020,23 @@ const SendDocumentEmailModal = ({
                     style={{ padding: '0.45rem 1.05rem', fontSize: '0.84rem' }}
                   >
                     {sending ? <RefreshCw size={15} className="spin" /> : <Send size={15} />}
-                    {sending ? 'Generando y enviando...' : 'Enviar Correo'}
+                    {sending ? 'Enviando...' : (<>Enviar<span className="email-hide-mobile"> Correo</span></>)}
                   </button>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', color: 'var(--color-text-light)', cursor: 'pointer' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', color: 'var(--color-text-light)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
                     <input
                       type="checkbox"
                       checked={saveToSent}
                       onChange={(e) => setSaveToSent(e.target.checked)}
                     />
-                    Guardar en Enviados
+                    <span><span className="email-hide-mobile">Guardar en </span>Enviados</span>
                   </label>
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexShrink: 0 }}>
                   {documentTableHtml && (
                     <button
                       type="button"
-                      className="btn btn-outline"
+                      className="btn btn-outline email-hide-mobile"
                       onClick={async () => {
                         const cp = await copyRichTableToClipboard({ html: documentTableHtml });
                         if (cp.ok) toast.success('Tabla copiada al portapapeles (lista para pegar en Excel o en el mensaje).');
@@ -1049,7 +1050,7 @@ const SendDocumentEmailModal = ({
                   )}
                   <button
                     type="button"
-                    className="btn btn-outline"
+                    className="btn btn-outline email-hide-mobile"
                     onClick={onClose}
                     disabled={sending}
                     style={{ fontSize: '0.78rem', padding: '0.36rem 0.7rem' }}

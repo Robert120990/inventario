@@ -808,6 +808,7 @@ const ComposeEmailModal = ({
 
     const seq = ++templateApplySeqRef.current;
     setApplyingTemplate(true);
+    const isCompactViewport = typeof window !== 'undefined' && window.innerWidth <= 768;
     try {
       const defaultClientName = contractRates?.clientName || CONTRACT_INFO.clientName;
       let variables = {};
@@ -845,7 +846,7 @@ const ComposeEmailModal = ({
             if (seq === templateApplySeqRef.current) {
               setPickerSource('daily_cuts');
               setSelectedDailyCutId(String(fullCut.id));
-              if (!silent && hasAnySystemPickerSource) setShowSystemPicker(true);
+              if (!silent && hasAnySystemPickerSource && !isCompactViewport) setShowSystemPicker(true);
             }
           }
         }
@@ -878,7 +879,7 @@ const ComposeEmailModal = ({
             if (seq === templateApplySeqRef.current) {
               setPickerSource('insurance_cuts');
               setSelectedInsuranceCutId(String(fullCut.id));
-              if (!silent && hasAnySystemPickerSource) setShowSystemPicker(true);
+              if (!silent && hasAnySystemPickerSource && !isCompactViewport) setShowSystemPicker(true);
             }
           }
         }
@@ -942,7 +943,7 @@ const ComposeEmailModal = ({
               setPickerSource('movements');
               setMovementMode('single');
               setSelectedMovementId(String(targetMov.id));
-              if (!silent && hasAnySystemPickerSource) setShowSystemPicker(true);
+              if (!silent && hasAnySystemPickerSource && !isCompactViewport) setShowSystemPicker(true);
             }
           }
         }
@@ -985,7 +986,7 @@ const ComposeEmailModal = ({
           if (seq === templateApplySeqRef.current) {
             setPickerSource('movements');
             setMovementMode('range');
-            if (!silent && hasAnySystemPickerSource) setShowSystemPicker(true);
+            if (!silent && hasAnySystemPickerSource && !isCompactViewport) setShowSystemPicker(true);
           }
         }
       }
@@ -1924,6 +1925,7 @@ const ComposeEmailModal = ({
 
             {/* Barra de herramientas rápidas: Copiloto IA y Plantillas */}
             <div
+              className="email-compose-quickbar"
               style={{
                 flexShrink: 0,
                 margin: '0 1.25rem 0.45rem',
@@ -2046,15 +2048,13 @@ const ComposeEmailModal = ({
 
             {/* Selector integrado de Datos / Excel / PDF desde Movimientos y Cortes del sistema */}
             {hasAnySystemPickerSource && (
-              <div
-                style={{
-                  flexShrink: 0,
-                  margin: '0 1.25rem 0.45rem',
-                  border: `1px solid ${showSystemPicker ? 'var(--color-primary)' : 'var(--color-border)'}`,
-                  borderRadius: 'var(--radius)',
-                  backgroundColor: 'var(--color-surface)'
-                }}
-              >
+              <div className="email-system-picker-card" style={{
+                flexShrink: 0,
+                margin: '0 1.25rem 0.45rem',
+                border: `1px solid ${showSystemPicker ? 'var(--color-primary)' : 'var(--color-border)'}`,
+                borderRadius: 'var(--radius)',
+                backgroundColor: 'var(--color-surface)'
+              }}>
                 <button
                   type="button"
                   onClick={() => setShowSystemPicker((prev) => !prev)}
@@ -2089,6 +2089,7 @@ const ComposeEmailModal = ({
 
                 {showSystemPicker && (
                   <div
+                    className="email-system-picker-body"
                     style={{
                       padding: '0.85rem',
                       borderTop: '1px solid var(--color-border)',
@@ -2339,7 +2340,7 @@ const ComposeEmailModal = ({
                       </div>
                     )}
 
-                    <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', paddingTop: '0.2rem' }}>
+                    <div className="email-system-picker-actions" style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', paddingTop: '0.2rem' }}>
                       <button
                         type="button"
                         className="btn btn-primary"
@@ -2390,13 +2391,21 @@ const ComposeEmailModal = ({
                           Adjuntar Word (.doc)
                         </button>
                       )}
+                      <button
+                        type="button"
+                        className="btn btn-outline email-show-mobile-only"
+                        onClick={() => setShowSystemPicker(false)}
+                        style={{ fontSize: '0.72rem', padding: '0.34rem 0.55rem' }}
+                      >
+                        <ChevronUp size={14} /> Ver mensaje
+                      </button>
                     </div>
                   </div>
                 )}
               </div>
             )}
 
-            <div style={{ flex: '1 1 auto', display: 'flex', flexDirection: 'column', minHeight: isExpanded ? '340px' : '240px' }}>
+            <div className="email-compose-editor-slot" style={{ flex: '1 1 auto', display: 'flex', flexDirection: 'column', minHeight: isExpanded ? '340px' : '240px' }}>
               <RichEmailEditor
                 ref={editorApiRef}
                 variant="minimal"
@@ -2408,57 +2417,57 @@ const ComposeEmailModal = ({
                 minHeight={isExpanded ? 320 : 230}
               />
             </div>
-          </div>
 
-          {/* Bandeja compacta de adjuntos (se despliega al tener archivos, igual que Constructia) */}
-          <EmailAttachmentsBox
-            ref={attachBoxRef}
-            compact
-            files={attachments}
-            onAddFiles={handleAddFiles}
-            onRemoveFile={(idx) => {
-              const next = attachments.filter((_, i) => i !== idx);
-              setAttachments(next);
-              if (!replyTo && !forwardFrom && (subjectIsAuto || /^Envío de /i.test(subject.trim()))) {
-                if (next.length > 0 && /^Envío de /i.test(subject.trim())) {
-                  const updatedFileSubj = formatUploadedFilesEmailSubject(next);
-                  if (updatedFileSubj) setSubject(updatedFileSubj);
-                } else if (showSystemPicker && suggestedSystemSubject) {
-                  setSubject(suggestedSystemSubject);
+            {/* Bandeja compacta de adjuntos dentro del flujo desplazable para no comprimir el cuerpo en móvil */}
+            <EmailAttachmentsBox
+              ref={attachBoxRef}
+              compact
+              files={attachments}
+              onAddFiles={handleAddFiles}
+              onRemoveFile={(idx) => {
+                const next = attachments.filter((_, i) => i !== idx);
+                setAttachments(next);
+                if (!replyTo && !forwardFrom && (subjectIsAuto || /^Envío de /i.test(subject.trim()))) {
+                  if (next.length > 0 && /^Envío de /i.test(subject.trim())) {
+                    const updatedFileSubj = formatUploadedFilesEmailSubject(next);
+                    if (updatedFileSubj) setSubject(updatedFileSubj);
+                  } else if (showSystemPicker && suggestedSystemSubject) {
+                    setSubject(suggestedSystemSubject);
+                  }
                 }
-              }
-            }}
-            inlineImageBytes={inlineImageBytes}
-            maxFiles={maxFiles}
-            maxTotalBytes={maxTotalBytes}
-          />
+              }}
+              inlineImageBytes={inlineImageBytes}
+              maxFiles={maxFiles}
+              maxTotalBytes={maxTotalBytes}
+            />
+          </div>
 
           {/* Barra inferior limpia estilo Constructia: enviar + estado guardado + clip adjuntar */}
           <div className="email-compose-bottom-bar">
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', flexWrap: 'nowrap', minWidth: 0 }}>
               <button type="submit" className="btn btn-primary" disabled={sending} style={{ padding: '0.45rem 1.05rem', fontSize: '0.84rem' }}>
                 {sending ? <RefreshCw size={15} className="spin" /> : <Send size={15} />}
-                {sending ? 'Enviando...' : 'Enviar Correo'}
+                {sending ? 'Enviando...' : (<>Enviar<span className="email-hide-mobile"> Correo</span></>)}
               </button>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', color: 'var(--color-text-light)', cursor: 'pointer' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.75rem', color: 'var(--color-text-light)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
                 <input
                   type="checkbox"
                   checked={saveToSent}
                   onChange={(e) => setSaveToSent(e.target.checked)}
                 />
-                Guardar en Enviados
+                <span><span className="email-hide-mobile">Guardar en </span>Enviados</span>
               </label>
               {draftSavedAt && (
-                <span style={{ fontSize: '0.71rem', color: 'var(--color-success)', fontWeight: 600 }}>
+                <span className="email-hide-mobile" style={{ fontSize: '0.71rem', color: 'var(--color-success)', fontWeight: 600 }}>
                   Guardado {new Date(draftSavedAt).toLocaleTimeString('es-SV', { hour: '2-digit', minute: '2-digit' })}
                 </span>
               )}
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexShrink: 0 }}>
               <button
                 type="button"
-                className="btn btn-outline"
+                className="btn btn-outline email-hide-mobile"
                 onClick={requestSafeClose}
                 disabled={sending}
                 style={{ fontSize: '0.78rem', padding: '0.38rem 0.72rem' }}
