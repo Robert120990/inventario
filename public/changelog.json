@@ -1,5 +1,23 @@
 [
   {
+    "id": "2a3d828",
+    "commit": "2a3d828",
+    "fullCommit": "2a3d8289ff95b0914bc75b27203fa4c42613b616",
+    "description": "Blindaje integral de congruencia RBAC, SIPE, idempotencia MySQL, SSRF/XSS correo, offline sync y migracion 011",
+    "author": "Ing. Raúl Sosa",
+    "date": "2026-12-29",
+    "time": "13:49",
+    "isGitCommit": true,
+    "changes": [
+      {
+        "type": "security",
+        "text": "Blindaje integral de congruencia RBAC, SIPE, idempotencia MySQL, SSRF/XSS correo, offline sync y migracion 011"
+      }
+    ],
+    "version": "v2.7.206",
+    "isOfficial": true
+  },
+  {
     "id": "6ce620c",
     "commit": "6ce620c",
     "fullCommit": "6ce620c9256731daa40e2290d1f847f7dce11b3d",
@@ -177,7 +195,7 @@
       }
     ],
     "version": "v2.7.196",
-    "isOfficial": true
+    "isOfficial": false
   },
   {
     "id": "5dc185d",
@@ -2683,24 +2701,6 @@
       }
     ],
     "version": "v2.7.57",
-    "isOfficial": false
-  },
-  {
-    "id": "245bfc8",
-    "commit": "245bfc8",
-    "fullCommit": "245bfc8689fee652b91d523e36730d44eed487b2",
-    "description": "Cambio de conexion",
-    "author": "Roberto",
-    "date": "2026-03-19",
-    "time": "20:34",
-    "isGitCommit": true,
-    "changes": [
-      {
-        "type": "improvement",
-        "text": "Cambio de conexion"
-      }
-    ],
-    "version": "v2.7.56",
     "isOfficial": false
   }
 ]

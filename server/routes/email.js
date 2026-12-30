@@ -10,6 +10,7 @@ import {
 } from '../utils/helpers.js';
 
 const getEmailService = async () => import('../services/emailService.js');
+const getEmailAiService = async () => import('../services/emailAiService.js');
 const MAX_SIGNATURE_HTML_BYTES = 100 * 1024; // 100 KB
 
 const emailRateLimitKeyGenerator = (req) => {
@@ -51,6 +52,15 @@ const emailContactsSyncLimiter = rateLimit({
     max: 15,
     keyGenerator: emailRateLimitKeyGenerator,
     message: { error: 'Demasiadas sincronizaciones de contactos seguidas. Intenta nuevamente en unos minutos.' },
+    standardHeaders: true,
+    legacyHeaders: false
+});
+
+const emailAiLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 30,
+    keyGenerator: emailRateLimitKeyGenerator,
+    message: { error: 'Demasiadas consultas al Copiloto IA en poco tiempo. Intenta nuevamente en unos minutos.' },
     standardHeaders: true,
     legacyHeaders: false
 });
@@ -1373,6 +1383,45 @@ export const registerEmailRoutes = (router) => {
             });
         } catch (error) {
             sendApiError(res, error, 'Error al sincronizar contactos desde el buzón IMAP');
+        }
+    });
+
+    // 13. Copiloto IA de Correo Corporativo (Gemini API: redactar, mejorar, resumir y sugerir respuestas)
+    router.post('/email/ai/assist', emailAiLimiter, requireEmailOrExportAccess('view'), async (req, res) => {
+        try {
+            const body = req.body || {};
+            const mode = String(body.mode || '').trim().toLowerCase();
+            const isAdmin = String(req.user?.role || '').toLowerCase() === 'admin';
+            const perms = req.user?.permissions || {};
+
+            if (mode === 'draft' || mode === 'improve') {
+                const canDraft = isAdmin
+                    || hasModulePermission(perms, 'email', 'create')
+                    || ['summary2', 'insurance', 'movements', 'summary'].some((mod) => hasModulePermission(perms, mod, 'export'));
+                if (!canDraft) {
+                    return res.status(403).json({
+                        error: 'No tienes permiso para redactar o mejorar correos con el Copiloto IA.'
+                    });
+                }
+            }
+
+            const aiSvc = await getEmailAiService();
+            const result = await aiSvc.runEmailAiAssist({
+                mode,
+                prompt: body.prompt,
+                tone: body.tone,
+                subject: body.subject,
+                body: body.body,
+                from: body.from,
+                to: body.to,
+                userName: req.user?.username || ''
+            });
+            return res.json({ success: true, ...result });
+        } catch (error) {
+            if (error?.statusCode === 503 && error?.isClientSafe) {
+                return res.status(503).json({ error: error.message });
+            }
+            return sendApiError(res, error, 'Error al procesar asistencia de IA para correo');
         }
     });
 };

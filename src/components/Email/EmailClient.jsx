@@ -6,7 +6,7 @@ import {
   ArrowLeft, CheckCircle2, AlertCircle, Plus, UserCheck, Eye,
   Maximize2, Minimize2, ChevronLeft, ChevronRight, ChevronDown, ChevronUp,
   ArrowRightLeft, CheckSquare, Square, Filter, Pencil, FileText, ArrowUpDown, Check,
-  Bell, BellRing, BellOff
+  Bell, BellRing, BellOff, Sparkles, X
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { useInventory } from '../../context/InventoryContext';
@@ -28,6 +28,7 @@ import {
   getQuickMailboxTabs
 } from '../../utils/emailSettingsUtils';
 import {
+  getDesktopNotificationsEnabled,
   getNotificationPermission,
   requestPushNotificationPermission,
   showSystemPushNotification,
@@ -111,9 +112,15 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
   const [showComposeModal, setShowComposeModal] = useState(false);
   const [replyTarget, setReplyTarget] = useState(null);
   const [replyAllMode, setReplyAllMode] = useState(false);
+  const [replyPrefillText, setReplyPrefillText] = useState('');
   const [forwardTarget, setForwardTarget] = useState(null);
   const [forwardAttachments, setForwardAttachments] = useState([]);
   const [preparingForward, setPreparingForward] = useState(false);
+
+  // Copiloto IA en lector de correos
+  const [aiReadingMode, setAiReadingMode] = useState('');
+  const [aiSummary, setAiSummary] = useState(null);
+  const [aiReplies, setAiReplies] = useState([]);
 
   const [mailboxes, setMailboxes] = useState([]);
   const [selectedFolder, setSelectedFolder] = useState('INBOX');
@@ -316,7 +323,7 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
             if (freshUnread.length > 0 && prefs.pushNotifyIncoming !== false) {
               const payload = buildIncomingEmailNotificationPayload(freshUnread, mailAddr);
               if (payload) {
-                if (getNotificationPermission() === 'granted') {
+                if (getNotificationPermission() === 'granted' && getDesktopNotificationsEnabled()) {
                   showSystemPushNotification({
                     ...payload,
                     playSound: prefs.pushSoundEnabled !== false,
@@ -491,6 +498,9 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
     setLoadingDetail(false);
     setIsFullscreenReader(false);
     setShowAllRecipients(false);
+    setAiReadingMode('');
+    setAiSummary(null);
+    setAiReplies([]);
   }, []);
 
   const handleOpenMessage = useCallback(async (msg, folderOverride = null, openOpts = {}) => {
@@ -506,6 +516,9 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
     setSelectedDetail(null);
     setDetailError('');
     setShowAllRecipients(false);
+    setAiReadingMode('');
+    setAiSummary(null);
+    setAiReplies([]);
     setLoadingDetail(true);
 
     if (typeof window !== 'undefined' && window.innerWidth <= 900) {
@@ -747,6 +760,7 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
       }
       setReplyTarget(null);
       setReplyAllMode(false);
+      setReplyPrefillText('');
       setForwardTarget(selectedDetail);
       setForwardAttachments(collected);
       setShowComposeModal(true);
@@ -759,6 +773,48 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
     if (!selectedDetail || !allowCreateMovement) return;
     const parsed = parseEmailToMovementDraft(selectedDetail, products, documentTypes);
     onPrefillMovement(parsed.draft, parsed.stats);
+  };
+
+  const handleAiRead = async (mode) => {
+    if (!selectedDetail || aiReadingMode) return;
+    const reqAtStart = detailReqSeqRef.current;
+    setAiReadingMode(mode);
+    try {
+      const res = await emailApiFetch(`${API_BASE_URL}/api/email/ai/assist`, {
+        method: 'POST',
+        includeJson: true,
+        body: JSON.stringify({
+          mode,
+          subject: selectedDetail.subject || '',
+          from: (selectedDetail.from || []).map((f) => formatEmailParty(f)).filter(Boolean).join(', '),
+          to: (selectedDetail.to || []).map((t) => formatEmailParty(t)).filter(Boolean).join(', '),
+          body: selectedDetail.html || selectedDetail.text || ''
+        })
+      });
+      const data = await safeReadJson(res, 'No se pudo consultar el Copiloto IA.');
+      if (reqAtStart !== detailReqSeqRef.current) return;
+      if (!res.ok || !data.success) {
+        toast.error(data.error || 'No se pudo procesar el correo con IA.');
+        return;
+      }
+      if (mode === 'summarize') {
+        setAiSummary(data);
+      } else {
+        const list = Array.isArray(data.suggestions) ? data.suggestions : [];
+        setAiReplies(list);
+        if (list.length === 0) {
+          toast('La IA no devolvió sugerencias de respuesta para este mensaje.');
+        }
+      }
+    } catch {
+      if (reqAtStart === detailReqSeqRef.current) {
+        toast.error('Error de conexión al consultar el Copiloto IA.');
+      }
+    } finally {
+      if (reqAtStart === detailReqSeqRef.current) {
+        setAiReadingMode('');
+      }
+    }
   };
 
   const handleToggleBulkUid = (uid) => {
@@ -909,6 +965,7 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
     if (!allowCompose || !config?.isConfigured) return;
     setReplyTarget(null);
     setReplyAllMode(false);
+    setReplyPrefillText('');
     setForwardTarget(null);
     setForwardAttachments([]);
     setShowComposeModal(true);
@@ -958,6 +1015,7 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
         e.preventDefault();
         setForwardTarget(null);
         setForwardAttachments([]);
+        setReplyPrefillText('');
         setReplyTarget(selectedDetail);
         setReplyAllMode(false);
         setShowComposeModal(true);
@@ -1099,13 +1157,7 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() => {
-                setReplyTarget(null);
-                setReplyAllMode(false);
-                setForwardTarget(null);
-                setForwardAttachments([]);
-                setShowComposeModal(true);
-              }}
+              onClick={openNewCompose}
             >
               <Plus size={16} /> Redactar
             </button>
@@ -1754,6 +1806,7 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
                           onClick={() => {
                             setForwardTarget(null);
                             setForwardAttachments([]);
+                            setReplyPrefillText('');
                             setReplyTarget(selectedDetail);
                             setReplyAllMode(false);
                             setShowComposeModal(true);
@@ -1770,6 +1823,7 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
                           onClick={() => {
                             setForwardTarget(null);
                             setForwardAttachments([]);
+                            setReplyPrefillText('');
                             setReplyTarget(selectedDetail);
                             setReplyAllMode(true);
                             setShowComposeModal(true);
@@ -1778,6 +1832,32 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
                           style={{ fontSize: '0.78rem', padding: '0.34rem 0.65rem', minHeight: '34px' }}
                         >
                           <ReplyAll size={14} /> <span className="email-action-label-sm">A todos</span>
+                        </button>
+                      )}
+                      {selectedDetail && (
+                        <button
+                          type="button"
+                          className="btn btn-outline"
+                          disabled={Boolean(aiReadingMode)}
+                          onClick={() => handleAiRead('summarize')}
+                          title="Generar resumen ejecutivo de este correo con Copiloto IA"
+                          style={{ fontSize: '0.78rem', padding: '0.34rem 0.65rem', minHeight: '34px', color: 'var(--color-primary)', borderColor: 'rgba(var(--color-primary-rgb, 0, 103, 192), 0.45)' }}
+                        >
+                          {aiReadingMode === 'summarize' ? <RefreshCw size={14} className="spin" /> : <Sparkles size={14} />}
+                          <span className="email-action-label-sm">Resumir IA</span>
+                        </button>
+                      )}
+                      {selectedDetail && allowCompose && (
+                        <button
+                          type="button"
+                          className="btn btn-outline"
+                          disabled={Boolean(aiReadingMode)}
+                          onClick={() => handleAiRead('reply_suggestions')}
+                          title="Generar 3 respuestas rápidas sugeridas con Copiloto IA"
+                          style={{ fontSize: '0.78rem', padding: '0.34rem 0.65rem', minHeight: '34px' }}
+                        >
+                          {aiReadingMode === 'reply_suggestions' ? <RefreshCw size={14} className="spin" /> : <Send size={14} />}
+                          <span className="email-action-label-sm">Sugerir respuestas</span>
                         </button>
                       )}
                       {selectedDetail && allowCompose && (
@@ -1971,6 +2051,130 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
                           </div>
                         );
                       })()}
+
+                      {aiReadingMode && (
+                        <div
+                          style={{
+                            padding: '0.6rem 0.85rem',
+                            borderRadius: 'var(--radius)',
+                            border: '1px solid rgba(var(--color-primary-rgb, 0, 103, 192), 0.3)',
+                            backgroundColor: 'rgba(var(--color-primary-rgb, 0, 103, 192), 0.06)',
+                            fontSize: '0.8rem',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '0.5rem'
+                          }}
+                        >
+                          <RefreshCw size={14} className="spin" style={{ color: 'var(--color-primary)' }} />
+                          <span>{aiReadingMode === 'summarize' ? 'Generando resumen ejecutivo con Copiloto IA...' : 'Preparando respuestas sugeridas con Copiloto IA...'}</span>
+                        </div>
+                      )}
+
+                      {aiSummary && (
+                        <div
+                          style={{
+                            padding: '0.75rem 0.95rem',
+                            borderRadius: 'var(--radius)',
+                            border: '1px solid rgba(var(--color-primary-rgb, 0, 103, 192), 0.35)',
+                            backgroundColor: 'rgba(var(--color-primary-rgb, 0, 103, 192), 0.06)',
+                            fontSize: '0.81rem',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '0.45rem'
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                            <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', color: 'var(--color-primary)' }}>
+                              <Sparkles size={14} /> Resumen Ejecutivo IA
+                            </strong>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                              <span
+                                className={`badge ${aiSummary.urgency === 'alta' ? 'badge-danger' : (aiSummary.urgency === 'baja' ? 'badge-success' : 'badge-warning')}`}
+                                style={{ fontSize: '0.68rem', textTransform: 'uppercase' }}
+                              >
+                                Urgencia: {aiSummary.urgency}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setAiSummary(null)}
+                                aria-label="Cerrar resumen IA"
+                                style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-muted)', padding: '2px', display: 'inline-flex' }}
+                              >
+                                <X size={14} />
+                              </button>
+                            </div>
+                          </div>
+                          <p style={{ margin: 0, lineHeight: 1.48 }}>{aiSummary.summary}</p>
+                          {Array.isArray(aiSummary.keyPoints) && aiSummary.keyPoints.length > 0 && (
+                            <ul style={{ margin: '0.1rem 0', paddingLeft: '1.2rem', display: 'flex', flexDirection: 'column', gap: '0.18rem' }}>
+                              {aiSummary.keyPoints.map((pt, i) => <li key={i}>{pt}</li>)}
+                            </ul>
+                          )}
+                          {Array.isArray(aiSummary.actionItems) && aiSummary.actionItems.length > 0 && (
+                            <div style={{ fontSize: '0.78rem' }}>
+                              <strong>Acciones sugeridas:</strong> {aiSummary.actionItems.join(' · ')}
+                            </div>
+                          )}
+                          {Array.isArray(aiSummary.detectedData) && aiSummary.detectedData.length > 0 && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem', marginTop: '0.1rem' }}>
+                              {aiSummary.detectedData.map((item, i) => (
+                                <span key={i} className="badge badge-gray" style={{ fontSize: '0.7rem' }}>
+                                  {item}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {aiReplies.length > 0 && allowCompose && (
+                        <div
+                          style={{
+                            padding: '0.7rem 0.9rem',
+                            borderRadius: 'var(--radius)',
+                            border: '1px solid rgba(16, 185, 129, 0.35)',
+                            backgroundColor: 'rgba(16, 185, 129, 0.07)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '0.45rem'
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                            <strong style={{ fontSize: '0.79rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem', color: 'var(--color-success)' }}>
+                              <Sparkles size={13} /> Respuestas sugeridas por IA (clic para redactar)
+                            </strong>
+                            <button
+                              type="button"
+                              onClick={() => setAiReplies([])}
+                              aria-label="Cerrar respuestas sugeridas"
+                              style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-muted)', padding: '2px', display: 'inline-flex' }}
+                            >
+                              <X size={14} />
+                            </button>
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+                            {aiReplies.map((s, idx) => (
+                              <button
+                                key={idx}
+                                type="button"
+                                className="btn btn-outline"
+                                title={s.bodyText}
+                                onClick={() => {
+                                  setForwardTarget(null);
+                                  setForwardAttachments([]);
+                                  setReplyTarget(selectedDetail);
+                                  setReplyAllMode(false);
+                                  setReplyPrefillText(s.bodyText || '');
+                                  setShowComposeModal(true);
+                                }}
+                                style={{ fontSize: '0.76rem', padding: '0.32rem 0.68rem', minHeight: '32px', textAlign: 'left' }}
+                              >
+                                {s.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
 
                       {selectedDetail.attachments?.length > 0 && (
                         <div className="email-attachments-strip">
@@ -2169,9 +2373,11 @@ const EmailClient = ({ onPrefillMovement = null, initialIntent = null, onIntentC
           setShowComposeModal(false);
           setForwardTarget(null);
           setForwardAttachments([]);
+          setReplyPrefillText('');
         }}
         replyTo={replyTarget}
         replyAll={replyAllMode}
+        replyPrefillText={replyPrefillText}
         forwardFrom={forwardTarget}
         initialAttachments={forwardAttachments}
         signature={config?.signature || ''}

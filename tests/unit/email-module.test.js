@@ -35,6 +35,8 @@ import {
     MAX_TOTAL_ATTACHMENTS_BYTES
 } from '../../server/services/emailService.js';
 import {
+    getDesktopNotificationsEnabled,
+    setDesktopNotificationsEnabled,
     buildIncomingEmailNotificationPayload,
     buildFailedEmailNotificationPayload,
     loadEmailPushState,
@@ -43,6 +45,15 @@ import {
     notifyEmailSendFailed,
     updateUnreadDesktopBadge
 } from '../../src/utils/emailPushNotifications.js';
+import {
+    ALLOWED_MODES,
+    DEFAULT_GEMINI_MODELS,
+    sanitizeGeminiApiKey,
+    resolveGeminiModels,
+    parseGeminiRetryDelayMs,
+    generateWithGeminiFallback,
+    runEmailAiAssist
+} from '../../server/services/emailAiService.js';
 import {
     renderEmailTemplate,
     resolveDocumentEmailDefaults,
@@ -2158,5 +2169,228 @@ describe('Módulo de Correo Corporativo IMAP/SMTP', () => {
         assert.match(watcherSrc, /params\.delete\('uid'\)/);
         assert.match(watcherSrc, /updateUnreadDesktopBadge\(0\)/);
         assert.match(notifCenterSrc, /notifyEmailConfigUpdated/);
+    });
+
+    it('Modales de correo limpian el overlay de arrastre (Suelta aquí tus archivos) aunque el drop ocurra dentro del editor o dropzone hijo', () => {
+        const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+        const composeSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/ComposeEmailModal.jsx'), 'utf8');
+        const sendDocSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/SendDocumentEmailModal.jsx'), 'utf8');
+        const editorSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/RichEmailEditor.jsx'), 'utf8');
+        const attachBoxSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/EmailAttachmentsBox.jsx'), 'utf8');
+
+        for (const [name, src] of [
+            ['ComposeEmailModal', composeSrc],
+            ['SendDocumentEmailModal', sendDocSrc]
+        ]) {
+            assert.match(src, /onDropCapture=\{\(\)\s*=>\s*setIsModalDragging\(false\)\}/, `${name} debe limpiar isModalDragging en fase de captura antes del stopPropagation de hijos`);
+            assert.match(src, /onDragEndCapture=\{\(\)\s*=>\s*setIsModalDragging\(false\)\}/, `${name} debe limpiar isModalDragging en dragend`);
+            assert.match(src, /window\.addEventListener\('drop',\s*clearDrag,\s*true\)/, `${name} debe registrar limpieza global de drop en captura`);
+            assert.match(src, /window\.addEventListener\('dragend',\s*clearDrag,\s*true\)/, `${name} debe registrar limpieza global de dragend`);
+        }
+
+        // Verificar que los manejadores de añadir archivos también apaguen el overlay
+        assert.match(composeSrc, /const handleAddFiles = useCallback\(async \(fileList\) => \{\s*setIsModalDragging\(false\);/);
+        assert.match(sendDocSrc, /const handleAddExtraFiles = useCallback\(async \(fileList\) => \{\s*setIsModalDragging\(false\);/);
+
+        // Verificar que handleDragLeave en editor y dropzone no detenga la propagación hacia el modal padre
+        const editorDragLeave = editorSrc.match(/const handleDragLeave = \(e\) => \{[\s\S]*?\};/);
+        assert.ok(editorDragLeave, 'RichEmailEditor debe definir handleDragLeave');
+        assert.doesNotMatch(editorDragLeave[0], /stopPropagation\(\)/, 'RichEmailEditor.handleDragLeave no debe bloquear el burbujeo de dragleave hacia el modal');
+
+        const boxDragLeave = attachBoxSrc.match(/const handleDragLeave = \(e\) => \{[\s\S]*?\};/);
+        assert.ok(boxDragLeave, 'EmailAttachmentsBox debe definir handleDragLeave');
+        assert.doesNotMatch(boxDragLeave[0], /stopPropagation\(\)/, 'EmailAttachmentsBox.handleDragLeave no debe bloquear el burbujeo de dragleave hacia el modal');
+    });
+
+    it('Copiloto IA (emailAiService + /api/email/ai/assist): modos, sanitización XSS, fallback Gemini, RBAC y UI', async () => {
+        // 1. Sanitización de claves y selección de modelos actuales (sin modelos legacy 1.5/2.0/2.5)
+        assert.equal(sanitizeGeminiApiKey('your_gemini_api_key_here'), null);
+        assert.equal(sanitizeGeminiApiKey('tu_api_key_aqui'), null);
+        assert.equal(sanitizeGeminiApiKey('short'), null);
+        assert.equal(sanitizeGeminiApiKey('GEMINI_API_KEY="AIzaSyDemoKey1234567890"'), 'AIzaSyDemoKey1234567890');
+
+        assert.ok(DEFAULT_GEMINI_MODELS.includes('gemini-helium'));
+        assert.equal(DEFAULT_GEMINI_MODELS.some((m) => /^gemini-(?:1\.5|2\.0|2\.5)-/i.test(m)), false);
+        assert.deepEqual(resolveGeminiModels({ GEMINI_MODEL: 'gemini-2.5-flash' }), DEFAULT_GEMINI_MODELS);
+        assert.equal(resolveGeminiModels({ GEMINI_MODEL: 'gemini-4-neon' })[0], 'gemini-4-neon');
+
+        assert.equal(parseGeminiRetryDelayMs({ status: 429, message: 'retryDelay:"120s"' }), 120000);
+        assert.equal(parseGeminiRetryDelayMs({ status: 429, message: 'Please retry in 2m30s' }), 150000);
+        assert.equal(parseGeminiRetryDelayMs({ status: 400, message: 'Bad Request' }), 0);
+
+        // 2. Fallback entre modelos en Interactions API con store: false y JSON schema
+        const attemptedModels = [];
+        let capturedPayload = null;
+        const fbRes = await generateWithGeminiFallback(
+            {
+                contents: '<datos_correo>Hola</datos_correo>',
+                systemInstruction: 'Responde en JSON',
+                responseSchema: { type: 'object', properties: { ok: { type: 'boolean' } } },
+                models: ['gemini-helium', 'gemini-3.5-flash-lite']
+            },
+            {
+                apiKeys: ['AIzaSyFakeTestKey1234567890'],
+                createClient: () => ({
+                    interactions: {
+                        async create(payload) {
+                            attemptedModels.push(payload.model);
+                            capturedPayload = payload;
+                            if (payload.model === 'gemini-helium') {
+                                const err = new Error('RESOURCE_EXHAUSTED 429');
+                                err.status = 429;
+                                throw err;
+                            }
+                            return { output_text: '{"ok":true}' };
+                        }
+                    }
+                })
+            }
+        );
+        assert.deepEqual(attemptedModels, ['gemini-helium', 'gemini-3.5-flash-lite']);
+        assert.equal(fbRes.modelUsed, 'gemini-3.5-flash-lite');
+        assert.equal(capturedPayload.store, false);
+        assert.equal(capturedPayload.response_format.mime_type, 'application/json');
+
+        // 3. Modos del Copiloto IA: draft (sanitizando XSS), improve, summarize y reply_suggestions
+        assert.deepEqual(Array.from(ALLOWED_MODES).sort(), ['draft', 'improve', 'reply_suggestions', 'summarize']);
+
+        const draftRes = await runEmailAiAssist(
+            { mode: 'draft', prompt: 'Solicitar confirmación de corte diario', tone: 'formal', to: 'cliente@somoscmi.com' },
+            {
+                generateWithGeminiFallback: async () => ({
+                    modelUsed: 'gemini-helium',
+                    text: JSON.stringify({
+                        subject: 'Confirmación de Corte Diario',
+                        bodyText: 'Estimados, solicitamos confirmación del corte.',
+                        bodyHtml: '<p>Estimados, solicitamos confirmación.</p><script>alert(1)</script><img src="x" onerror="alert(2)">'
+                    })
+                })
+            }
+        );
+        assert.equal(draftRes.mode, 'draft');
+        assert.equal(draftRes.subject, 'Confirmación de Corte Diario');
+        assert.equal(/<script|onerror=/i.test(draftRes.bodyHtml), false, 'El HTML generado por IA debe sanitizarse contra XSS');
+
+        const improveRes = await runEmailAiAssist(
+            { mode: 'improve', subject: 'corte', body: '<p>adjunto corte favor revisar</p>', tone: 'ejecutivo' },
+            {
+                generateWithGeminiFallback: async () => ({
+                    modelUsed: 'gemini-helium',
+                    text: JSON.stringify({
+                        subject: 'Corte Diario para revisión',
+                        bodyText: 'Adjunto el corte diario para su amable revisión.',
+                        bodyHtml: '<p>Adjunto el corte diario para su amable revisión.</p>'
+                    })
+                })
+            }
+        );
+        assert.equal(improveRes.mode, 'improve');
+        assert.match(improveRes.bodyHtml, /amable revisión/);
+
+        const sumRes = await runEmailAiAssist(
+            { mode: 'summarize', subject: 'Urgente contenedor TK-06', from: 'ops@somoscmi.com', body: 'Favor despachar TK-06 hoy antes de las 4pm.' },
+            {
+                generateWithGeminiFallback: async () => ({
+                    modelUsed: 'gemini-3.5-flash-lite',
+                    text: JSON.stringify({
+                        summary: 'Se solicita despacho urgente del contenedor TK-06 hoy antes de las 4pm.',
+                        keyPoints: ['Contenedor TK-06', 'Límite 4:00 p.m.'],
+                        actionItems: ['Coordinar salida en cuarto frío'],
+                        urgency: 'alta',
+                        detectedData: ['TK-06', '4:00 p.m.']
+                    })
+                })
+            }
+        );
+        assert.equal(sumRes.urgency, 'alta');
+        assert.equal(sumRes.keyPoints.length, 2);
+        assert.deepEqual(sumRes.detectedData, ['TK-06', '4:00 p.m.']);
+
+        const repliesRes = await runEmailAiAssist(
+            { mode: 'reply_suggestions', subject: 'Consulta stock', body: '¿Tienen disponible producto 33000001?' },
+            {
+                generateWithGeminiFallback: async () => ({
+                    modelUsed: 'gemini-helium',
+                    text: JSON.stringify({
+                        suggestions: [
+                            { label: 'Confirmar disponibilidad', subject: 'Re: Consulta stock', bodyText: 'Confirmamos disponibilidad inmediata.' },
+                            { label: 'Pedir cantidades', subject: 'Re: Consulta stock', bodyText: 'Por favor indíquenos las unidades requeridas.' },
+                            { label: 'Acuse de recibo', subject: 'Re: Consulta stock', bodyText: 'Recibido, revisamos y confirmamos en breve.' }
+                        ]
+                    })
+                })
+            }
+        );
+        assert.equal(repliesRes.suggestions.length, 3);
+        assert.equal(repliesRes.suggestions[0].label, 'Confirmar disponibilidad');
+
+        // Validaciones 400 y 503
+        await assert.rejects(() => runEmailAiAssist({ mode: 'invalid_mode' }), (err) => err.statusCode === 400);
+        await assert.rejects(() => runEmailAiAssist({ mode: 'draft', prompt: '', subject: '' }), (err) => err.statusCode === 400);
+        await assert.rejects(
+            () => runEmailAiAssist({ mode: 'summarize', body: 'Texto de prueba' }, { generateWithGeminiFallback: async () => null }),
+            (err) => err.statusCode === 503 && err.isClientSafe === true
+        );
+
+        // 4. Ruta POST /api/email/ai/assist: rate limiter dedicado + RBAC
+        const aiLayer = getRouteLayer('/email/ai/assist', 'post');
+        assert.ok(aiLayer.route.stack.length >= 3, 'POST /email/ai/assist debe aplicar rate limiter y middleware RBAC');
+        const aiHandler = aiLayer.route.stack.at(-1).handle;
+
+        const res403 = createMockRes();
+        await aiHandler(
+            { user: { id: 9, role: 'user', permissions: { email: { view: true, create: false } } }, body: { mode: 'draft', prompt: 'Hola' } },
+            res403
+        );
+        assert.equal(res403.state.status, 403);
+
+        const res400 = createMockRes();
+        await aiHandler(
+            { user: { id: 1, role: 'admin', permissions: {} }, body: { mode: 'unknown' } },
+            res400
+        );
+        assert.equal(res400.state.status, 400);
+
+        // 5. Toggle de pausa/reanudación de notificaciones de escritorio
+        const origLS = globalThis.localStorage;
+        const origWin = globalThis.window;
+        const store = new Map();
+        try {
+            globalThis.localStorage = {
+                getItem: (k) => (store.has(k) ? store.get(k) : null),
+                setItem: (k, v) => store.set(k, String(v)),
+                removeItem: (k) => store.delete(k)
+            };
+            globalThis.window = { dispatchEvent: () => true };
+            assert.equal(getDesktopNotificationsEnabled(), true);
+            assert.equal(setDesktopNotificationsEnabled(false), false);
+            assert.equal(getDesktopNotificationsEnabled(), false);
+            assert.equal(setDesktopNotificationsEnabled(true), true);
+            assert.equal(getDesktopNotificationsEnabled(), true);
+        } finally {
+            globalThis.localStorage = origLS;
+            globalThis.window = origWin;
+        }
+
+        // 6. Contratos de integración UI del Copiloto IA y pausa de escritorio
+        const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+        const composeSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/ComposeEmailModal.jsx'), 'utf8');
+        const sendDocSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/SendDocumentEmailModal.jsx'), 'utf8');
+        const clientSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/EmailClient.jsx'), 'utf8');
+        const watcherSrc = fs.readFileSync(path.join(rootDir, 'src/components/Email/EmailPushWatcher.jsx'), 'utf8');
+        const notifCenterSrc = fs.readFileSync(path.join(rootDir, 'src/components/Security/Notifications/NotificationCenter.jsx'), 'utf8');
+
+        assert.match(composeSrc, /\/api\/email\/ai\/assist/);
+        assert.match(composeSrc, /Copiloto IA/);
+        assert.match(composeSrc, /replyPrefillText/);
+        assert.match(composeSrc, /DOCUMENT_TEMPLATE_DEFS/);
+        assert.match(sendDocSrc, /\/api\/email\/ai\/assist/);
+        assert.match(sendDocSrc, /Copiloto IA/);
+        assert.match(clientSrc, /\/api\/email\/ai\/assist/);
+        assert.match(clientSrc, /Resumir IA/);
+        assert.match(clientSrc, /Sugerir respuestas/);
+        assert.match(clientSrc, /Resumen Ejecutivo IA/);
+        assert.match(watcherSrc, /getDesktopNotificationsEnabled/);
+        assert.match(notifCenterSrc, /setDesktopNotificationsEnabled/);
     });
 });

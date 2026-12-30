@@ -1,4 +1,4 @@
-import React, { useState, useRef, useImperativeHandle } from 'react';
+import React, { useState, useEffect, useRef, useImperativeHandle } from 'react';
 import {
   Paperclip, UploadCloud, Trash2, FileSpreadsheet,
   FileText, File, Image as ImageIcon, Eye, Download, X
@@ -78,9 +78,23 @@ const EmailAttachmentsBox = ({
     }
   };
 
+  useEffect(() => {
+    if (!isDragging) return undefined;
+    const clearDrag = () => setIsDragging(false);
+    window.addEventListener('drop', clearDrag, true);
+    window.addEventListener('dragend', clearDrag, true);
+    window.addEventListener('blur', clearDrag);
+    return () => {
+      window.removeEventListener('drop', clearDrag, true);
+      window.removeEventListener('dragend', clearDrag, true);
+      window.removeEventListener('blur', clearDrag);
+    };
+  }, [isDragging]);
+
   const handleDragLeave = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
+    if (e.currentTarget && e.relatedTarget && e.currentTarget.contains(e.relatedTarget)) {
+      return;
+    }
     setIsDragging(false);
   };
 

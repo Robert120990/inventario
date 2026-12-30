@@ -4,7 +4,8 @@ import DOMPurify from 'dompurify';
 import {
   Send, X, RefreshCw, FileSpreadsheet, FileOutput, FileText,
   ClipboardCopy, Database, ChevronDown, ChevronUp, Table2,
-  Maximize2, Minimize2, Save, Paperclip, MoreVertical, User, Check, UploadCloud, Users, Trash2
+  Maximize2, Minimize2, Save, Paperclip, MoreVertical, User, Check, UploadCloud, Users, Trash2,
+  Sparkles, Wand2
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { useInventory } from '../../context/InventoryContext';
@@ -25,6 +26,7 @@ import {
   sanitizeEmailHtmlWithDomPurify
 } from '../../utils/emailHtmlUtils';
 import {
+  DOCUMENT_TEMPLATE_DEFS,
   mergeRecipientEmail,
   resolveReplyRecipients,
   splitRecipientTokens,
@@ -82,6 +84,7 @@ const ComposeEmailModal = ({
   onSent,
   replyTo = null,
   replyAll = false,
+  replyPrefillText = '',
   forwardFrom = null,
   initialAttachments = EMPTY_ATTACHMENTS,
   signature = '',
@@ -142,6 +145,12 @@ const ComposeEmailModal = ({
   const [saveToSent, setSaveToSent] = useState(true);
   const [sending, setSending] = useState(false);
   const [contactTarget, setContactTarget] = useState('to');
+
+  // Copiloto IA (Gemini API)
+  const [showAiPanel, setShowAiPanel] = useState(false);
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [aiTone, setAiTone] = useState('ejecutivo');
+  const [aiLoading, setAiLoading] = useState(false);
 
   // Panel integrado de datos / Excel / PDF desde Movimientos y Cortes del sistema
   const [showSystemPicker, setShowSystemPicker] = useState(false);
@@ -206,9 +215,11 @@ const ComposeEmailModal = ({
       setIsExpanded(false);
       setShowOverflowMenu(false);
       setIsModalDragging(false);
+      setShowAiPanel(false);
+      setAiPrompt('');
       return;
     }
-    const initKey = `${forwardFrom?.uid || 'none'}::${replyTo?.uid || 'none'}::${replyAll ? '1' : '0'}::${draftOwnerId}`;
+    const initKey = `${forwardFrom?.uid || 'none'}::${replyTo?.uid || 'none'}::${replyAll ? '1' : '0'}::${replyPrefillText ? replyPrefillText.slice(0, 48) : ''}::${draftOwnerId}`;
     if (lastInitKeyRef.current === initKey) return;
     lastInitKeyRef.current = initKey;
 
@@ -227,6 +238,8 @@ const ComposeEmailModal = ({
     setPendingCc('');
     setPendingBcc('');
     setShowSystemPicker(false);
+    setShowAiPanel(false);
+    setAiPrompt('');
     setShowOverflowMenu(false);
     setShowQuickContacts(false);
     setIsModalDragging(false);
@@ -309,7 +322,10 @@ const ComposeEmailModal = ({
           </blockquote>`
         : '';
 
-      nextInitialHtml = `<p><br></p>${sigHtml}${quoteBlock}`;
+      const prefillHtml = replyPrefillText && String(replyPrefillText).trim()
+        ? plainTextToHtml(replyPrefillText)
+        : '<p><br></p>';
+      nextInitialHtml = `${prefillHtml}${sigHtml}${quoteBlock}`;
     } else {
       const defaultTemplateHtml = sigHtml ? `<p><br></p>${sigHtml}` : '';
       defaultTemplateRef.current = {
@@ -347,7 +363,7 @@ const ComposeEmailModal = ({
     setBodyHtml(nextInitialHtml);
     setEditorResetKey((k) => k + 1);
     setAttachments(nextAttachments);
-  }, [isOpen, replyTo, replyAll, forwardFrom, initialAttachments, maxFiles, signature, emailConfig, draftOwnerId]);
+  }, [isOpen, replyTo, replyAll, replyPrefillText, forwardFrom, initialAttachments, maxFiles, signature, emailConfig, draftOwnerId]);
 
   // Autoguardado local de borradores para correos nuevos (solo si hay cambios reales respecto a la plantilla/firma inicial)
   useEffect(() => {
@@ -621,7 +637,9 @@ const ComposeEmailModal = ({
       if (typeof document !== 'undefined' && document.querySelector('[data-email-preview-modal="true"], [data-email-config-modal="true"]')) {
         return;
       }
-      if (showOverflowMenu) {
+      if (isModalDragging) {
+        setIsModalDragging(false);
+      } else if (showOverflowMenu) {
         setShowOverflowMenu(false);
       } else if (isExpanded) {
         setIsExpanded(false);
@@ -631,7 +649,34 @@ const ComposeEmailModal = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, sending, showOverflowMenu, isExpanded, requestSafeClose]);
+  }, [isOpen, sending, isModalDragging, showOverflowMenu, isExpanded, requestSafeClose]);
+
+  // Limpiar siempre el overlay de arrastre cuando finaliza/cancela/suelta un archivo en cualquier punto
+  useEffect(() => {
+    if (!isModalDragging) return undefined;
+    const clearDrag = () => setIsModalDragging(false);
+    const handleWindowDragLeave = (e) => {
+      if (
+        !e.relatedTarget ||
+        e.clientX <= 0 ||
+        e.clientY <= 0 ||
+        e.clientX >= window.innerWidth ||
+        e.clientY >= window.innerHeight
+      ) {
+        setIsModalDragging(false);
+      }
+    };
+    window.addEventListener('drop', clearDrag, true);
+    window.addEventListener('dragend', clearDrag, true);
+    window.addEventListener('blur', clearDrag);
+    window.addEventListener('dragleave', handleWindowDragLeave, true);
+    return () => {
+      window.removeEventListener('drop', clearDrag, true);
+      window.removeEventListener('dragend', clearDrag, true);
+      window.removeEventListener('blur', clearDrag);
+      window.removeEventListener('dragleave', handleWindowDragLeave, true);
+    };
+  }, [isModalDragging]);
 
   const inlineImageBytes = useMemo(() => estimateInlineDataImagesBytes(bodyHtml), [bodyHtml]);
 
@@ -806,6 +851,7 @@ const ComposeEmailModal = ({
   };
 
   const handleAddFiles = useCallback(async (fileList) => {
+    setIsModalDragging(false);
     const incoming = Array.from(fileList || []);
     if (incoming.length === 0) return;
 
@@ -915,6 +961,95 @@ const ComposeEmailModal = ({
     if (dropped.length === 0) return;
     e.preventDefault();
     handleAddFiles(dropped);
+  };
+
+  const getEffectiveSignatureHtml = () => {
+    const effectiveSigText = signature || emailConfig?.signature || emailConfig?.globalSettings?.defaultSignature || '';
+    const effectiveSigHtml = emailConfig?.signature_html
+      || (effectiveSigText ? `<p style="margin: 12px 0 8px 0; color: #475569;">--<br>${escapeHtml(effectiveSigText).replace(/\r\n?|\n/g, '<br>')}</p>` : '')
+      || emailConfig?.globalSettings?.defaultSignatureHtml
+      || '';
+    return effectiveSigHtml ? `<div style="margin-top: 12px;">${effectiveSigHtml}</div>` : '';
+  };
+
+  const handleApplyDocumentTemplate = (tplKey) => {
+    if (!tplKey) return;
+    const userTpl = emailConfig?.templates?.[tplKey];
+    const def = DOCUMENT_TEMPLATE_DEFS.find((d) => d.key === tplKey);
+    if (!def && !userTpl) return;
+    const tplSubject = userTpl?.subject || def?.defaultSubject || '';
+    const tplBody = userTpl?.body || def?.defaultBody || '';
+    if (tplSubject) {
+      setSubject(tplSubject);
+      setSubjectIsAuto(false);
+    }
+    if (userTpl?.to) setTo(userTpl.to);
+    if (userTpl?.cc) {
+      setCc(userTpl.cc);
+      setShowCcField(true);
+    }
+    if (userTpl?.bcc) {
+      setBcc(userTpl.bcc);
+      setShowBccField(true);
+    }
+    const sigHtml = getEffectiveSignatureHtml();
+    const nextHtml = `${plainTextToHtml(tplBody)}${sigHtml}`;
+    setInitialHtml(nextHtml);
+    setBodyHtml(nextHtml);
+    setEditorResetKey((k) => k + 1);
+    toast.success(`Plantilla "${def?.label || tplKey}" aplicada.`);
+  };
+
+  const handleAiAssist = async (mode) => {
+    if (aiLoading || sending) return;
+    if (mode === 'draft' && !aiPrompt.trim() && !subject.trim()) {
+      toast.error('Describe brevemente qué correo deseas redactar en el Copiloto IA.');
+      return;
+    }
+    if (mode === 'improve' && !htmlToPlainText(bodyHtml).trim() && !aiPrompt.trim()) {
+      toast.error('Escribe primero un borrador en el cuerpo del correo para mejorarlo con IA.');
+      return;
+    }
+    setAiLoading(true);
+    try {
+      const effTo = mergeRecipientEmail(to, pendingTo) || to;
+      const res = await emailApiFetch(`${API_BASE_URL}/api/email/ai/assist`, {
+        method: 'POST',
+        includeJson: true,
+        body: JSON.stringify({
+          mode,
+          prompt: aiPrompt,
+          tone: aiTone,
+          subject,
+          body: bodyHtml,
+          to: effTo
+        })
+      });
+      const data = await safeReadJson(res, 'No se pudo conectar con el Copiloto IA.');
+      if (!res.ok || !data.success) {
+        toast.error(data.error || 'No se pudo procesar la asistencia de IA.');
+        return;
+      }
+      if (data.subject) {
+        setSubject(data.subject);
+        setSubjectIsAuto(false);
+      }
+      if (data.bodyHtml) {
+        const sigHtml = getEffectiveSignatureHtml();
+        const sigPlain = htmlToPlainText(sigHtml).trim();
+        const aiPlain = htmlToPlainText(data.bodyHtml).trim();
+        const alreadyHasSig = Boolean(sigPlain && aiPlain.includes(sigPlain.slice(0, 30)));
+        const nextHtml = sigHtml && !alreadyHasSig ? `${data.bodyHtml}${sigHtml}` : data.bodyHtml;
+        setInitialHtml(nextHtml);
+        setBodyHtml(nextHtml);
+        setEditorResetKey((k) => k + 1);
+      }
+      toast.success(mode === 'draft' ? 'Borrador generado con Copiloto IA.' : 'Redacción mejorada con Copiloto IA.');
+    } catch {
+      toast.error('Error de conexión al consultar el Copiloto IA.');
+    } finally {
+      setAiLoading(false);
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -1064,6 +1199,9 @@ const ComposeEmailModal = ({
         onDragOver={handleModalDragOver}
         onDragLeave={handleModalDragLeave}
         onDrop={handleModalDrop}
+        onDropCapture={() => setIsModalDragging(false)}
+        onDragEndCapture={() => setIsModalDragging(false)}
+        onPointerDownCapture={() => { if (isModalDragging) setIsModalDragging(false); }}
       >
         {isModalDragging && (
           <div className="email-compose-drag-overlay">
@@ -1092,6 +1230,19 @@ const ComposeEmailModal = ({
           </div>
 
           <div className="email-compose-header-actions">
+            <button
+              type="button"
+              className="email-compose-header-btn"
+              onClick={() => setShowAiPanel((prev) => !prev)}
+              disabled={sending}
+              title="Copiloto IA para redactar o mejorar correos"
+              aria-label="Abrir Copiloto IA"
+              style={showAiPanel ? { backgroundColor: 'rgba(255, 255, 255, 0.28)' } : undefined}
+            >
+              <Sparkles size={15} />
+              <span className="email-action-label-sm">Copiloto IA</span>
+            </button>
+
             <button
               type="button"
               className="email-compose-header-btn is-send"
@@ -1375,6 +1526,114 @@ const ComposeEmailModal = ({
                   required
                 />
               </div>
+            </div>
+
+            {/* Barra de herramientas rápidas: Copiloto IA y Plantillas */}
+            <div
+              style={{
+                flexShrink: 0,
+                margin: '0 1.25rem 0.45rem',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.45rem'
+              }}
+            >
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', alignItems: 'center', justifyContent: 'space-between' }}>
+                {!replyTo && !forwardFrom ? (
+                  <select
+                    aria-label="Insertar plantilla de correo"
+                    className="form-select"
+                    defaultValue=""
+                    onChange={(e) => {
+                      handleApplyDocumentTemplate(e.target.value);
+                      e.target.value = '';
+                    }}
+                    disabled={sending || aiLoading}
+                    style={{ width: 'auto', maxWidth: '100%', minHeight: '32px', padding: '0.25rem 0.65rem', fontSize: '0.76rem', marginBottom: 0 }}
+                  >
+                    <option value="">Insertar plantilla...</option>
+                    {DOCUMENT_TEMPLATE_DEFS.map((t) => (
+                      <option key={t.key} value={t.key}>{t.label}</option>
+                    ))}
+                  </select>
+                ) : <span />}
+
+                <button
+                  type="button"
+                  className={`btn ${showAiPanel ? 'btn-primary' : 'btn-outline'}`}
+                  onClick={() => setShowAiPanel((prev) => !prev)}
+                  disabled={sending}
+                  style={{ fontSize: '0.76rem', padding: '0.28rem 0.7rem', minHeight: '32px' }}
+                >
+                  <Sparkles size={14} /> Copiloto IA {showAiPanel ? '▲' : '▼'}
+                </button>
+              </div>
+
+              {showAiPanel && (
+                <div
+                  style={{
+                    padding: '0.7rem 0.85rem',
+                    borderRadius: 'var(--radius)',
+                    border: '1px solid rgba(var(--color-primary-rgb, 0, 103, 192), 0.35)',
+                    backgroundColor: 'rgba(var(--color-primary-rgb, 0, 103, 192), 0.06)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.5rem'
+                  }}
+                >
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', alignItems: 'center' }}>
+                    <input
+                      type="text"
+                      className="form-input"
+                      value={aiPrompt}
+                      onChange={(e) => setAiPrompt(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAiAssist('draft');
+                        }
+                      }}
+                      placeholder="Ej: Solicitar confirmación de recepción de corte diario del 11 al 25..."
+                      disabled={aiLoading || sending}
+                      style={{ flex: '1 1 220px', minWidth: 0, marginBottom: 0, fontSize: '0.8rem', minHeight: '34px' }}
+                    />
+                    <select
+                      aria-label="Tono de redacción IA"
+                      className="form-select"
+                      value={aiTone}
+                      onChange={(e) => setAiTone(e.target.value)}
+                      disabled={aiLoading || sending}
+                      style={{ width: 'auto', minHeight: '34px', fontSize: '0.78rem', marginBottom: 0, padding: '0.25rem 0.65rem' }}
+                    >
+                      <option value="ejecutivo">Tono ejecutivo</option>
+                      <option value="formal">Tono formal</option>
+                      <option value="cordial">Tono cordial</option>
+                      <option value="breve">Tono breve</option>
+                    </select>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => handleAiAssist('draft')}
+                      disabled={aiLoading || sending}
+                      style={{ fontSize: '0.76rem', padding: '0.3rem 0.72rem', minHeight: '32px' }}
+                    >
+                      {aiLoading ? <RefreshCw size={13} className="spin" /> : <Sparkles size={13} />}
+                      {aiLoading ? 'Generando...' : 'Redactar con IA'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      onClick={() => handleAiAssist('improve')}
+                      disabled={aiLoading || sending}
+                      style={{ fontSize: '0.76rem', padding: '0.3rem 0.72rem', minHeight: '32px' }}
+                    >
+                      <Wand2 size={13} /> Mejorar borrador actual
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Selector integrado de Datos / Excel / PDF desde Movimientos y Cortes del sistema */}

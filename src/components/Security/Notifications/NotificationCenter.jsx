@@ -3,8 +3,10 @@ import { useInventory } from '../../../context/InventoryContext';
 import { Bell, BellRing, BellOff, CheckCheck, AlertTriangle, Info, CheckCircle2, AlertOctagon, Plus, X, Calendar } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import {
+  getDesktopNotificationsEnabled,
   getNotificationPermission,
   requestPushNotificationPermission,
+  setDesktopNotificationsEnabled,
   showSystemPushNotification,
   notifyEmailConfigUpdated
 } from '../../../utils/emailPushNotifications';
@@ -25,13 +27,17 @@ const NotificationCenter = () => {
   const [type, setType] = useState('info');
   const [saving, setSaving] = useState(false);
   const [pushPerm, setPushPerm] = useState(() => getNotificationPermission());
+  const [desktopEnabled, setDesktopEnabled] = useState(() => getDesktopNotificationsEnabled());
 
   useEffect(() => {
     fetchNotifications();
   }, []);
 
   useEffect(() => {
-    const syncPerm = () => setPushPerm(getNotificationPermission());
+    const syncPerm = () => {
+      setPushPerm(getNotificationPermission());
+      setDesktopEnabled(getDesktopNotificationsEnabled());
+    };
     window.addEventListener('email:push-permission-changed', syncPerm);
     window.addEventListener('focus', syncPerm);
     return () => {
@@ -137,11 +143,26 @@ const NotificationCenter = () => {
                   toast.error('Permiso denegado por el navegador.');
                 }
               }}
-              style={pushPerm === 'granted' ? { color: 'var(--color-success)', borderColor: 'var(--color-success)' } : undefined}
+              style={pushPerm === 'granted' && desktopEnabled ? { color: 'var(--color-success)', borderColor: 'var(--color-success)' } : undefined}
               title={pushPerm === 'granted' ? 'Clic para enviar una notificación de prueba al escritorio' : 'Activar notificaciones de escritorio del navegador'}
             >
-              {pushPerm === 'granted' ? <BellRing size={16} /> : (pushPerm === 'denied' ? <BellOff size={16} /> : <Bell size={16} />)}
-              {pushPerm === 'granted' ? 'Escritorio Activo' : (pushPerm === 'denied' ? 'Push Bloqueado' : 'Activar en Escritorio')}
+              {pushPerm === 'granted' && desktopEnabled ? <BellRing size={16} /> : (pushPerm === 'denied' || (pushPerm === 'granted' && !desktopEnabled) ? <BellOff size={16} /> : <Bell size={16} />)}
+              {pushPerm === 'granted' ? (desktopEnabled ? 'Escritorio Activo' : 'Escritorio Pausado') : (pushPerm === 'denied' ? 'Push Bloqueado' : 'Activar en Escritorio')}
+            </button>
+          )}
+          {pushPerm === 'granted' && (
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => {
+                const next = setDesktopNotificationsEnabled(!desktopEnabled);
+                setDesktopEnabled(next);
+                toast.success(next ? 'Notificaciones de escritorio reanudadas.' : 'Notificaciones de escritorio pausadas.');
+              }}
+              title={desktopEnabled ? 'Pausar avisos nativos de escritorio temporalmente' : 'Reanudar avisos nativos de escritorio'}
+            >
+              {desktopEnabled ? <BellOff size={15} /> : <BellRing size={15} />}
+              {desktopEnabled ? 'Pausar Escritorio' : 'Reanudar Escritorio'}
             </button>
           )}
           <button type="button" className="btn btn-outline" onClick={handleMarkAll}>

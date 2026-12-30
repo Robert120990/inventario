@@ -3,6 +3,7 @@ import { toast } from 'react-hot-toast';
 import { useInventory } from '../../context/InventoryContext';
 import { emailApiFetch, safeReadJson } from '../../utils/emailSettingsUtils';
 import {
+  getDesktopNotificationsEnabled,
   getNotificationPermission,
   loadEmailPushState,
   saveEmailPushState,
@@ -172,11 +173,13 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
           updateUnreadDesktopBadge(data.unseen);
         }
 
+        const desktopEnabled = getDesktopNotificationsEnabled();
+
         // 1. Notificar correos nuevos recibidos (escritorio + sonido + toast interactivo)
         if (!data.initialized && pushNotifyIncoming && unseenIncoming.length > 0) {
           const payload = buildIncomingEmailNotificationPayload(unseenIncoming, emailAddr);
           if (payload) {
-            if (getNotificationPermission() === 'granted') {
+            if (getNotificationPermission() === 'granted' && desktopEnabled) {
               showSystemPushNotification({
                 ...payload,
                 playSound: pushSoundEnabled,
@@ -228,7 +231,7 @@ const EmailPushWatcher = ({ onOpenEmail }) => {
               error: fail.error,
               historyId: fail.id
             });
-            if (getNotificationPermission() === 'granted') {
+            if (getNotificationPermission() === 'granted' && desktopEnabled) {
               showSystemPushNotification({
                 ...payload,
                 playSound: pushSoundEnabled,

@@ -596,9 +596,23 @@ const RichEmailEditor = ({
     }
   };
 
+  useEffect(() => {
+    if (!isDragging) return undefined;
+    const clearDrag = () => setIsDragging(false);
+    window.addEventListener('drop', clearDrag, true);
+    window.addEventListener('dragend', clearDrag, true);
+    window.addEventListener('blur', clearDrag);
+    return () => {
+      window.removeEventListener('drop', clearDrag, true);
+      window.removeEventListener('dragend', clearDrag, true);
+      window.removeEventListener('blur', clearDrag);
+    };
+  }, [isDragging]);
+
   const handleDragLeave = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
+    if (e.currentTarget && e.relatedTarget && e.currentTarget.contains(e.relatedTarget)) {
+      return;
+    }
     if (isDragging) setIsDragging(false);
   };
 

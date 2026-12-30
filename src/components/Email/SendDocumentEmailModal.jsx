@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   Send, X, Paperclip, AlertCircle, CheckCircle2,
   Settings as SettingsIcon, RefreshCw, WifiOff,
-  Maximize2, Minimize2, User, UploadCloud
+  Maximize2, Minimize2, User, UploadCloud, Sparkles, Wand2
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { useInventory } from '../../context/InventoryContext';
@@ -110,6 +110,10 @@ const SendDocumentEmailModal = ({
   const [showQuickContacts, setShowQuickContacts] = useState(false);
   const [subjectFocused, setSubjectFocused] = useState(false);
   const [isModalDragging, setIsModalDragging] = useState(false);
+  const [showAiPanel, setShowAiPanel] = useState(false);
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [aiTone, setAiTone] = useState('ejecutivo');
+  const [aiLoading, setAiLoading] = useState(false);
   const attachBoxRef = useRef(null);
   const backdropMouseDownRef = useRef(false);
   const wasOpenRef = useRef(false);
@@ -187,6 +191,8 @@ const SendDocumentEmailModal = ({
       wasOpenRef.current = false;
       setIsExpanded(false);
       setIsModalDragging(false);
+      setShowAiPanel(false);
+      setAiPrompt('');
       return undefined;
     }
     if (wasOpenRef.current) return undefined;
@@ -248,7 +254,9 @@ const SendDocumentEmailModal = ({
       if (typeof document !== 'undefined' && document.querySelector('[data-email-preview-modal="true"], [data-email-config-modal="true"]')) {
         return;
       }
-      if (isExpanded) {
+      if (isModalDragging) {
+        setIsModalDragging(false);
+      } else if (isExpanded) {
         setIsExpanded(false);
       } else {
         onClose?.();
@@ -256,7 +264,34 @@ const SendDocumentEmailModal = ({
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [isOpen, showConfigModal, sending, isExpanded, onClose]);
+  }, [isOpen, showConfigModal, sending, isModalDragging, isExpanded, onClose]);
+
+  // Limpiar siempre el overlay de arrastre cuando finaliza/cancela/suelta un archivo en cualquier punto
+  useEffect(() => {
+    if (!isModalDragging) return undefined;
+    const clearDrag = () => setIsModalDragging(false);
+    const handleWindowDragLeave = (e) => {
+      if (
+        !e.relatedTarget ||
+        e.clientX <= 0 ||
+        e.clientY <= 0 ||
+        e.clientX >= window.innerWidth ||
+        e.clientY >= window.innerHeight
+      ) {
+        setIsModalDragging(false);
+      }
+    };
+    window.addEventListener('drop', clearDrag, true);
+    window.addEventListener('dragend', clearDrag, true);
+    window.addEventListener('blur', clearDrag);
+    window.addEventListener('dragleave', handleWindowDragLeave, true);
+    return () => {
+      window.removeEventListener('drop', clearDrag, true);
+      window.removeEventListener('dragend', clearDrag, true);
+      window.removeEventListener('blur', clearDrag);
+      window.removeEventListener('dragleave', handleWindowDragLeave, true);
+    };
+  }, [isModalDragging]);
 
   const selectedGeneratedCount = useMemo(
     () => (attachmentOptions || []).filter((opt) => selectedIds[opt.id]).length,
@@ -266,6 +301,7 @@ const SendDocumentEmailModal = ({
   const inlineImageBytes = useMemo(() => estimateInlineDataImagesBytes(bodyHtml), [bodyHtml]);
 
   const handleAddExtraFiles = useCallback(async (fileList) => {
+    setIsModalDragging(false);
     const incoming = Array.from(fileList || []);
     if (incoming.length === 0) return;
 
@@ -303,6 +339,59 @@ const SendDocumentEmailModal = ({
 
   const removeExtraFile = (idx) => {
     setExtraFiles((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleAiAssist = async (mode) => {
+    if (aiLoading || sending) return;
+    if (mode === 'draft' && !aiPrompt.trim() && !subject.trim()) {
+      toast.error('Describe brevemente qué mensaje deseas redactar en el Copiloto IA.');
+      return;
+    }
+    if (mode === 'improve' && !htmlToPlainText(bodyHtml).trim() && !aiPrompt.trim()) {
+      toast.error('Escribe un borrador primero para mejorarlo con IA.');
+      return;
+    }
+    setAiLoading(true);
+    try {
+      const effTo = mergeRecipientEmail(to, pendingTo) || to;
+      const res = await emailApiFetch(`${API_BASE_URL}/api/email/ai/assist`, {
+        method: 'POST',
+        includeJson: true,
+        body: JSON.stringify({
+          mode,
+          prompt: aiPrompt,
+          tone: aiTone,
+          subject,
+          body: bodyHtml,
+          to: effTo
+        })
+      });
+      const data = await safeReadJson(res, 'No se pudo conectar con el Copiloto IA.');
+      if (!res.ok || !data.success) {
+        toast.error(data.error || 'No se pudo procesar la asistencia de IA.');
+        return;
+      }
+      if (data.subject) setSubject(data.subject);
+      if (data.bodyHtml) {
+        const sigHtml = config?.signature_html
+          || (config?.signature
+            ? `<p style="margin: 12px 0 0 0; color: #475569;">--<br>${escapeHtml(config.signature).replace(/\r\n?|\n/g, '<br>')}</p>`
+            : '');
+        const sigPlain = htmlToPlainText(sigHtml).trim();
+        const aiPlain = htmlToPlainText(data.bodyHtml).trim();
+        const nextHtml = sigHtml && (!sigPlain || !aiPlain.includes(sigPlain.slice(0, 30)))
+          ? `${data.bodyHtml}<div style="margin-top: 12px;">${sigHtml}</div>`
+          : data.bodyHtml;
+        setInitialHtml(nextHtml);
+        setBodyHtml(nextHtml);
+        setEditorResetKey((k) => k + 1);
+      }
+      toast.success(mode === 'draft' ? 'Mensaje redactado con Copiloto IA.' : 'Mensaje mejorado con Copiloto IA.');
+    } catch {
+      toast.error('Error de conexión al consultar el Copiloto IA.');
+    } finally {
+      setAiLoading(false);
+    }
   };
 
   const handleSend = async (e) => {
@@ -504,6 +593,9 @@ const SendDocumentEmailModal = ({
             onDragOver={handleModalDragOver}
             onDragLeave={handleModalDragLeave}
             onDrop={handleModalDrop}
+            onDropCapture={() => setIsModalDragging(false)}
+            onDragEndCapture={() => setIsModalDragging(false)}
+            onPointerDownCapture={() => { if (isModalDragging) setIsModalDragging(false); }}
           >
             {isModalDragging && (
               <div className="email-compose-drag-overlay">
@@ -531,6 +623,18 @@ const SendDocumentEmailModal = ({
               </div>
 
               <div className="email-compose-header-actions">
+                <button
+                  type="button"
+                  className="email-compose-header-btn"
+                  onClick={() => setShowAiPanel((prev) => !prev)}
+                  disabled={sending}
+                  title="Copiloto IA para redactar o mejorar el mensaje"
+                  aria-label="Abrir Copiloto IA"
+                  style={showAiPanel ? { backgroundColor: 'rgba(255, 255, 255, 0.28)' } : undefined}
+                >
+                  <Sparkles size={15} />
+                  <span className="email-action-label-sm">Copiloto IA</span>
+                </button>
                 <button
                   type="button"
                   className="email-compose-header-btn is-send"
@@ -751,6 +855,75 @@ const SendDocumentEmailModal = ({
                     />
                   </div>
                 </div>
+
+                {/* Panel Copiloto IA */}
+                {showAiPanel && (
+                  <div
+                    style={{
+                      margin: '0 1.25rem 0.5rem 1.25rem',
+                      padding: '0.65rem 0.8rem',
+                      borderRadius: 'var(--radius)',
+                      border: '1px solid rgba(var(--color-primary-rgb, 0, 103, 192), 0.35)',
+                      backgroundColor: 'rgba(var(--color-primary-rgb, 0, 103, 192), 0.06)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.45rem',
+                      flexShrink: 0
+                    }}
+                  >
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', alignItems: 'center' }}>
+                      <input
+                        type="text"
+                        className="form-input"
+                        value={aiPrompt}
+                        onChange={(e) => setAiPrompt(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAiAssist('draft');
+                          }
+                        }}
+                        placeholder="Ej: Redactar correo ejecutivo adjuntando el reporte para aprobación..."
+                        disabled={aiLoading || sending}
+                        style={{ flex: '1 1 200px', minWidth: 0, marginBottom: 0, fontSize: '0.79rem', minHeight: '32px' }}
+                      />
+                      <select
+                        aria-label="Tono de redacción IA"
+                        className="form-select"
+                        value={aiTone}
+                        onChange={(e) => setAiTone(e.target.value)}
+                        disabled={aiLoading || sending}
+                        style={{ width: 'auto', minHeight: '32px', fontSize: '0.76rem', marginBottom: 0, padding: '0.2rem 0.6rem' }}
+                      >
+                        <option value="ejecutivo">Tono ejecutivo</option>
+                        <option value="formal">Tono formal</option>
+                        <option value="cordial">Tono cordial</option>
+                        <option value="breve">Tono breve</option>
+                      </select>
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => handleAiAssist('draft')}
+                        disabled={aiLoading || sending}
+                        style={{ fontSize: '0.75rem', padding: '0.28rem 0.68rem', minHeight: '30px' }}
+                      >
+                        {aiLoading ? <RefreshCw size={13} className="spin" /> : <Sparkles size={13} />}
+                        {aiLoading ? 'Generando...' : 'Redactar con IA'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        onClick={() => handleAiAssist('improve')}
+                        disabled={aiLoading || sending}
+                        style={{ fontSize: '0.75rem', padding: '0.28rem 0.68rem', minHeight: '30px' }}
+                      >
+                        <Wand2 size={13} /> Mejorar borrador actual
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* Archivos del sistema para adjuntar */}
                 {attachmentOptions.length > 0 && (

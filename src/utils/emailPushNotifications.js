@@ -1,4 +1,5 @@
 const PUSH_STATE_PREFIX = 'inv_email_push_state_v1_';
+const DESKTOP_ENABLED_KEY = 'inv_desktop_notifications_enabled';
 const MAX_TRACKED_IDS = 80;
 const DESKTOP_ICON_URL = '/pwa-icon-192.png';
 
@@ -22,18 +23,52 @@ export const getNotificationPermission = () => {
   }
 };
 
+export const getDesktopNotificationsEnabled = () => {
+  if (typeof localStorage === 'undefined') return true;
+  try {
+    const raw = localStorage.getItem(DESKTOP_ENABLED_KEY);
+    if (raw === null) return true;
+    return raw !== 'false' && raw !== '0';
+  } catch {
+    return true;
+  }
+};
+
+export const setDesktopNotificationsEnabled = (enabled) => {
+  const next = Boolean(enabled);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(DESKTOP_ENABLED_KEY, next ? 'true' : 'false');
+    } catch {
+      // noop
+    }
+  }
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('email:push-permission-changed', {
+      detail: { permission: getNotificationPermission(), enabled: next }
+    }));
+  }
+  return next;
+};
+
 export const requestPushNotificationPermission = async () => {
   if (!isPushNotificationSupported()) {
     return { supported: false, permission: 'unsupported' };
   }
   try {
     const current = window.Notification.permission;
-    if (current === 'granted' || current === 'denied') {
+    if (current === 'granted') {
+      setDesktopNotificationsEnabled(true);
+      return { supported: true, permission: current };
+    }
+    if (current === 'denied') {
       return { supported: true, permission: current };
     }
     const result = await window.Notification.requestPermission();
     const resolved = result || 'default';
-    if (typeof CustomEvent === 'function') {
+    if (resolved === 'granted') {
+      setDesktopNotificationsEnabled(true);
+    } else if (typeof CustomEvent === 'function') {
       window.dispatchEvent(new CustomEvent('email:push-permission-changed', { detail: { permission: resolved } }));
     }
     return { supported: true, permission: resolved };
